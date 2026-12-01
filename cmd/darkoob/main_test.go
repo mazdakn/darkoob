@@ -51,3 +51,20 @@ func TestRunCmdStartsAndStopsCleanly(t *testing.T) {
 		t.Fatalf("run execute: %v", err)
 	}
 }
+
+func TestEchoCmdStartsAndStopsCleanly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{
+		"echo",
+		"--listen", "127.0.0.1:0",
+		"--prefix", "re:",
+		"--log-level", "error",
+	})
+
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatalf("echo execute: %v", err)
+	}
+}

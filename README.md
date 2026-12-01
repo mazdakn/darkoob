@@ -78,6 +78,7 @@ make build
 
 Commands:
 - `darkoob run` — run the packet pipeline
+- `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob version` — print the build version
 
 Flags (`darkoob run`):
@@ -99,6 +100,7 @@ Flags (`darkoob run`):
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | `transform/filter` | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
+| `transform/echo` | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` |
 | `cmd/darkoob` | Flag-driven CLI binary |
