@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // TraceMetaKey is the packet.Packet metadata key populated with []*Rule when

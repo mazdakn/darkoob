@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/mazdakn/darkoob/port"
+	"github.com/mazdakn/darkoob/net/port"
 )
 
 // portRange represents an inclusive range of port numbers [start, end].

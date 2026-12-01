@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/packet"
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 const defaultChannelBufferSize = 256

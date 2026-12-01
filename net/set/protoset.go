@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 // ProtoSet is a set of Proto protocol values.

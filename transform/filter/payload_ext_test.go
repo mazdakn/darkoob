@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/mazdakn/darkoob/transform/filter"
-	"github.com/mazdakn/darkoob/packet"
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestPayloadRegexPolicy(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/packet"
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestClientStatelessForward(t *testing.T) {

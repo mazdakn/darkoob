@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // Action directs how a Chain proceeds after a Transformer processes a packet.

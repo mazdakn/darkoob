@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mazdakn/darkoob/port"
+	"github.com/mazdakn/darkoob/net/port"
 )
 
 type ipPortMember struct {

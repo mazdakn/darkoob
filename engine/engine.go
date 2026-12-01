@@ -14,7 +14,7 @@ import (
 	"sync"
 
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // ErrorHandler receives non-fatal packet processing errors encountered inside

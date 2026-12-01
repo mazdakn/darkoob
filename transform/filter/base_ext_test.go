@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	"github.com/mazdakn/darkoob/transform/filter"
-	"github.com/mazdakn/darkoob/packet"
-	"github.com/mazdakn/darkoob/port"
-	"github.com/mazdakn/darkoob/proto"
-	"github.com/mazdakn/darkoob/set"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/port"
+	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/net/set"
 )
 
 func expectMatchResult(t *testing.T, result *filter.Result, expectedVerdict filter.Action, expectedRule string) {

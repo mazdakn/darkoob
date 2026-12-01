@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // ChainStats holds atomic counter snapshots for a single Chain.

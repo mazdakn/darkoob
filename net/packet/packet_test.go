@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func mustNewPacket(t testing.TB, opts ...Option) *Packet {

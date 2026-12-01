@@ -3,7 +3,7 @@ package set
 import (
 	"testing"
 
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestProtoSetAdd(t *testing.T) {

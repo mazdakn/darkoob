@@ -6,7 +6,7 @@ import (
 	"maps"
 	"net/netip"
 
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 type Option func(*Packet) error

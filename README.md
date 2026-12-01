@@ -23,7 +23,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -92,8 +92,8 @@ Flags:
 |---|---|
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `module` | Core `Input`, `Transformer`, `Output`, `Action`, and `EmitFunc` interfaces |
-| `packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
-| `proto`, `port`, `set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
+| `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
+| `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | `transform/filter` | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` |

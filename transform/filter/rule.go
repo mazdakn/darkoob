@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/mazdakn/darkoob/packet"
-	"github.com/mazdakn/darkoob/proto"
-	"github.com/mazdakn/darkoob/set"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/net/set"
 )
 
 type Action int

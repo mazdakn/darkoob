@@ -3,7 +3,7 @@ package set
 import (
 	"testing"
 
-	"github.com/mazdakn/darkoob/port"
+	"github.com/mazdakn/darkoob/net/port"
 )
 
 func TestPortSetAddPortStruct(t *testing.T) {
