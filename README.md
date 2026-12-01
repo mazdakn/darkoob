@@ -73,18 +73,22 @@ func main() {
 
 ```sh
 make build
-./bin/darkoob -listen 127.0.0.1:9000 -remote 127.0.0.1:9001 -bidirectional=true
+./bin/darkoob run --listen 127.0.0.1:9000 --remote 127.0.0.1:9001 --bidirectional
 ```
 
-Flags:
-- `-listen` — local UDP listen address (default `127.0.0.1:9000`)
-- `-remote` — remote UDP destination address (required)
-- `-bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
-- `-session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
-- `-drop-src` — comma-separated source IPs/CIDRs to drop
-- `-drop-payload` — regex pattern of payloads to drop
-- `-default-action` — default filter action (`accept` or `drop`, default `accept`)
-- `-log-level` — `debug`, `info`, `warn`, or `error`
+Commands:
+- `darkoob run` — run the packet pipeline
+- `darkoob version` — print the build version
+
+Flags (`darkoob run`):
+- `-l, --listen` — local UDP listen address (default `127.0.0.1:9000`)
+- `-r, --remote` — remote UDP destination address (required)
+- `-b, --bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
+- `--session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
+- `--drop-src` — source IPs/CIDRs to drop (repeatable or comma-separated)
+- `--drop-payload` — regex patterns of payloads to drop (repeatable)
+- `--default-action` — default filter action (`accept` or `drop`, default `accept`)
+- `--log-level` — `debug`, `info`, `warn`, or `error` (persistent flag)
 
 ## Packages
 
