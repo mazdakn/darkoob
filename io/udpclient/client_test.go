@@ -1,0 +1,154 @@
+package udpclient_test
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/io/udpclient"
+	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/proto"
+)
+
+func TestClientStatelessForward(t *testing.T) {
+	sink, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sink: %v", err)
+	}
+	defer func() { _ = sink.Close() }()
+
+	client, err := udpclient.New(
+		udpclient.WithName("out-udp"),
+		udpclient.WithRemoteAddr(sink.LocalAddr().String()),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if client.Name() != "out-udp" {
+		t.Fatalf("Name() = %q; want out-udp", client.Name())
+	}
+
+	pkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithPayload([]byte("hello-udp")),
+		packet.WithSize(9),
+	)
+	if err := client.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	_ = sink.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, _, err := sink.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("sink read: %v", err)
+	}
+	if string(buf[:n]) != "hello-udp" {
+		t.Errorf("received = %q; want hello-udp", buf[:n])
+	}
+}
+
+func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
+	// Echo UDP upstream server.
+	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := upstream.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			_, _ = upstream.WriteToUDPAddrPort(append([]byte("echo:"), buf[:n]...), from)
+		}
+	}()
+
+	client, err := udpclient.New(
+		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
+		udpclient.WithBidirectional(true),
+		udpclient.WithSessionTimeout(80*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	replyCh := make(chan *packet.Packet, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- client.ReplyInput().Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			replyCh <- pkt
+			return nil
+		})
+	}()
+
+	clientSrc := netip.MustParseAddrPort("127.0.0.1:42424")
+	pkt := &packet.Packet{
+		Src:     clientSrc,
+		Proto:   proto.UDP,
+		Payload: []byte("world"),
+		Size:    5,
+	}
+	if err := client.Write(ctx, pkt); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var reply *packet.Packet
+	select {
+	case reply = <-replyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upstream reply")
+	}
+
+	if string(reply.Payload) != "echo:world" {
+		t.Errorf("reply payload = %q; want echo:world", reply.Payload)
+	}
+	if reply.Dst != clientSrc {
+		t.Errorf("reply Dst = %v; want %v", reply.Dst, clientSrc)
+	}
+	if client.SessionCount() != 1 {
+		t.Errorf("SessionCount = %d; want 1", client.SessionCount())
+	}
+
+	// Wait for idle session to be reaped.
+	deadline := time.Now().Add(2 * time.Second)
+	for client.SessionCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if client.SessionCount() != 0 {
+		t.Errorf("SessionCount after idle timeout = %d; want 0", client.SessionCount())
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("ReplyInput.Run error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReplyInput.Run to exit")
+	}
+}
+
+func TestClientValidation(t *testing.T) {
+	if _, err := udpclient.New(); err == nil {
+		t.Error("New() without remote addr or UsePacketDst expected error")
+	}
+	if _, err := udpclient.New(udpclient.WithSessionTimeout(0)); err == nil {
+		t.Error("WithSessionTimeout(0) expected error")
+	}
+	if _, err := udpclient.New(udpclient.WithName("")); err == nil {
+		t.Error("WithName empty expected error")
+	}
+}

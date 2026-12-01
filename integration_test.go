@@ -1,0 +1,314 @@
+package darkoob_test
+
+import (
+	"context"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/udpclient"
+	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/transform/filter"
+)
+
+func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
+	// Target UDP receiver.
+	sink, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sink: %v", err)
+	}
+	defer func() { _ = sink.Close() }()
+
+	// Build darkoob pipeline: udpserver -> filter -> udpclient.
+	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	cli, err := udpclient.New(udpclient.WithRemoteAddr(sink.LocalAddr().String()))
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+
+	pktFilter := filter.New(
+		filter.WithFilterName("ingress-filter"),
+		filter.WithDefaultAction(filter.Accept),
+	)
+	dropRule, err := filter.NewRule(
+		filter.WithName("drop-secret"),
+		filter.WithProto(proto.UDP),
+		filter.WithPayload("BLOCK"),
+		filter.WithAction(filter.Drop),
+	)
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+	if err := pktFilter.AddRule(dropRule); err != nil {
+		t.Fatalf("AddRule: %v", err)
+	}
+
+	fwdChain, err := engine.NewChain("forward",
+		engine.WithTransformers(pktFilter),
+		engine.WithOutput(cli),
+	)
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	eng := engine.New()
+	if err := eng.AddChain(fwdChain); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind(srv, "forward"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := eng.Stop(stopCtx); err != nil {
+			t.Errorf("Engine.Stop: %v", err)
+		}
+	}()
+
+	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sender: %v", err)
+	}
+	defer func() { _ = sender.Close() }()
+
+	// Send one blocked datagram and two allowed datagrams.
+	for _, msg := range []string{"BLOCK-this", "hello-1", "hello-2"} {
+		if _, err := sender.WriteToUDPAddrPort([]byte(msg), srv.Addr()); err != nil {
+			t.Fatalf("sender write %q: %v", msg, err)
+		}
+	}
+
+	buf := make([]byte, 256)
+	var received []string
+	for range 2 {
+		_ = sink.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, _, err := sink.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			t.Fatalf("sink read: %v", err)
+		}
+		received = append(received, string(buf[:n]))
+	}
+
+	if received[0] != "hello-1" || received[1] != "hello-2" {
+		t.Fatalf("received = %v; want [hello-1 hello-2]", received)
+	}
+
+	if dropRule.PacketCount() != 1 {
+		t.Errorf("dropRule.PacketCount() = %d; want 1", dropRule.PacketCount())
+	}
+	stats := eng.Stats().Chains["forward"]
+	if stats.PacketsIn != 3 || stats.PacketsOut != 2 || stats.PacketsDropped != 1 {
+		t.Errorf("unexpected forward chain stats: %+v", stats)
+	}
+}
+
+func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
+	// Upstream echo server.
+	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := upstream.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			_, _ = upstream.WriteToUDPAddrPort(append([]byte("ack:"), buf[:n]...), from)
+		}
+	}()
+
+	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	cli, err := udpclient.New(
+		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
+		udpclient.WithBidirectional(true),
+		udpclient.WithSessionTimeout(5*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+
+	fwdFilter := filter.New()
+	dropFwd, _ := filter.NewRule(filter.WithPayload("DROP_REQ"), filter.WithAction(filter.Drop))
+	_ = fwdFilter.AddRule(dropFwd)
+
+	revFilter := filter.New()
+	dropRev, _ := filter.NewRule(filter.WithPayload("DROP_RESP"), filter.WithAction(filter.Drop))
+	_ = revFilter.AddRule(dropRev)
+
+	fwdChain, _ := engine.NewChain("forward",
+		engine.WithTransformers(fwdFilter),
+		engine.WithOutput(cli),
+	)
+	revChain, _ := engine.NewChain("reverse",
+		engine.WithTransformers(revFilter),
+		engine.WithOutput(srv.ReplyOutput()),
+	)
+
+	eng := engine.New()
+	_ = eng.AddChain(fwdChain)
+	_ = eng.AddChain(revChain)
+	_ = eng.Bind(srv, "forward")
+	_ = eng.Bind(cli.ReplyInput(), "reverse")
+
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := eng.Stop(stopCtx); err != nil {
+			t.Errorf("Engine.Stop: %v", err)
+		}
+	}()
+
+	// Exercise two independent clients concurrently.
+	var wg sync.WaitGroup
+	for _, msg := range []string{"client-a", "client-b"} {
+		payload := msg
+		wg.Go(func() {
+			c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Errorf("ListenUDP client: %v", err)
+				return
+			}
+			defer func() { _ = c.Close() }()
+
+			if _, err := c.WriteToUDPAddrPort([]byte(payload), srv.Addr()); err != nil {
+				t.Errorf("write %q: %v", payload, err)
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, 256)
+			n, _, err := c.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				t.Errorf("read reply for %q: %v", payload, err)
+				return
+			}
+			want := "ack:" + payload
+			if string(buf[:n]) != want {
+				t.Errorf("reply = %q; want %q", buf[:n], want)
+			}
+		})
+	}
+	wg.Wait()
+
+	// Verify both forward and reverse filter drop rules work.
+	probe, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP probe: %v", err)
+	}
+	defer func() { _ = probe.Close() }()
+
+	_, _ = probe.WriteToUDPAddrPort([]byte("DROP_REQ"), srv.Addr())
+	_, _ = probe.WriteToUDPAddrPort([]byte("DROP_RESP"), srv.Addr())
+	_, _ = probe.WriteToUDPAddrPort([]byte("final"), srv.Addr())
+
+	_ = probe.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 256)
+	n, _, err := probe.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("probe read: %v", err)
+	}
+	if string(buf[:n]) != "ack:final" {
+		t.Fatalf("probe reply = %q; want ack:final", buf[:n])
+	}
+	if dropFwd.PacketCount() != 1 || dropRev.PacketCount() != 1 {
+		t.Errorf("filter drops fwd=%d rev=%d; want 1, 1", dropFwd.PacketCount(), dropRev.PacketCount())
+	}
+}
+
+func TestEndToEndUDPFanOut(t *testing.T) {
+	sink, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sink: %v", err)
+	}
+	defer func() { _ = sink.Close() }()
+
+	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	cli, err := udpclient.New(udpclient.WithRemoteAddr(sink.LocalAddr().String()))
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+
+	tapCh := make(chan string, 4)
+	tapOut := module.NewOutputFunc("tap", func(_ context.Context, pkt *packet.Packet) error {
+		tapCh <- string(pkt.Payload)
+		return nil
+	})
+
+	fo, err := engine.NewFanOut("udp-tee", engine.WithBranches(cli, tapOut))
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, err := engine.NewChain("ingress", engine.WithOutput(fo))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(srv, "ingress")
+
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := eng.Stop(stopCtx); err != nil {
+			t.Errorf("Engine.Stop: %v", err)
+		}
+	}()
+
+	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sender: %v", err)
+	}
+	defer func() { _ = sender.Close() }()
+
+	if _, err := sender.WriteToUDPAddrPort([]byte("fanout-msg"), srv.Addr()); err != nil {
+		t.Fatalf("sender write: %v", err)
+	}
+
+	_ = sink.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, _, err := sink.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("sink read: %v", err)
+	}
+	if string(buf[:n]) != "fanout-msg" {
+		t.Errorf("udp sink got %q; want fanout-msg", buf[:n])
+	}
+
+	select {
+	case got := <-tapCh:
+		if got != "fanout-msg" {
+			t.Errorf("tap got %q; want fanout-msg", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tap branch")
+	}
+}

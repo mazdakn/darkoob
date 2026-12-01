@@ -1,0 +1,385 @@
+package engine_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/proto"
+)
+
+type sliceInput struct {
+	name   string
+	pkts   []*packet.Packet
+	err    error
+	closed atomic.Int32
+}
+
+func (s *sliceInput) Name() string { return s.name }
+
+func (s *sliceInput) Run(ctx context.Context, emit module.EmitFunc) error {
+	for _, p := range s.pkts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := emit(ctx, p); err != nil {
+			return err
+		}
+	}
+	return s.err
+}
+
+func (s *sliceInput) Close() error {
+	s.closed.Add(1)
+	return nil
+}
+
+type captureOutput struct {
+	name   string
+	mu     sync.Mutex
+	pkts   []*packet.Packet
+	onPkt  func(*packet.Packet) error
+	closed atomic.Int32
+}
+
+func (c *captureOutput) Name() string { return c.name }
+
+func (c *captureOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	if c.onPkt != nil {
+		if err := c.onPkt(pkt); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.pkts = append(c.pkts, pkt)
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *captureOutput) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+func (c *captureOutput) packets() []*packet.Packet {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.pkts)
+}
+
+func makeUDP(t *testing.T, payload string) *packet.Packet {
+	t.Helper()
+	p, err := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("127.0.0.1:1000"),
+		packet.WithDstAddrPort("127.0.0.1:2000"),
+		packet.WithPayload([]byte(payload)),
+		packet.WithSize(uint32(len(payload))),
+	)
+	if err != nil {
+		t.Fatalf("packet.New: %v", err)
+	}
+	return p
+}
+
+func TestChainSequentialAndDrop(t *testing.T) {
+	var order []string
+
+	t1 := module.NewTransformerFunc("tag", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+		order = append(order, "t1:"+string(pkt.Payload))
+		pkt.Payload = append(pkt.Payload, []byte("-t1")...)
+		return pkt, module.Continue, nil
+	})
+	t2 := module.NewTransformerFunc("drop-bad", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+		order = append(order, "t2:"+string(pkt.Payload))
+		if string(pkt.Payload) == "bad-t1" {
+			return nil, module.Drop, nil
+		}
+		pkt.Payload = append(pkt.Payload, []byte("-t2")...)
+		return pkt, module.Continue, nil
+	})
+
+	out := &captureOutput{name: "sink"}
+	ch, err := engine.NewChain("main",
+		engine.WithTransformers(t1, t2),
+		engine.WithOutput(out),
+	)
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	in := &sliceInput{
+		name: "src",
+		pkts: []*packet.Packet{makeUDP(t, "good"), makeUDP(t, "bad"), makeUDP(t, "ok")},
+	}
+
+	eng := engine.New()
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind(in, "main"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Engine.Run: %v", err)
+	}
+
+	got := out.packets()
+	if len(got) != 2 {
+		t.Fatalf("received %d packets; want 2", len(got))
+	}
+	if string(got[0].Payload) != "good-t1-t2" || string(got[1].Payload) != "ok-t1-t2" {
+		t.Errorf("unexpected payloads: %q, %q", got[0].Payload, got[1].Payload)
+	}
+
+	wantOrder := []string{"t1:good", "t2:good-t1", "t1:bad", "t2:bad-t1", "t1:ok", "t2:ok-t1"}
+	if !slices.Equal(order, wantOrder) {
+		t.Errorf("evaluation order = %v; want %v", order, wantOrder)
+	}
+
+	stats := eng.Stats().Chains["main"]
+	if stats.PacketsIn != 3 || stats.PacketsOut != 2 || stats.PacketsDropped != 1 || stats.Errors != 0 {
+		t.Errorf("unexpected chain stats: %+v", stats)
+	}
+	if in.closed.Load() != 1 || out.closed.Load() != 1 {
+		t.Errorf("expected Closer modules closed once: in=%d out=%d", in.closed.Load(), out.closed.Load())
+	}
+}
+
+func TestFanOutBroadcastClonesAndIsolates(t *testing.T) {
+	// Each branch mutates the received payload concurrently to verify Clone()
+	// prevents data races under -race.
+	branchA := &captureOutput{
+		name: "branch-a",
+		onPkt: func(p *packet.Packet) error {
+			p.Payload[0] = 'A'
+			p.SetMeta("branch", "a")
+			return nil
+		},
+	}
+	branchB := &captureOutput{
+		name: "branch-b",
+		onPkt: func(p *packet.Packet) error {
+			p.Payload[0] = 'B'
+			p.SetMeta("branch", "b")
+			return nil
+		},
+	}
+
+	fo, err := engine.NewFanOut("tee",
+		engine.WithBranches(branchA, branchB),
+		engine.WithFanOutBufferSize(8),
+	)
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+
+	ch, err := engine.NewChain("ingress", engine.WithOutput(fo))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	pkts := make([]*packet.Packet, 20)
+	for i := range pkts {
+		pkts[i] = makeUDP(t, fmt.Sprintf("pkt-%02d", i))
+	}
+
+	eng := engine.New()
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind(&sliceInput{name: "in", pkts: pkts}, "ingress"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	gotA := branchA.packets()
+	gotB := branchB.packets()
+	if len(gotA) != 20 || len(gotB) != 20 {
+		t.Fatalf("branch counts A=%d B=%d; want 20 each", len(gotA), len(gotB))
+	}
+	for i := range 20 {
+		if gotA[i].Payload[0] != 'A' {
+			t.Errorf("branchA[%d] payload = %q; want prefix 'A'", i, gotA[i].Payload)
+		}
+		if gotB[i].Payload[0] != 'B' {
+			t.Errorf("branchB[%d] payload = %q; want prefix 'B'", i, gotB[i].Payload)
+		}
+	}
+
+	foStats := eng.Stats().FanOuts["tee"]
+	if foStats.PacketsIn != 20 || foStats.Dispatched != 40 || foStats.Dropped != 0 {
+		t.Errorf("unexpected fanout stats: %+v", foStats)
+	}
+}
+
+func TestFanOutRoutedAndDrop(t *testing.T) {
+	even := &captureOutput{name: "even"}
+	odd := &captureOutput{name: "odd"}
+
+	fo, err := engine.NewFanOut("router",
+		engine.WithBranches(even, odd),
+		engine.WithRouter(func(p *packet.Packet) int {
+			switch string(p.Payload) {
+			case "drop":
+				return -1
+			case "0", "2":
+				return 0
+			default:
+				return 1
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+
+	ch, err := engine.NewChain("route-chain", engine.WithOutput(fo))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&sliceInput{
+		name: "in",
+		pkts: []*packet.Packet{makeUDP(t, "0"), makeUDP(t, "1"), makeUDP(t, "2"), makeUDP(t, "drop")},
+	}, "route-chain")
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(even.packets()) != 2 || len(odd.packets()) != 1 {
+		t.Errorf("routed counts even=%d odd=%d; want 2, 1", len(even.packets()), len(odd.packets()))
+	}
+	if fo.Stats().Dropped != 1 {
+		t.Errorf("fanout dropped = %d; want 1", fo.Stats().Dropped)
+	}
+}
+
+func TestFanInMultipleInputs(t *testing.T) {
+	out := &captureOutput{name: "merged"}
+	ch, err := engine.NewChain("merge", engine.WithOutput(out))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	in1 := &sliceInput{name: "in1", pkts: []*packet.Packet{makeUDP(t, "a1"), makeUDP(t, "a2")}}
+	in2 := &sliceInput{name: "in2", pkts: []*packet.Packet{makeUDP(t, "b1"), makeUDP(t, "b2"), makeUDP(t, "b3")}}
+
+	eng := engine.New()
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.BindFanIn("fanin-1", []module.Input{in1, in2}, "merge", 16); err != nil {
+		t.Fatalf("BindFanIn: %v", err)
+	}
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got := len(out.packets()); got != 5 {
+		t.Fatalf("merged output count = %d; want 5", got)
+	}
+}
+
+func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
+	boom := errors.New("socket exploded")
+	var handledErrs atomic.Int32
+
+	badTx := module.NewTransformerFunc("fail-tx", func(_ context.Context, _ *packet.Packet) (*packet.Packet, module.Action, error) {
+		return nil, module.Continue, errors.New("bad packet")
+	})
+
+	ch, _ := engine.NewChain("c", engine.WithTransformers(badTx))
+	eng := engine.New(engine.WithErrorHandler(func(_ string, _ error) {
+		handledErrs.Add(1)
+	}))
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&sliceInput{
+		name: "failing-in",
+		pkts: []*packet.Packet{makeUDP(t, "x")},
+		err:  boom,
+	}, "c")
+
+	err := eng.Run(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("Engine.Run err = %v; want %v", err, boom)
+	}
+	if handledErrs.Load() != 1 {
+		t.Errorf("error handler called %d times; want 1", handledErrs.Load())
+	}
+}
+
+func TestEngineStartStopAndValidation(t *testing.T) {
+	eng := engine.New()
+	if err := eng.AddChain(nil); err == nil {
+		t.Error("AddChain(nil) expected error")
+	}
+	if err := eng.Start(context.Background()); err == nil {
+		t.Error("Start with no inputs expected error")
+	}
+
+	ch, _ := engine.NewChain("c1")
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.AddChain(ch); err == nil {
+		t.Error("duplicate AddChain expected error")
+	}
+	if err := eng.Bind(&sliceInput{name: "x"}, "missing"); err == nil {
+		t.Error("Bind missing chain expected error")
+	}
+
+	// Blocking input to exercise Start + Stop cancellation.
+	blockingIn := &blockingInput{name: "blocker", started: make(chan struct{})}
+	if err := eng.Bind(blockingIn, "c1"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-blockingIn.started
+
+	if err := eng.Start(context.Background()); err == nil {
+		t.Error("second Start while running expected error")
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := eng.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	// Stop must be idempotent.
+	if err := eng.Stop(stopCtx); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+}
+
+type blockingInput struct {
+	name    string
+	started chan struct{}
+}
+
+func (b *blockingInput) Name() string { return b.name }
+
+func (b *blockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
+	close(b.started)
+	<-ctx.Done()
+	return nil
+}

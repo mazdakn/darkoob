@@ -1,1 +1,112 @@
 # darkoob
+
+**darkoob** is a modular networking pipeline written in Go. Packets enter through **Input I/O** modules, flow sequentially through **Transformers** inside a **Chain** (or branch/merge across goroutines via **FanOut** / **FanIn**), and exit through **Output I/O** modules—all orchestrated by an `engine.Engine`.
+
+## Architecture
+
+- **Input I/O** (`module.Input`): produces `*packet.Packet` values (MVP: `io/udpserver`).
+- **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (MVP: `transform/filter`, modeled after `firecore`).
+- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (MVP: `io/udpclient`).
+- **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
+- **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
+- **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
+
+## Quick Start (Library)
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/udpclient"
+	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/proto"
+	"github.com/mazdakn/darkoob/transform/filter"
+)
+
+func main() {
+	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:9000"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	cli, err := udpclient.New(
+		udpclient.WithRemoteAddr("127.0.0.1:9001"),
+		udpclient.WithBidirectional(true),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	pktFilter := filter.New()
+	dropRule, _ := filter.NewRule(
+		filter.WithName("drop-bad"),
+		filter.WithProto(proto.UDP),
+		filter.WithPayload("forbidden"),
+		filter.WithAction(filter.Drop),
+	)
+	_ = pktFilter.AddRule(dropRule)
+
+	fwdChain, _ := engine.NewChain("forward",
+		engine.WithTransformers(pktFilter),
+		engine.WithOutput(cli),
+	)
+	revChain, _ := engine.NewChain("reverse",
+		engine.WithOutput(srv.ReplyOutput()),
+	)
+
+	eng := engine.New()
+	_ = eng.AddChain(fwdChain)
+	_ = eng.AddChain(revChain)
+	_ = eng.Bind(srv, "forward")
+	_ = eng.Bind(cli.ReplyInput(), "reverse")
+
+	if err := eng.Run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## CLI
+
+```sh
+make build
+./bin/darkoob -listen 127.0.0.1:9000 -remote 127.0.0.1:9001 -bidirectional=true
+```
+
+Flags:
+- `-listen` — local UDP listen address (default `127.0.0.1:9000`)
+- `-remote` — remote UDP destination address (required)
+- `-bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
+- `-session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
+- `-drop-src` — comma-separated source IPs/CIDRs to drop
+- `-drop-payload` — regex pattern of payloads to drop
+- `-default-action` — default filter action (`accept` or `drop`, default `accept`)
+- `-log-level` — `debug`, `info`, `warn`, or `error`
+
+## Packages
+
+| Package | Purpose |
+|---|---|
+| `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
+| `module` | Core `Input`, `Transformer`, `Output`, `Action`, and `EmitFunc` interfaces |
+| `packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
+| `proto`, `port`, `set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
+| `transform/filter` | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
+| `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` |
+| `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` |
+| `cmd/darkoob` | Flag-driven CLI binary |
+
+## Testing & Verification
+
+```sh
+make all
+```
+
+Runs `go vet`, `golangci-lint`, `go test ./... -vet=all -race -cover`, and builds `bin/darkoob`.
+
+## License
+
+Apache 2.0 (see [LICENSE](LICENSE)).

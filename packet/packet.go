@@ -1,0 +1,198 @@
+package packet
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"net/netip"
+
+	"github.com/mazdakn/darkoob/proto"
+)
+
+type Option func(*Packet) error
+
+func WithName(name string) Option {
+	return func(p *Packet) error {
+		p.Name = name
+		return nil
+	}
+}
+
+func WithProto(p proto.Proto) Option {
+	return func(pkt *Packet) error {
+		pkt.Proto = p
+		return nil
+	}
+}
+
+func WithSrcPort(port uint16) Option {
+	return func(p *Packet) error {
+		p.Src = netip.AddrPortFrom(p.Src.Addr(), port)
+		return nil
+	}
+}
+
+func WithDstPort(port uint16) Option {
+	return func(p *Packet) error {
+		p.Dst = netip.AddrPortFrom(p.Dst.Addr(), port)
+		return nil
+	}
+}
+
+func WithSrcAddr(addr string) Option {
+	return func(p *Packet) error {
+		ip, err := netip.ParseAddr(addr)
+		if err != nil {
+			return fmt.Errorf("invalid source address: %q", addr)
+		}
+		p.Src = netip.AddrPortFrom(ip, p.Src.Port())
+		return nil
+	}
+}
+
+func WithDstAddr(addr string) Option {
+	return func(p *Packet) error {
+		ip, err := netip.ParseAddr(addr)
+		if err != nil {
+			return fmt.Errorf("invalid destination address: %q", addr)
+		}
+		p.Dst = netip.AddrPortFrom(ip, p.Dst.Port())
+		return nil
+	}
+}
+
+func WithSrcAddrPort(addrPort string) Option {
+	return func(p *Packet) error {
+		ap, err := netip.ParseAddrPort(addrPort)
+		if err != nil {
+			return fmt.Errorf("invalid source address:port: %q", addrPort)
+		}
+		p.Src = ap
+		return nil
+	}
+}
+
+func WithDstAddrPort(addrPort string) Option {
+	return func(p *Packet) error {
+		ap, err := netip.ParseAddrPort(addrPort)
+		if err != nil {
+			return fmt.Errorf("invalid destination address:port: %q", addrPort)
+		}
+		p.Dst = ap
+		return nil
+	}
+}
+
+func WithIngressIface(iface string) Option {
+	return func(p *Packet) error {
+		p.IngressIface = iface
+		return nil
+	}
+}
+
+func WithEgressIface(iface string) Option {
+	return func(p *Packet) error {
+		p.EgressIface = iface
+		return nil
+	}
+}
+
+func WithPayload(payload []byte) Option {
+	return func(p *Packet) error {
+		p.Payload = bytes.Clone(payload)
+		return nil
+	}
+}
+
+// WithSize sets the packet's full on-the-wire size, including headers. This
+// is distinct from Payload, which callers may populate with only a slice of
+// the packet's bytes (e.g. for payload matching) that does not reflect the
+// packet's true size.
+func WithSize(size uint32) Option {
+	return func(p *Packet) error {
+		p.Size = size
+		return nil
+	}
+}
+
+// WithMeta attaches a key/value entry to the packet's metadata map.
+func WithMeta(key string, val any) Option {
+	return func(p *Packet) error {
+		if key == "" {
+			return fmt.Errorf("metadata key must not be empty")
+		}
+		p.SetMeta(key, val)
+		return nil
+	}
+}
+
+func New(opts ...Option) (*Packet, error) {
+	var p Packet
+	for _, o := range opts {
+		if o == nil {
+			return nil, fmt.Errorf("packet option must not be nil")
+		}
+		if err := o(&p); err != nil {
+			return nil, err
+		}
+	}
+	return &p, nil
+}
+
+type Packet struct {
+	Src netip.AddrPort
+	Dst netip.AddrPort
+
+	Proto proto.Proto
+
+	Payload []byte
+	// Size is the packet's full on-the-wire size, including headers. Unlike
+	// len(Payload), it reflects the true packet size even when Payload holds
+	// only a partial slice of the packet's bytes.
+	Size uint32
+
+	IngressIface string
+	EgressIface  string
+	Name         string
+
+	// Meta holds extensible per-packet pipeline metadata (e.g., filter traces,
+	// session identifiers, or module-specific tags).
+	Meta map[string]any
+}
+
+// SetMeta stores a key/value entry on the packet, initializing Meta lazily.
+func (p *Packet) SetMeta(key string, val any) {
+	if p.Meta == nil {
+		p.Meta = make(map[string]any)
+	}
+	p.Meta[key] = val
+}
+
+// GetMeta returns the metadata value associated with key, if present.
+func (p *Packet) GetMeta(key string) (any, bool) {
+	if p == nil || p.Meta == nil {
+		return nil, false
+	}
+	val, ok := p.Meta[key]
+	return val, ok
+}
+
+// Clone returns a copy of p with an independent Payload slice and Meta map so
+// concurrent fan-out branches cannot race on shared buffers or metadata maps.
+func (p *Packet) Clone() *Packet {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Payload = bytes.Clone(p.Payload)
+	cp.Meta = maps.Clone(p.Meta)
+	return &cp
+}
+
+func (p *Packet) String() string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return fmt.Sprintf("%s{%s:%d->%s:%d}", p.Proto, p.Src.Addr().String(), p.Src.Port(),
+		p.Dst.Addr().String(), p.Dst.Port())
+}

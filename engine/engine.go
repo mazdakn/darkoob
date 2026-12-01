@@ -1,0 +1,512 @@
+// Package engine encapsulates darkoob's execution graph: sequential Chains,
+// goroutine-backed FanOut/FanIn connectors, and lifecycle supervision.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"sync"
+
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/packet"
+)
+
+// ErrorHandler receives non-fatal packet processing errors encountered inside
+// Chains or FanOut branches.
+type ErrorHandler func(stage string, err error)
+
+// Stats aggregates point-in-time counters across the Engine's Chains and FanOuts.
+type Stats struct {
+	Chains  map[string]ChainStats
+	FanOuts map[string]FanOutStats
+}
+
+// Option configures an Engine.
+type Option func(*Engine)
+
+// WithLogger sets the structured logger used by the Engine.
+func WithLogger(logger *slog.Logger) Option {
+	return func(e *Engine) {
+		if logger != nil {
+			e.logger = logger
+		}
+	}
+}
+
+// WithErrorHandler registers a callback invoked on non-fatal packet errors.
+func WithErrorHandler(fn ErrorHandler) Option {
+	return func(e *Engine) {
+		e.onError = fn
+	}
+}
+
+// WithBufferSize sets the default channel buffer size for FanIn bindings when
+// a binding specifies bufSize <= 0.
+func WithBufferSize(n int) Option {
+	return func(e *Engine) {
+		if n > 0 {
+			e.defaultBufSize = n
+		}
+	}
+}
+
+type inputBinding struct {
+	input     module.Input
+	chainName string
+}
+
+// Engine encapsulates darkoob's Chains, Input bindings, FanIn/FanOut goroutine
+// boundaries, graceful shutdown, and statistics.
+type Engine struct {
+	logger         *slog.Logger
+	onError        ErrorHandler
+	defaultBufSize int
+
+	mu           sync.Mutex
+	chains       map[string]*Chain
+	bindings     []inputBinding
+	fanIns       []fanInBinding
+	running      bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+	fatalErr     error
+	fatalErrOnce sync.Once
+	stopOnce     sync.Once
+}
+
+// New creates a new Engine with the supplied options.
+func New(opts ...Option) *Engine {
+	e := &Engine{
+		logger:         slog.Default(),
+		defaultBufSize: defaultChannelBufferSize,
+		chains:         make(map[string]*Chain),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(e)
+		}
+	}
+	return e
+}
+
+// AddChain registers a named Chain with the Engine. Chain names must be unique.
+func (e *Engine) AddChain(c *Chain) error {
+	if c == nil {
+		return fmt.Errorf("chain must not be nil")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return fmt.Errorf("cannot add chain %q while engine is running", c.name)
+	}
+	if _, exists := e.chains[c.name]; exists {
+		return fmt.Errorf("chain %q already exists", c.name)
+	}
+	e.chains[c.name] = c
+	return nil
+}
+
+// Bind connects an Input directly to a registered Chain. Packets emitted by in
+// are evaluated sequentially inside the Chain on in's goroutine (no extra
+// channel hop).
+func (e *Engine) Bind(in module.Input, chainName string) error {
+	if in == nil {
+		return fmt.Errorf("input must not be nil")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return fmt.Errorf("cannot bind input %q while engine is running", in.Name())
+	}
+	if _, ok := e.chains[chainName]; !ok {
+		return fmt.Errorf("chain %q does not exist", chainName)
+	}
+	e.bindings = append(e.bindings, inputBinding{input: in, chainName: chainName})
+	return nil
+}
+
+// BindFanIn connects multiple Inputs to a single registered Chain via a
+// goroutine-backed bounded channel (Fan-In). If bufSize <= 0, the Engine's
+// default buffer size is used.
+func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string, bufSize int) error {
+	if name == "" {
+		return fmt.Errorf("fan-in name must not be empty")
+	}
+	if len(inputs) == 0 {
+		return fmt.Errorf("fan-in %q: at least one input is required", name)
+	}
+	for _, in := range inputs {
+		if in == nil {
+			return fmt.Errorf("fan-in %q: input must not be nil", name)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return fmt.Errorf("cannot bind fan-in %q while engine is running", name)
+	}
+	if _, ok := e.chains[chainName]; !ok {
+		return fmt.Errorf("chain %q does not exist", chainName)
+	}
+	if bufSize <= 0 {
+		bufSize = e.defaultBufSize
+	}
+	e.fanIns = append(e.fanIns, fanInBinding{
+		name:      name,
+		inputs:    slices.Clone(inputs),
+		chainName: chainName,
+		bufSize:   bufSize,
+	})
+	return nil
+}
+
+// Run starts the Engine and blocks until ctx is canceled or an Input returns a
+// fatal error. It performs a clean shutdown before returning.
+func (e *Engine) Run(ctx context.Context) error {
+	if err := e.Start(ctx); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	done := e.done
+	e.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+	case <-done:
+	}
+
+	stopErr := e.Stop(context.Background())
+
+	e.mu.Lock()
+	fatal := e.fatalErr
+	e.mu.Unlock()
+
+	if fatal != nil {
+		return fatal
+	}
+	return stopErr
+}
+
+// Start launches all FanOut workers, FanIn multiplexers, and Input goroutines
+// in the background and returns immediately. Call Stop to shut down cleanly.
+func (e *Engine) Start(ctx context.Context) error {
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return fmt.Errorf("engine is already running")
+	}
+	if len(e.bindings) == 0 && len(e.fanIns) == 0 {
+		e.mu.Unlock()
+		return fmt.Errorf("engine has no bound inputs")
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	e.running = true
+	e.cancel = cancel
+	e.done = done
+	e.fatalErr = nil
+	e.fatalErrOnce = sync.Once{}
+	e.stopOnce = sync.Once{}
+
+	chains := maps.Clone(e.chains)
+	bindings := slices.Clone(e.bindings)
+	fanIns := slices.Clone(e.fanIns)
+	e.mu.Unlock()
+
+	fanOutLayers := collectFanOutLayers(chains)
+	closers := collectClosers(chains, bindings, fanIns)
+
+	// Start all FanOut worker goroutines before any Input can emit packets.
+	for _, layer := range fanOutLayers {
+		for _, fo := range layer {
+			fo.start(runCtx, e.handleError)
+		}
+	}
+
+	var inputWG sync.WaitGroup
+	var fanInWG sync.WaitGroup
+
+	// Start direct Input -> Chain goroutines (sequential evaluation per Input).
+	for _, b := range bindings {
+		in := b.input
+		chain := chains[b.chainName]
+		inputWG.Go(func() {
+			err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
+				if emitCtx == nil {
+					emitCtx = runCtx
+				}
+				if writeErr := chain.Write(emitCtx, pkt); writeErr != nil {
+					if !errors.Is(writeErr, context.Canceled) {
+						e.handleError(chain.Name(), writeErr)
+					}
+				}
+				return nil
+			})
+			e.recordInputExit(in.Name(), err, runCtx, cancel)
+		})
+	}
+
+	// Start FanIn bindings: each Input runs in its own goroutine feeding a
+	// shared bounded channel consumed by a dedicated worker feeding the Chain.
+	type fanInHandle struct {
+		ch      chan *packet.Packet
+		inputWG *sync.WaitGroup
+	}
+	fanInHandles := make([]fanInHandle, 0, len(fanIns))
+	for _, fi := range fanIns {
+		ch := make(chan *packet.Packet, fi.bufSize)
+		chain := chains[fi.chainName]
+		fiName := fi.name
+		fiInputWG := &sync.WaitGroup{}
+
+		fanInWG.Go(func() {
+			for pkt := range ch {
+				if writeErr := chain.Write(runCtx, pkt); writeErr != nil {
+					if !errors.Is(writeErr, context.Canceled) {
+						e.handleError(fmt.Sprintf("fanin:%s->%s", fiName, chain.Name()), writeErr)
+					}
+				}
+			}
+		})
+
+		for _, input := range fi.inputs {
+			in := input
+			fiInputWG.Go(func() {
+				err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
+					select {
+					case ch <- pkt:
+						return nil
+					case <-emitCtx.Done():
+						return emitCtx.Err()
+					case <-runCtx.Done():
+						return runCtx.Err()
+					}
+				})
+				e.recordInputExit(in.Name(), err, runCtx, cancel)
+			})
+		}
+
+		fanInHandles = append(fanInHandles, fanInHandle{ch: ch, inputWG: fiInputWG})
+	}
+
+	// Supervisor goroutine coordinates ordered, panic-free teardown once all
+	// inputs exit (either naturally, on fatal error, or after ctx cancellation).
+	go func() {
+		inputWG.Wait()
+		for _, h := range fanInHandles {
+			h.inputWG.Wait()
+			close(h.ch)
+		}
+		fanInWG.Wait()
+
+		// Stop FanOuts shallowest-to-deepest so no producer can send to a closed
+		// downstream channel.
+		for _, layer := range fanOutLayers {
+			for _, fo := range layer {
+				fo.stop()
+			}
+		}
+
+		for _, c := range closers {
+			if err := c.Close(); err != nil && !errors.Is(err, context.Canceled) {
+				e.logger.Warn("error closing module", "err", err)
+			}
+		}
+
+		e.mu.Lock()
+		e.running = false
+		e.mu.Unlock()
+		close(done)
+	}()
+
+	return nil
+}
+
+// Stop cancels the running Engine and waits until all goroutines and modules
+// have shut down, or until ctx expires. Stop is safe to call multiple times.
+func (e *Engine) Stop(ctx context.Context) error {
+	e.mu.Lock()
+	cancel := e.cancel
+	done := e.done
+	e.mu.Unlock()
+
+	if cancel == nil || done == nil {
+		return nil
+	}
+
+	e.stopOnce.Do(func() {
+		cancel()
+	})
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Stats returns a snapshot of counters for every registered Chain and FanOut.
+func (e *Engine) Stats() Stats {
+	e.mu.Lock()
+	chains := maps.Clone(e.chains)
+	e.mu.Unlock()
+
+	stats := Stats{
+		Chains:  make(map[string]ChainStats, len(chains)),
+		FanOuts: make(map[string]FanOutStats),
+	}
+	for name, c := range chains {
+		stats.Chains[name] = c.Stats()
+	}
+	for _, layer := range collectFanOutLayers(chains) {
+		for _, fo := range layer {
+			stats.FanOuts[fo.Name()] = fo.Stats()
+		}
+	}
+	return stats
+}
+
+func (e *Engine) recordInputExit(name string, err error, runCtx context.Context, cancel context.CancelFunc) {
+	if err == nil || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
+		return
+	}
+	e.fatalErrOnce.Do(func() {
+		e.mu.Lock()
+		e.fatalErr = fmt.Errorf("input %q: %w", name, err)
+		e.mu.Unlock()
+		cancel()
+	})
+}
+
+func (e *Engine) handleError(stage string, err error) {
+	if e.onError != nil {
+		e.onError(stage, err)
+		return
+	}
+	e.logger.Error("pipeline error", "stage", stage, "err", err)
+}
+
+// collectFanOutLayers discovers every FanOut reachable from registered chains
+// and groups them by depth (shallowest first) for safe ordered teardown.
+func collectFanOutLayers(chains map[string]*Chain) [][]*FanOut {
+	depthByFO := make(map[*FanOut]int)
+	var walkOutput func(out module.Output, depth int, visiting map[any]bool)
+	walkOutput = func(out module.Output, depth int, visiting map[any]bool) {
+		if out == nil {
+			return
+		}
+		comparable := reflect.TypeOf(out).Comparable()
+		if comparable {
+			if visiting[out] {
+				return
+			}
+			visiting[out] = true
+			defer delete(visiting, out)
+		}
+
+		switch v := out.(type) {
+		case *Chain:
+			walkOutput(v.output, depth, visiting)
+		case *FanOut:
+			if cur, ok := depthByFO[v]; !ok || depth > cur {
+				depthByFO[v] = depth
+			}
+			for _, b := range v.branches {
+				walkOutput(b, depth+1, visiting)
+			}
+		}
+	}
+
+	for _, c := range chains {
+		walkOutput(c, 0, make(map[any]bool))
+	}
+
+	if len(depthByFO) == 0 {
+		return nil
+	}
+
+	maxDepth := 0
+	for _, d := range depthByFO {
+		if d > maxDepth {
+			maxDepth = d
+		}
+	}
+	layers := make([][]*FanOut, maxDepth+1)
+	for fo, d := range depthByFO {
+		layers[d] = append(layers[d], fo)
+	}
+	return layers
+}
+
+// collectClosers returns a deduplicated list of all modules implementing
+// io.Closer across registered inputs, transformers, and outputs.
+func collectClosers(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding) []io.Closer {
+	seen := make(map[any]bool)
+	var closers []io.Closer
+
+	markSeen := func(v any) bool {
+		if v == nil {
+			return true
+		}
+		if reflect.TypeOf(v).Comparable() {
+			if seen[v] {
+				return true
+			}
+			seen[v] = true
+		}
+		return false
+	}
+
+	add := func(v any) {
+		if markSeen(v) {
+			return
+		}
+		if c, ok := v.(io.Closer); ok {
+			closers = append(closers, c)
+		}
+	}
+
+	for _, b := range bindings {
+		add(b.input)
+	}
+	for _, fi := range fanIns {
+		for _, in := range fi.inputs {
+			add(in)
+		}
+	}
+
+	var walkOutput func(out module.Output)
+	walkOutput = func(out module.Output) {
+		if markSeen(out) {
+			return
+		}
+		if c, ok := out.(io.Closer); ok {
+			closers = append(closers, c)
+		}
+		switch v := out.(type) {
+		case *Chain:
+			for _, t := range v.transformers {
+				add(t)
+			}
+			walkOutput(v.output)
+		case *FanOut:
+			for _, b := range v.branches {
+				walkOutput(b)
+			}
+		}
+	}
+	for _, c := range chains {
+		walkOutput(c)
+	}
+	return closers
+}

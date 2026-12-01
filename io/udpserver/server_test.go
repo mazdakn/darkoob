@@ -1,0 +1,118 @@
+package udpserver_test
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/packet"
+	"github.com/mazdakn/darkoob/proto"
+)
+
+func TestServerReceiveAndReply(t *testing.T) {
+	srv, err := udpserver.New(
+		udpserver.WithName("test-udp"),
+		udpserver.WithListenAddr("127.0.0.1:0"),
+	)
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	if srv.Name() != "test-udp" {
+		t.Fatalf("Name() = %q; want test-udp", srv.Name())
+	}
+	if !srv.Addr().IsValid() || srv.Addr().Port() == 0 {
+		t.Fatalf("invalid bound addr: %v", srv.Addr())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotCh := make(chan *packet.Packet, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	clientConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP client: %v", err)
+	}
+	defer func() { _ = clientConn.Close() }()
+
+	if _, err := clientConn.WriteToUDPAddrPort([]byte("ping"), srv.Addr()); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+
+	var received *packet.Packet
+	select {
+	case received = <-gotCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for packet from udpserver")
+	}
+
+	if received.Proto != proto.UDP {
+		t.Errorf("Proto = %v; want UDP", received.Proto)
+	}
+	if string(received.Payload) != "ping" || received.Size != 4 {
+		t.Errorf("Payload=%q Size=%d; want ping, 4", received.Payload, received.Size)
+	}
+	if received.Dst != srv.Addr() {
+		t.Errorf("Dst = %v; want %v", received.Dst, srv.Addr())
+	}
+
+	// Verify ReplyOutput sends back to client through the same listener socket.
+	reply := &packet.Packet{
+		Src:     srv.Addr(),
+		Dst:     received.Src,
+		Proto:   proto.UDP,
+		Payload: []byte("pong"),
+		Size:    4,
+	}
+	if err := srv.ReplyOutput().Write(ctx, reply); err != nil {
+		t.Fatalf("ReplyOutput.Write: %v", err)
+	}
+
+	_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, from, err := clientConn.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("client read reply: %v", err)
+	}
+	if string(buf[:n]) != "pong" {
+		t.Errorf("reply payload = %q; want pong", buf[:n])
+	}
+	fromUnmapped := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+	if fromUnmapped != srv.Addr() {
+		t.Errorf("reply source = %v; want %v", fromUnmapped, srv.Addr())
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run returned error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for udpserver.Run to exit")
+	}
+}
+
+func TestServerValidation(t *testing.T) {
+	if _, err := udpserver.New(); err == nil {
+		t.Error("New() without listen addr or conn expected error")
+	}
+	if _, err := udpserver.New(udpserver.WithName("")); err == nil {
+		t.Error("WithName empty expected error")
+	}
+	if _, err := udpserver.New(udpserver.WithReadBufferSize(0)); err == nil {
+		t.Error("WithReadBufferSize(0) expected error")
+	}
+}
