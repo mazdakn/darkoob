@@ -14,7 +14,6 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 type runConfig struct {
@@ -83,23 +82,21 @@ func runPipeline(ctx context.Context, cfg runConfig, logger *slog.Logger) error 
 		}
 	}
 
-	res, err := config.Build(spec, config.WithLogger(logger))
-	if err != nil {
-		return err
-	}
-
-	if cfg.configPath != "" {
-		logger.Info("darkoob started",
-			"config", cfg.configPath,
-			"io_modules", len(res.IO),
-			"chains", len(spec.Chains),
-		)
-		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-			if srv, ok := res.IO[name].(*udpserver.Server); ok {
-				logger.Info("udp listener active", "module", name, "listen", srv.Addr().String())
+	return runSpec(ctx, spec, logger, func(res *config.BuildResult) {
+		if cfg.configPath != "" {
+			logger.Info("darkoob started",
+				"config", cfg.configPath,
+				"io_modules", len(res.IO),
+				"chains", len(spec.Chains),
+			)
+			for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+				if srv, ok := res.IO[name].(*udpserver.Server); ok {
+					logger.Info("udp listener active", "module", name, "listen", srv.Addr().String())
+				}
 			}
+			return
 		}
-	} else {
+
 		listen := cfg.listenAddr
 		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
 			listen = srv.Addr().String()
@@ -109,6 +106,17 @@ func runPipeline(ctx context.Context, cfg runConfig, logger *slog.Logger) error 
 			"remote", cfg.remoteAddr,
 			"bidirectional", cfg.bidirectional,
 		)
+	})
+}
+
+func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuilt func(*config.BuildResult)) error {
+	res, err := config.Build(spec, config.WithLogger(logger))
+	if err != nil {
+		return err
+	}
+
+	if onBuilt != nil {
+		onBuilt(res)
 	}
 
 	runErr := res.Engine.Run(ctx)
@@ -140,10 +148,6 @@ func runPipeline(ctx context.Context, cfg runConfig, logger *slog.Logger) error 
 func buildFlagSpec(cfg runConfig) (*config.Spec, error) {
 	if cfg.remoteAddr == "" {
 		return nil, fmt.Errorf("either --config or --remote address is required")
-	}
-
-	if _, err := filter.ParseAction(cfg.defaultAction); err != nil {
-		return nil, fmt.Errorf("invalid --default-action: %w", err)
 	}
 
 	spec := config.NewSpec()

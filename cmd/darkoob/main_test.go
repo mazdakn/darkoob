@@ -56,6 +56,14 @@ func TestRunCmdStartsAndStopsCleanly(t *testing.T) {
 }
 
 func TestEchoCmdStartsAndStopsCleanly(t *testing.T) {
+	spec := buildEchoSpec(echoConfig{listenAddr: "127.0.0.1:0", prefix: "re:"})
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("buildEchoSpec Validate: %v", err)
+	}
+	if spec.IO["udp-in"].Type != "udp_server" || spec.Transforms["echo"].Type != "echo" {
+		t.Fatalf("unexpected echo spec: %+v", spec)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 

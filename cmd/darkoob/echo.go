@@ -6,9 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/transform/echo"
 )
 
 type echoConfig struct {
@@ -35,56 +34,42 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func runEcho(ctx context.Context, cfg echoConfig, logger *slog.Logger) error {
-	srv, err := udpserver.New(
-		udpserver.WithName("udp-in"),
-		udpserver.WithListenAddr(cfg.listenAddr),
-		udpserver.WithLogger(logger),
-	)
-	if err != nil {
-		return err
+func buildEchoSpec(cfg echoConfig) *config.Spec {
+	spec := config.NewSpec()
+	spec.IO["udp-in"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": cfg.listenAddr},
 	}
 
-	var echoOpts []echo.Option
+	var echoCfg map[string]any
 	if cfg.prefix != "" {
-		echoOpts = append(echoOpts, echo.WithPrefix([]byte(cfg.prefix)))
+		echoCfg = map[string]any{"prefix": cfg.prefix}
 	}
-	echoTx := echo.New(echoOpts...)
-
-	echoChain, err := engine.NewChain("echo",
-		engine.WithTransformers(echoTx),
-		engine.WithOutput(srv.ReplyOutput()),
-	)
-	if err != nil {
-		_ = srv.Close()
-		return err
+	spec.Transforms["echo"] = config.ModuleSpec{
+		Type:   "echo",
+		Config: echoCfg,
 	}
 
-	eng := engine.New(engine.WithLogger(logger))
-	if err := eng.AddChain(echoChain); err != nil {
-		_ = srv.Close()
-		return err
-	}
-	if err := eng.Bind(srv, "echo"); err != nil {
-		_ = srv.Close()
-		return err
+	replyOut := config.EndpointRef{Module: "udp-in", Port: "reply"}
+	spec.Chains["echo"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "udp-in"}},
+		Transforms: []config.TransformRef{{Ref: "echo"}},
+		To:         &replyOut,
 	}
 
-	logger.Info("darkoob echo started",
-		"listen", srv.Addr().String(),
-		"prefix", cfg.prefix,
-	)
+	return spec
+}
 
-	err = eng.Run(ctx)
-
-	if cs, ok := eng.Stats().Chains["echo"]; ok {
-		logger.Info("chain stats",
-			"chain", "echo",
-			"in", cs.PacketsIn,
-			"out", cs.PacketsOut,
-			"dropped", cs.PacketsDropped,
-			"errors", cs.Errors,
+func runEcho(ctx context.Context, cfg echoConfig, logger *slog.Logger) error {
+	spec := buildEchoSpec(cfg)
+	return runSpec(ctx, spec, logger, func(res *config.BuildResult) {
+		listen := cfg.listenAddr
+		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
+			listen = srv.Addr().String()
+		}
+		logger.Info("darkoob echo started",
+			"listen", listen,
+			"prefix", cfg.prefix,
 		)
-	}
-	return err
+	})
 }
