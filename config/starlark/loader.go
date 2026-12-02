@@ -220,7 +220,8 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		Members: starlark.StringDict{
 			"filter":   starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
 			"echo":     starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
-			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
+			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinFileAwareTransform("starlark")),
+			"wasm":     starlark.NewBuiltin("transform.wasm", e.builtinFileAwareTransform("wasm")),
 			"module":   starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
 			"inline":   starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
@@ -331,29 +332,31 @@ func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
 	return target, nil
 }
 
-func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := kwargsToMap(restKwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-	}
-	if rawFile, ok := cfg["file"]; ok {
-		fileStr, ok := rawFile.(string)
-		if !ok {
-			return nil, fmt.Errorf("%s(%q): file must be a string", fn.Name(), name)
+func (e *scriptEnv) builtinFileAwareTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
+		if err != nil {
+			return nil, err
 		}
-		if e.loadDir != "" {
-			resolved, err := e.resolveSandboxedPath(fileStr)
-			if err != nil {
-				return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		cfg, err := kwargsToMap(restKwargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		if rawFile, ok := cfg["file"]; ok {
+			fileStr, ok := rawFile.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s(%q): file must be a string", fn.Name(), name)
 			}
-			cfg["file"] = resolved
+			if e.loadDir != "" {
+				resolved, err := e.resolveSandboxedPath(fileStr)
+				if err != nil {
+					return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+				}
+				cfg["file"] = resolved
+			}
 		}
+		return e.registerTransform(name, typeName, cfg)
 	}
-	return e.registerTransform(name, "starlark", cfg)
 }
 
 func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {

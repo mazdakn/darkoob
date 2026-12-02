@@ -15,6 +15,7 @@ import (
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
 	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
+	wasmtx "github.com/mazdakn/darkoob/transform/wasm"
 )
 
 func registerBuiltins(r *Registry) {
@@ -23,6 +24,7 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
 	_ = r.RegisterTransform("starlark", buildStarlarkTransform)
+	_ = r.RegisterTransform("wasm", buildWasmTransform)
 }
 
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
@@ -162,6 +164,52 @@ func buildStarlarkTransform(ctx BuildContext, name string, cfg map[string]any) (
 	}
 
 	return starlarktx.New(opts...)
+}
+
+func buildWasmTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
+	if err := checkAllowedKeys(cfg, "file", "entry", "buffer_size", "buffer_offset", "timeout"); err != nil {
+		return nil, err
+	}
+
+	opts := []wasmtx.Option{
+		wasmtx.WithName(name),
+		wasmtx.WithLogger(ctx.Logger),
+	}
+
+	if file, ok, err := optString(cfg, "file"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wasmtx.WithFile(file))
+	}
+
+	if entry, ok, err := optString(cfg, "entry"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wasmtx.WithEntry(entry))
+	}
+
+	if bufSize, ok, err := optInt(cfg, "buffer_size"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wasmtx.WithBufferSize(bufSize))
+	}
+
+	if bufOffset, ok, err := optInt(cfg, "buffer_offset"); err != nil {
+		return nil, err
+	} else if ok {
+		if bufOffset < 0 || bufOffset > math.MaxUint32 {
+			return nil, fmt.Errorf("buffer_offset %d out of uint32 range", bufOffset)
+		}
+		opts = append(opts, wasmtx.WithBufferOffset(uint32(bufOffset)))
+	}
+
+	if timeout, ok, err := optDuration(cfg, "timeout"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wasmtx.WithTimeout(timeout))
+	}
+
+	return wasmtx.New(opts...)
 }
 
 func buildFilterTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {

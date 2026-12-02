@@ -342,3 +342,93 @@ chain("c", input = edge, transforms = [rw], output = edge.reply)
 		t.Fatalf("expected path escape error, got %v", err)
 	}
 }
+
+func TestWasmTransformerInStarlarkPipelineEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	wasmPath := filepath.Join(dir, "upper.wasm")
+	pipelinePath := filepath.Join(dir, "pipeline.star")
+
+	// Minimal valid Wasm module: exports memory (1 page) + process(ptr,len,cap)->len
+	// that XORs every byte with 0x20 (toggles ASCII case).
+	funcBody := []byte{
+		0x01, 0x01, 0x7f, // 1 local i32 (local 3 = i)
+		0x02, 0x40, // block
+		0x03, 0x40, // loop
+		0x20, 0x03, 0x20, 0x01, 0x4e, 0x0d, 0x01, // if i >= len: break
+		0x20, 0x00, 0x20, 0x03, 0x6a, // ptr + i
+		0x20, 0x00, 0x20, 0x03, 0x6a, 0x2d, 0x00, 0x00, // mem[ptr+i]
+		0x41, 0x20, 0x73, // ^ 0x20
+		0x3a, 0x00, 0x00, // store8
+		0x20, 0x03, 0x41, 0x01, 0x6a, 0x21, 0x03, // i++
+		0x0c, 0x00, // continue
+		0x0b, 0x0b, // end loop, end block
+		0x20, 0x01, // return len
+		0x0b, // end func
+	}
+	codeSection := append([]byte{0x01, byte(len(funcBody))}, funcBody...)
+	wasmBytes := []byte{
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+		0x01, 0x08, 0x01, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, // type 0
+		0x03, 0x02, 0x01, 0x00, // func 0 -> type 0
+		0x05, 0x03, 0x01, 0x00, 0x01, // memory min=1
+		0x07, 0x14, 0x02, // exports
+		0x06, 'm', 'e', 'm', 'o', 'r', 'y', 0x02, 0x00,
+		0x07, 'p', 'r', 'o', 'c', 'e', 's', 's', 0x00, 0x00,
+		0x0a, byte(len(codeSection)),
+	}
+	wasmBytes = append(wasmBytes, codeSection...)
+
+	pipelineSrc := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = transform.wasm("upper", file = "upper.wasm", timeout = "100ms")
+ec   = transform.echo("echo")
+chain("wasm_echo", input = edge, transforms = [up, ec], output = edge.reply)
+`
+	if err := os.WriteFile(wasmPath, wasmBytes, 0o600); err != nil {
+		t.Fatalf("write upper.wasm: %v", err)
+	}
+	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
+		t.Fatalf("write pipeline.star: %v", err)
+	}
+
+	spec, err := darkoobstarlark.LoadFile(pipelinePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := res.Engine.Start(context.Background()); err != nil {
+		_ = res.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := res.Engine.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if _, err := client.WriteToUDPAddrPort([]byte("hello"), srv.Addr()); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, _, err := client.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(buf[:n]) != "HELLO" {
+		t.Fatalf("reply = %q; want HELLO", buf[:n])
+	}
+}

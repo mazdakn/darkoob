@@ -265,3 +265,27 @@ func TestTransformerNewValidationErrors(t *testing.T) {
 		t.Fatalf("expected non-callable entry error, got %v", err)
 	}
 }
+
+func BenchmarkStarlarkProcess(b *testing.B) {
+	tx, err := starlarktx.New(starlarktx.WithCode(`
+def process(pkt):
+    if pkt.payload.startswith("X"):
+        return DROP
+    pkt.payload = pkt.payload.upper()
+    return CONTINUE
+`))
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+
+	ctx := context.Background()
+	payload := []byte("hello darkoob starlark benchmark payload")
+
+	b.ResetTimer()
+	for range b.N {
+		pkt := &packet.Packet{Payload: payload, Size: uint32(len(payload))}
+		if _, _, err := tx.Process(ctx, pkt); err != nil {
+			b.Fatalf("Process: %v", err)
+		}
+	}
+}
