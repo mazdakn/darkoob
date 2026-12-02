@@ -57,6 +57,18 @@ type Output interface {
 	Write(ctx context.Context, pkt *packet.Packet) error
 }
 
+// InputPorts is an optional interface implemented by modules that expose
+// secondary named Input endpoints (e.g. "reply" on a bidirectional client).
+type InputPorts interface {
+	InputPort(name string) (Input, error)
+}
+
+// OutputPorts is an optional interface implemented by modules that expose
+// secondary named Output endpoints (e.g. "reply" on a bidirectional server).
+type OutputPorts interface {
+	OutputPort(name string) (Output, error)
+}
+
 // TransformerFunc adapts a plain function to the Transformer interface.
 type TransformerFunc struct {
 	name string

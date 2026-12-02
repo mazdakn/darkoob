@@ -37,6 +37,7 @@ func newRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newRunCmd(&logLevel),
+		newInspectCmd(&logLevel),
 		newEchoCmd(&logLevel),
 		newVersionCmd(),
 	)

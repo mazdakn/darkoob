@@ -4,18 +4,22 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/udpclient"
+	"github.com/mazdakn/darkoob/config"
+	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 type runConfig struct {
+	configPath     string
+	vars           []string
 	listenAddr     string
 	remoteAddr     string
 	bidirectional  bool
@@ -38,108 +42,80 @@ func newRunCmd(logLevel *string) *cobra.Command {
 	}
 
 	f := cmd.Flags()
+	f.StringVarP(&cfg.configPath, "config", "c", "", "Path to a Starlark pipeline configuration script")
+	f.StringArrayVar(&cfg.vars, "var", nil, "Config script variable in key=value form (repeatable)")
 	f.StringVarP(&cfg.listenAddr, "listen", "l", "127.0.0.1:9000", "Local UDP listen address")
-	f.StringVarP(&cfg.remoteAddr, "remote", "r", "", "Remote UDP destination address (required)")
+	f.StringVarP(&cfg.remoteAddr, "remote", "r", "", "Remote UDP destination address (required without --config)")
 	f.BoolVarP(&cfg.bidirectional, "bidirectional", "b", true, "Enable session-backed reverse chain for upstream replies")
 	f.DurationVar(&cfg.sessionTimeout, "session-timeout", 60*time.Second, "Idle timeout for bidirectional UDP sessions")
 	f.StringSliceVar(&cfg.dropSrc, "drop-src", nil, "Source IPs or CIDRs to drop (repeatable or comma-separated)")
 	f.StringSliceVar(&cfg.dropPayload, "drop-payload", nil, "Regex patterns of payloads to drop (repeatable)")
 	f.StringVar(&cfg.defaultAction, "default-action", "accept", "Default filter action when no rule matches (accept|drop)")
 
-	_ = cmd.MarkFlagRequired("remote")
-
 	return cmd
 }
 
 func runPipeline(ctx context.Context, cfg runConfig, logger *slog.Logger) error {
-	if cfg.remoteAddr == "" {
-		return fmt.Errorf("--remote address is required")
-	}
-
-	defaultAct, err := filter.ParseAction(cfg.defaultAction)
-	if err != nil {
-		return fmt.Errorf("invalid --default-action: %w", err)
-	}
-
-	fwdFilter, err := buildFilter("forward-filter", defaultAct, cfg.dropSrc, cfg.dropPayload)
-	if err != nil {
-		return err
-	}
-
-	srv, err := udpserver.New(
-		udpserver.WithName("udp-in"),
-		udpserver.WithListenAddr(cfg.listenAddr),
-		udpserver.WithLogger(logger),
+	var (
+		spec *config.Spec
+		err  error
 	)
-	if err != nil {
-		return err
-	}
 
-	cli, err := udpclient.New(
-		udpclient.WithName("udp-out"),
-		udpclient.WithRemoteAddr(cfg.remoteAddr),
-		udpclient.WithBidirectional(cfg.bidirectional),
-		udpclient.WithSessionTimeout(cfg.sessionTimeout),
-		udpclient.WithLogger(logger),
-	)
-	if err != nil {
-		_ = srv.Close()
-		return err
-	}
-
-	fwdChain, err := engine.NewChain("forward",
-		engine.WithTransformers(fwdFilter),
-		engine.WithOutput(cli),
-	)
-	if err != nil {
-		_ = srv.Close()
-		_ = cli.Close()
-		return err
-	}
-
-	eng := engine.New(engine.WithLogger(logger))
-	if err := eng.AddChain(fwdChain); err != nil {
-		_ = srv.Close()
-		_ = cli.Close()
-		return err
-	}
-	if err := eng.Bind(srv, "forward"); err != nil {
-		_ = srv.Close()
-		_ = cli.Close()
-		return err
-	}
-
-	if cfg.bidirectional {
-		revChain, err := engine.NewChain("reverse",
-			engine.WithOutput(srv.ReplyOutput()),
+	if cfg.configPath != "" {
+		vars, parseErr := parseVars(cfg.vars)
+		if parseErr != nil {
+			return parseErr
+		}
+		spec, err = darkoobstarlark.LoadFile(
+			cfg.configPath,
+			darkoobstarlark.WithVars(vars),
+			darkoobstarlark.WithPrint(func(msg string) {
+				logger.Debug("starlark print", "msg", msg)
+			}),
 		)
 		if err != nil {
-			_ = srv.Close()
-			_ = cli.Close()
 			return err
 		}
-		if err := eng.AddChain(revChain); err != nil {
-			_ = srv.Close()
-			_ = cli.Close()
-			return err
-		}
-		if err := eng.Bind(cli.ReplyInput(), "reverse"); err != nil {
-			_ = srv.Close()
-			_ = cli.Close()
+	} else {
+		spec, err = buildFlagSpec(cfg)
+		if err != nil {
 			return err
 		}
 	}
 
-	logger.Info("darkoob started",
-		"listen", srv.Addr().String(),
-		"remote", cfg.remoteAddr,
-		"bidirectional", cfg.bidirectional,
-	)
+	res, err := config.Build(spec, config.WithLogger(logger))
+	if err != nil {
+		return err
+	}
 
-	err = eng.Run(ctx)
+	if cfg.configPath != "" {
+		logger.Info("darkoob started",
+			"config", cfg.configPath,
+			"io_modules", len(res.IO),
+			"chains", len(spec.Chains),
+		)
+		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+			if srv, ok := res.IO[name].(*udpserver.Server); ok {
+				logger.Info("udp listener active", "module", name, "listen", srv.Addr().String())
+			}
+		}
+	} else {
+		listen := cfg.listenAddr
+		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
+			listen = srv.Addr().String()
+		}
+		logger.Info("darkoob started",
+			"listen", listen,
+			"remote", cfg.remoteAddr,
+			"bidirectional", cfg.bidirectional,
+		)
+	}
 
-	stats := eng.Stats()
-	for name, cs := range stats.Chains {
+	runErr := res.Engine.Run(ctx)
+
+	stats := res.Engine.Stats()
+	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
+		cs := stats.Chains[name]
 		logger.Info("chain stats",
 			"chain", name,
 			"in", cs.PacketsIn,
@@ -148,56 +124,109 @@ func runPipeline(ctx context.Context, cfg runConfig, logger *slog.Logger) error 
 			"errors", cs.Errors,
 		)
 	}
-	return err
+	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
+		fs := stats.FanOuts[name]
+		logger.Info("fanout stats",
+			"fanout", name,
+			"in", fs.PacketsIn,
+			"dispatched", fs.Dispatched,
+			"dropped", fs.Dropped,
+			"errors", fs.Errors,
+		)
+	}
+	return runErr
 }
 
-func buildFilter(name string, defaultAction filter.Action, dropSrc, dropPayload []string) (*filter.Filter, error) {
-	f := filter.New(
-		filter.WithFilterName(name),
-		filter.WithDefaultAction(defaultAction),
-	)
+func buildFlagSpec(cfg runConfig) (*config.Spec, error) {
+	if cfg.remoteAddr == "" {
+		return nil, fmt.Errorf("either --config or --remote address is required")
+	}
 
+	if _, err := filter.ParseAction(cfg.defaultAction); err != nil {
+		return nil, fmt.Errorf("invalid --default-action: %w", err)
+	}
+
+	spec := config.NewSpec()
+	spec.IO["udp-in"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": cfg.listenAddr},
+	}
+	spec.IO["udp-out"] = config.ModuleSpec{
+		Type: "udp_client",
+		Config: map[string]any{
+			"remote":          cfg.remoteAddr,
+			"bidirectional":   cfg.bidirectional,
+			"session_timeout": cfg.sessionTimeout,
+		},
+	}
+
+	var rules []map[string]any
 	var cleanedSrc []string
-	for _, raw := range dropSrc {
+	for _, raw := range cfg.dropSrc {
 		if cidr := strings.TrimSpace(raw); cidr != "" {
 			cleanedSrc = append(cleanedSrc, cidr)
 		}
 	}
 	if len(cleanedSrc) > 0 {
-		opts := []filter.RuleOption{
-			filter.WithName("drop-src"),
-			filter.WithOrder(10),
-			filter.WithAction(filter.Drop),
-		}
-		for _, cidr := range cleanedSrc {
-			opts = append(opts, filter.WithSrcNet(cidr))
-		}
-		rule, err := filter.NewRule(opts...)
-		if err != nil {
-			return nil, fmt.Errorf("invalid --drop-src rule: %w", err)
-		}
-		if err := f.AddRule(rule); err != nil {
-			return nil, err
-		}
+		rules = append(rules, map[string]any{
+			"name":    "drop-src",
+			"order":   10,
+			"action":  "drop",
+			"src_net": cleanedSrc,
+		})
 	}
-
-	for i, pattern := range dropPayload {
+	for i, pattern := range cfg.dropPayload {
 		if pattern == "" {
 			continue
 		}
-		rule, err := filter.NewRule(
-			filter.WithName(fmt.Sprintf("drop-payload-%d", i+1)),
-			filter.WithOrder(uint64(20+i)),
-			filter.WithPayload(pattern),
-			filter.WithAction(filter.Drop),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("invalid --drop-payload rule %q: %w", pattern, err)
-		}
-		if err := f.AddRule(rule); err != nil {
-			return nil, err
+		rules = append(rules, map[string]any{
+			"name":    fmt.Sprintf("drop-payload-%d", i+1),
+			"order":   20 + i,
+			"action":  "drop",
+			"payload": pattern,
+		})
+	}
+
+	filterCfg := map[string]any{
+		"default_action": cfg.defaultAction,
+	}
+	if len(rules) > 0 {
+		filterCfg["rules"] = rules
+	}
+	spec.Transforms["forward-filter"] = config.ModuleSpec{
+		Type:   "filter",
+		Config: filterCfg,
+	}
+
+	outRef := config.EndpointRef{Module: "udp-out"}
+	spec.Chains["forward"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "udp-in"}},
+		Transforms: []config.TransformRef{{Ref: "forward-filter"}},
+		To:         &outRef,
+	}
+
+	if cfg.bidirectional {
+		replyOut := config.EndpointRef{Module: "udp-in", Port: "reply"}
+		spec.Chains["reverse"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "udp-out", Port: "reply"}},
+			To:   &replyOut,
 		}
 	}
 
-	return f, nil
+	return spec, nil
+}
+
+func parseVars(entries []string) (map[string]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("invalid --var %q: expected key=value", entry)
+		}
+		out[k] = v
+	}
+	return out, nil
 }

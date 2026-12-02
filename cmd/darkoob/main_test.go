@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,5 +69,61 @@ func TestEchoCmdStartsAndStopsCleanly(t *testing.T) {
 
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		t.Fatalf("echo execute: %v", err)
+	}
+}
+
+func TestRunAndInspectWithStarlarkConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pipeline.star")
+	script := `
+srv = io.udp_server("edge", listen = var("listen", "127.0.0.1:0"))
+tx  = transform.echo("echo_tx", prefix = var("prefix", "re:"))
+chain("echo", input = srv, transforms = [tx], output = srv.reply)
+`
+	if err := os.WriteFile(cfgPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// Inspect JSON.
+	var jsonOut bytes.Buffer
+	inspectJSON := newRootCmd()
+	inspectJSON.SetOut(&jsonOut)
+	inspectJSON.SetArgs([]string{"inspect", "--config", cfgPath, "--var", "prefix=ok:"})
+	if err := inspectJSON.Execute(); err != nil {
+		t.Fatalf("inspect json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut.String())
+	}
+	if _, ok := parsed["chains"]; !ok {
+		t.Fatalf("expected chains key in inspect json: %s", jsonOut.String())
+	}
+
+	// Inspect DOT.
+	var dotOut bytes.Buffer
+	inspectDOT := newRootCmd()
+	inspectDOT.SetOut(&dotOut)
+	inspectDOT.SetArgs([]string{"inspect", "--config", cfgPath, "--format", "dot"})
+	if err := inspectDOT.Execute(); err != nil {
+		t.Fatalf("inspect dot: %v", err)
+	}
+	if !strings.Contains(dotOut.String(), "digraph darkoob") {
+		t.Fatalf("unexpected dot output: %s", dotOut.String())
+	}
+
+	// Run from Starlark config.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	runCmd := newRootCmd()
+	runCmd.SetArgs([]string{
+		"run",
+		"--config", cfgPath,
+		"--var", "listen=127.0.0.1:0",
+		"--log-level", "error",
+	})
+	if err := runCmd.ExecuteContext(ctx); err != nil {
+		t.Fatalf("run with config: %v", err)
 	}
 }

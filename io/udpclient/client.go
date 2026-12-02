@@ -169,7 +169,10 @@ type Client struct {
 	closeOnce sync.Once
 }
 
-var _ module.Output = (*Client)(nil)
+var (
+	_ module.Output     = (*Client)(nil)
+	_ module.InputPorts = (*Client)(nil)
+)
 
 // New creates a UDP Client Output module.
 func New(opts ...Option) (*Client, error) {
@@ -263,6 +266,20 @@ func (c *Client) Write(_ context.Context, pkt *packet.Packet) error {
 // bidirectional mode. It also runs idle-session reaping while active.
 func (c *Client) ReplyInput() module.Input {
 	return &replyInput{client: c}
+}
+
+// InputPort resolves a named secondary Input endpoint on the client.
+// Supported ports: "reply" (requires bidirectional mode).
+func (c *Client) InputPort(name string) (module.Input, error) {
+	switch name {
+	case "reply":
+		if !c.bidirectional {
+			return nil, fmt.Errorf("udpclient %q: input port %q requires bidirectional mode", c.name, name)
+		}
+		return c.ReplyInput(), nil
+	default:
+		return nil, fmt.Errorf("udpclient %q: unknown input port %q (supported: reply)", c.name, name)
+	}
 }
 
 // SessionCount returns the number of active bidirectional UDP sessions.

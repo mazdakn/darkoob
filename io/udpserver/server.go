@@ -97,7 +97,10 @@ type Server struct {
 	closeOnce sync.Once
 }
 
-var _ module.Input = (*Server)(nil)
+var (
+	_ module.Input       = (*Server)(nil)
+	_ module.OutputPorts = (*Server)(nil)
+)
 
 // New binds a UDP listener (or adopts the conn supplied by WithConn) and
 // returns a ready-to-run Server.
@@ -208,6 +211,17 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 // via a reverse Chain.
 func (s *Server) ReplyOutput() module.Output {
 	return &replyOutput{server: s}
+}
+
+// OutputPort resolves a named secondary Output endpoint on the server.
+// Supported ports: "reply".
+func (s *Server) OutputPort(name string) (module.Output, error) {
+	switch name {
+	case "reply":
+		return s.ReplyOutput(), nil
+	default:
+		return nil, fmt.Errorf("udpserver %q: unknown output port %q (supported: reply)", s.name, name)
+	}
 }
 
 // Close closes the underlying UDP socket. Safe to call multiple times.

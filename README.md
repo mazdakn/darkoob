@@ -69,6 +69,33 @@ func main() {
 }
 ```
 
+## Starlark Pipeline Configuration
+
+Topologies can be expressed in sandboxed Starlark scripts that compile into darkoob's format-agnostic pipeline Graph IR (`config.Spec`) and then build an `engine.Engine`:
+
+```python
+edge = io.udp_server("edge", listen = var("listen", "127.0.0.1:9000"))
+up   = io.udp_client("up", remote = var("remote", "127.0.0.1:9001"), bidirectional = True)
+
+flt = transform.filter(
+    "ingress",
+    default_action = "accept",
+    rules = [
+        rule(name = "drop-bad", proto = "udp", payload = "forbidden", action = "drop"),
+    ],
+)
+
+chain("forward", input = edge, transforms = [flt], output = up)
+chain("reverse", input = up.reply, output = edge.reply)
+```
+
+Validate and inspect the resolved graph (JSON or Graphviz DOT) without binding sockets:
+
+```sh
+./bin/darkoob inspect --config pipeline.star --format dot
+./bin/darkoob run --config pipeline.star --var remote=127.0.0.1:9001
+```
+
 ## CLI
 
 ```sh
@@ -77,13 +104,16 @@ make build
 ```
 
 Commands:
-- `darkoob run` — run the packet pipeline
+- `darkoob run` — run the packet pipeline (from `--config <file.star>` or quick UDP proxy flags)
+- `darkoob inspect` — evaluate and validate a Starlark config and print its Graph IR (`--format json|dot`)
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob version` — print the build version
 
 Flags (`darkoob run`):
+- `-c, --config` — path to a Starlark pipeline configuration script
+- `--var` — config script variable in `key=value` form (repeatable)
 - `-l, --listen` — local UDP listen address (default `127.0.0.1:9000`)
-- `-r, --remote` — remote UDP destination address (required)
+- `-r, --remote` — remote UDP destination address (required without `--config`)
 - `-b, --bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
 - `--session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
 - `--drop-src` — source IPs/CIDRs to drop (repeatable or comma-separated)
@@ -95,15 +125,17 @@ Flags (`darkoob run`):
 
 | Package | Purpose |
 |---|---|
+| `config` | Format-agnostic pipeline Graph IR (`Spec`), static DAG validator, `Registry`, DOT exporter, and `Engine` builder |
+| `config/starlark` | Sandboxed Starlark frontend compiling pipeline scripts into `config.Spec` |
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
-| `module` | Core `Input`, `Transformer`, `Output`, `Action`, and `EmitFunc` interfaces |
+| `module` | Core `Input`, `Transformer`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | `transform/filter` | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | `transform/echo` | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` |
-| `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` |
-| `cmd/darkoob` | Flag-driven CLI binary |
+| `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
+| `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
+| `cmd/darkoob` | CLI binary (`run`, `inspect`, `echo`, `version`) |
 
 ## Testing & Verification
 

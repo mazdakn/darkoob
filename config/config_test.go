@@ -1,0 +1,404 @@
+package config_test
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/net/packet"
+)
+
+func TestEndpointRefParseAndJSON(t *testing.T) {
+	ref, err := config.ParseEndpointRef("edge.reply")
+	if err != nil {
+		t.Fatalf("ParseEndpointRef: %v", err)
+	}
+	if ref.Module != "edge" || ref.Port != "reply" || ref.String() != "edge.reply" {
+		t.Fatalf("unexpected ref: %+v", ref)
+	}
+
+	data, err := json.Marshal(ref)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(data) != `"edge.reply"` {
+		t.Fatalf("json = %s; want %q", data, "edge.reply")
+	}
+
+	var decoded config.EndpointRef
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if decoded != ref {
+		t.Fatalf("decoded = %+v; want %+v", decoded, ref)
+	}
+
+	for _, bad := range []string{"", ".reply", "edge.", "a.b.c"} {
+		if _, err := config.ParseEndpointRef(bad); err == nil {
+			t.Errorf("expected error for invalid endpoint ref %q", bad)
+		}
+	}
+}
+
+func TestTransformRefJSONRoundTrip(t *testing.T) {
+	named := config.TransformRef{Ref: "ingress"}
+	b, err := json.Marshal(named)
+	if err != nil {
+		t.Fatalf("marshal named: %v", err)
+	}
+	var gotNamed config.TransformRef
+	if err := json.Unmarshal(b, &gotNamed); err != nil {
+		t.Fatalf("unmarshal named: %v", err)
+	}
+	if gotNamed.Ref != "ingress" || gotNamed.Inline != nil {
+		t.Fatalf("gotNamed = %+v", gotNamed)
+	}
+
+	inline := config.TransformRef{
+		Inline: &config.ModuleSpec{
+			Type:   "echo",
+			Config: map[string]any{"prefix": "hi:"},
+		},
+	}
+	b, err = json.Marshal(inline)
+	if err != nil {
+		t.Fatalf("marshal inline: %v", err)
+	}
+	var gotInline config.TransformRef
+	if err := json.Unmarshal(b, &gotInline); err != nil {
+		t.Fatalf("unmarshal inline: %v", err)
+	}
+	if gotInline.Inline == nil || gotInline.Inline.Type != "echo" || gotInline.Inline.Config["prefix"] != "hi:" {
+		t.Fatalf("gotInline = %+v", gotInline)
+	}
+}
+
+func TestSpecValidateErrors(t *testing.T) {
+	boolFalse := false
+	outRef := func(s string) *config.EndpointRef {
+		r, err := config.ParseEndpointRef(s)
+		if err != nil {
+			t.Fatalf("ParseEndpointRef(%q): %v", s, err)
+		}
+		return &r
+	}
+
+	t.Run("nil spec", func(t *testing.T) {
+		var s *config.Spec
+		if err := s.Validate(); err == nil {
+			t.Fatal("expected error")
+		}
+	})
+
+	t.Run("no bound inputs", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["c"] = config.ChainSpec{}
+		if err := s.Validate(); err == nil {
+			t.Fatal("expected error for no bound inputs")
+		}
+	})
+
+	t.Run("duplicate endpoint name across io and chain", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["dup"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["dup"] = config.ChainSpec{From: []config.EndpointRef{{Module: "dup"}}}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate endpoint name") {
+			t.Fatalf("expected duplicate endpoint error, got %v", err)
+		}
+	})
+
+	t.Run("unknown transform", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["c"] = config.ChainSpec{
+			From:       []config.EndpointRef{{Module: "in"}},
+			Transforms: []config.TransformRef{{Ref: "missing"}},
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "unknown transform") {
+			t.Fatalf("expected unknown transform error, got %v", err)
+		}
+	})
+
+	t.Run("port on chain target rejected", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["sub"] = config.ChainSpec{}
+		s.Chains["main"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "in"}},
+			To:   outRef("sub.reply"),
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "does not support ports") {
+			t.Fatalf("expected port error, got %v", err)
+		}
+	})
+
+	t.Run("referencing disabled chain rejected", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["sub"] = config.ChainSpec{Enabled: &boolFalse}
+		s.Chains["main"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "in"}},
+			To:   outRef("sub"),
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "disabled chain") {
+			t.Fatalf("expected disabled chain error, got %v", err)
+		}
+	})
+
+	t.Run("synchronous chain cycle detected", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.Chains["a"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "in"}},
+			To:   outRef("b"),
+		}
+		s.Chains["b"] = config.ChainSpec{
+			To: outRef("a"),
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "cycle detected") {
+			t.Fatalf("expected cycle error, got %v", err)
+		}
+	})
+
+	t.Run("fanout cycle detected", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.FanOuts["fo"] = config.FanOutSpec{
+			Branches: []config.EndpointRef{{Module: "a"}},
+		}
+		s.Chains["a"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "in"}},
+			To:   outRef("fo"),
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "cycle detected") {
+			t.Fatalf("expected cycle error, got %v", err)
+		}
+	})
+
+	t.Run("invalid fanout mode and backpressure", func(t *testing.T) {
+		s := config.NewSpec()
+		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
+		s.IO["out"] = config.ModuleSpec{Type: "udp_client"}
+		s.FanOuts["fo"] = config.FanOutSpec{
+			Mode:     "bogus",
+			Branches: []config.EndpointRef{{Module: "out"}},
+		}
+		s.Chains["c"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "in"}},
+			To:   outRef("fo"),
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "unknown mode") {
+			t.Fatalf("expected unknown mode error, got %v", err)
+		}
+
+		s.FanOuts["fo"] = config.FanOutSpec{
+			Mode:         "broadcast",
+			Backpressure: "explode",
+			Branches:     []config.EndpointRef{{Module: "out"}},
+		}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "unknown backpressure") {
+			t.Fatalf("expected unknown backpressure error, got %v", err)
+		}
+	})
+}
+
+func TestBuildSelectiveInstantiationAndCleanup(t *testing.T) {
+	// Unused I/O module with an invalid listen address must NOT be instantiated.
+	spec := config.NewSpec()
+	spec.IO["active"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": "127.0.0.1:0"},
+	}
+	spec.IO["unused"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": "not-a-valid-addr"},
+	}
+	replyOut := config.EndpointRef{Module: "active", Port: "reply"}
+	spec.Chains["echo"] = config.ChainSpec{
+		From: []config.EndpointRef{{Module: "active"}},
+		Transforms: []config.TransformRef{
+			{Inline: &config.ModuleSpec{Type: "echo"}},
+		},
+		To: &replyOut,
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if _, ok := res.IO["unused"]; ok {
+		t.Fatal("unused io module should not have been instantiated")
+	}
+	if _, ok := res.IO["active"]; !ok {
+		t.Fatal("active io module should have been instantiated")
+	}
+
+	// Verify cleanup on partial build failure: first custom closer opens, second fails.
+	var closed atomic.Bool
+	reg := config.DefaultRegistry()
+	if err := reg.RegisterIO("track_closer", func(_ config.BuildContext, _ string, _ map[string]any) (any, error) {
+		return &fakeCloserInput{onClose: func() { closed.Store(true) }}, nil
+	}); err != nil {
+		t.Fatalf("RegisterIO: %v", err)
+	}
+
+	failSpec := config.NewSpec()
+	failSpec.IO["a_ok"] = config.ModuleSpec{Type: "track_closer"}
+	failSpec.IO["b_bad"] = config.ModuleSpec{
+		Type:   "udp_client",
+		Config: map[string]any{"unknown_key": true},
+	}
+	badRef := config.EndpointRef{Module: "b_bad"}
+	failSpec.Chains["c"] = config.ChainSpec{
+		From: []config.EndpointRef{{Module: "a_ok"}},
+		To:   &badRef,
+	}
+
+	if _, err := config.Build(failSpec, config.WithRegistry(reg)); err == nil {
+		t.Fatal("expected Build error on unknown config key")
+	}
+	if !closed.Load() {
+		t.Fatal("expected already-instantiated io.Closer to be closed on build failure")
+	}
+}
+
+func TestBuildRoutedFanOutAndFanInEndToEnd(t *testing.T) {
+	sinkA, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sinkA: %v", err)
+	}
+	defer func() { _ = sinkA.Close() }()
+
+	sinkB, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sinkB: %v", err)
+	}
+	defer func() { _ = sinkB.Close() }()
+
+	spec := config.NewSpec()
+	spec.IO["in1"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.IO["in2"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.IO["outA"] = config.ModuleSpec{Type: "udp_client", Config: map[string]any{"remote": sinkA.LocalAddr().String()}}
+	spec.IO["outB"] = config.ModuleSpec{Type: "udp_client", Config: map[string]any{"remote": sinkB.LocalAddr().String()}}
+
+	defRef := config.EndpointRef{Module: "outB"}
+	spec.FanOuts["router"] = config.FanOutSpec{
+		Mode: config.FanOutModeRoute,
+		Routes: []config.RouteSpec{
+			{
+				Name:  "alpha",
+				Match: map[string]any{"proto": "udp", "payload": "^ALPHA:"},
+				To:    config.EndpointRef{Module: "outA"},
+			},
+		},
+		Default: &defRef,
+	}
+
+	routerRef := config.EndpointRef{Module: "router"}
+	spec.Chains["merged"] = config.ChainSpec{
+		From: []config.EndpointRef{
+			{Module: "in1"},
+			{Module: "in2"},
+		},
+		FanInBufferSize: 32,
+		To:              &routerRef,
+	}
+
+	if dot := spec.FormatDOT(); !strings.Contains(dot, "digraph darkoob") || !strings.Contains(dot, "fan-in") {
+		t.Fatalf("unexpected DOT output:\n%s", dot)
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		_ = res.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := res.Engine.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+
+	srv1 := res.IO["in1"].(*udpserver.Server)
+	srv2 := res.IO["in2"].(*udpserver.Server)
+
+	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP sender: %v", err)
+	}
+	defer func() { _ = sender.Close() }()
+
+	if _, err := sender.WriteToUDPAddrPort([]byte("ALPHA:from-1"), srv1.Addr()); err != nil {
+		t.Fatalf("write srv1: %v", err)
+	}
+	if _, err := sender.WriteToUDPAddrPort([]byte("BETA:from-2"), srv2.Addr()); err != nil {
+		t.Fatalf("write srv2: %v", err)
+	}
+
+	buf := make([]byte, 64)
+	_ = sinkA.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := sinkA.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("sinkA read: %v", err)
+	}
+	if string(buf[:n]) != "ALPHA:from-1" {
+		t.Errorf("sinkA = %q; want ALPHA:from-1", buf[:n])
+	}
+
+	_ = sinkB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = sinkB.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("sinkB read: %v", err)
+	}
+	if string(buf[:n]) != "BETA:from-2" {
+		t.Errorf("sinkB = %q; want BETA:from-2", buf[:n])
+	}
+}
+
+func TestBuildReplyPortRequiresBidirectional(t *testing.T) {
+	spec := config.NewSpec()
+	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.IO["cli"] = config.ModuleSpec{Type: "udp_client", Config: map[string]any{"remote": "127.0.0.1:9999", "bidirectional": false}}
+	cliRef := config.EndpointRef{Module: "cli"}
+	srvReply := config.EndpointRef{Module: "srv", Port: "reply"}
+	spec.Chains["fwd"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}, To: &cliRef}
+	spec.Chains["rev"] = config.ChainSpec{From: []config.EndpointRef{{Module: "cli", Port: "reply"}}, To: &srvReply}
+
+	_, err := config.Build(spec)
+	if err == nil || !strings.Contains(err.Error(), "bidirectional") {
+		t.Fatalf("expected bidirectional error, got %v", err)
+	}
+}
+
+type fakeCloserInput struct {
+	onClose func()
+}
+
+func (f *fakeCloserInput) Name() string { return "fake" }
+func (f *fakeCloserInput) Run(ctx context.Context, _ module.EmitFunc) error {
+	<-ctx.Done()
+	return nil
+}
+func (f *fakeCloserInput) Close() error {
+	if f.onClose != nil {
+		f.onClose()
+	}
+	return nil
+}
+func (f *fakeCloserInput) Write(_ context.Context, _ *packet.Packet) error { return nil }
