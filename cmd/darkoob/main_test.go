@@ -23,6 +23,16 @@ func TestVersionCmd(t *testing.T) {
 	if !strings.HasPrefix(out.String(), "darkoob ") {
 		t.Errorf("unexpected version output: %q", out.String())
 	}
+
+	if got := formatVersion("dev", "", false); got != "dev" {
+		t.Errorf("formatVersion empty rev = %q; want dev", got)
+	}
+	if got := formatVersion("dev", "9cb828d1234567890", false); got != "dev (9cb828d)" {
+		t.Errorf("formatVersion clean = %q; want dev (9cb828d)", got)
+	}
+	if got := formatVersion("v1.0.0", "9cb828d1234567890", true); got != "v1.0.0 (9cb828d-dirty)" {
+		t.Errorf("formatVersion dirty = %q; want v1.0.0 (9cb828d-dirty)", got)
+	}
 }
 
 func TestRunCmdRequiresConfig(t *testing.T) {
