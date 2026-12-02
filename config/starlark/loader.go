@@ -218,10 +218,11 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter": starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
-			"echo":   starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
-			"module": starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
-			"inline": starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
+			"filter":   starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
+			"echo":     starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
+			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
+			"module":   starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
+			"inline":   starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
 	}
 
@@ -309,6 +310,50 @@ func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any) (starl
 		ref:  config.EndpointRef{Module: name},
 		kind: kindIO,
 	}, nil
+}
+
+func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
+	if e.loadDir == "" {
+		return "", fmt.Errorf("relative file path %q requires a config directory", relPath)
+	}
+	if filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("absolute paths are not allowed: %q", relPath)
+	}
+	baseDir, err := filepath.Abs(e.loadDir)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
+	rel, err := filepath.Rel(baseDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes config directory", relPath)
+	}
+	return target, nil
+}
+
+func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := kwargsToMap(restKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+	}
+	if rawFile, ok := cfg["file"]; ok {
+		fileStr, ok := rawFile.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s(%q): file must be a string", fn.Name(), name)
+		}
+		if e.loadDir != "" {
+			resolved, err := e.resolveSandboxedPath(fileStr)
+			if err != nil {
+				return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+			}
+			cfg["file"] = resolved
+		}
+	}
+	return e.registerTransform(name, "starlark", cfg)
 }
 
 func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {

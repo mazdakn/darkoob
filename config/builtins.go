@@ -14,6 +14,7 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
+	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
 
 func registerBuiltins(r *Registry) {
@@ -21,6 +22,7 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_client", buildUDPClient)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
+	_ = r.RegisterTransform("starlark", buildStarlarkTransform)
 }
 
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
@@ -120,6 +122,46 @@ func buildEchoTransform(_ BuildContext, name string, cfg map[string]any) (module
 	}
 
 	return echo.New(opts...), nil
+}
+
+func buildStarlarkTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
+	if err := checkAllowedKeys(cfg, "code", "file", "entry", "max_steps"); err != nil {
+		return nil, err
+	}
+
+	opts := []starlarktx.Option{
+		starlarktx.WithName(name),
+		starlarktx.WithLogger(ctx.Logger),
+	}
+
+	if code, ok, err := optString(cfg, "code"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, starlarktx.WithCode(code))
+	}
+
+	if file, ok, err := optString(cfg, "file"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, starlarktx.WithFile(file))
+	}
+
+	if entry, ok, err := optString(cfg, "entry"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, starlarktx.WithEntry(entry))
+	}
+
+	if maxSteps, ok, err := optInt(cfg, "max_steps"); err != nil {
+		return nil, err
+	} else if ok {
+		if maxSteps < 0 {
+			return nil, fmt.Errorf("max_steps must be non-negative, got %d", maxSteps)
+		}
+		opts = append(opts, starlarktx.WithMaxSteps(uint64(maxSteps)))
+	}
+
+	return starlarktx.New(opts...)
 }
 
 func buildFilterTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {

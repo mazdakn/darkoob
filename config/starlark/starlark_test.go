@@ -262,3 +262,83 @@ bad = c.reply
 		}
 	})
 }
+
+func TestStarlarkPacketTransformerEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	rewritePath := filepath.Join(dir, "rewrite.star")
+	pipelinePath := filepath.Join(dir, "pipeline.star")
+
+	rewriteSrc := `
+def process(pkt):
+    if pkt.payload.startswith("DROP"):
+        return DROP
+    pkt.payload = "rewritten:" + pkt.payload
+    pkt.swap_endpoints()
+    return CONTINUE
+`
+	pipelineSrc := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+rw   = transform.starlark("rewrite", file = "rewrite.star", max_steps = 50000)
+chain("echo_rw", input = edge, transforms = [rw], output = edge.reply)
+`
+	if err := os.WriteFile(rewritePath, []byte(rewriteSrc), 0o600); err != nil {
+		t.Fatalf("write rewrite.star: %v", err)
+	}
+	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
+		t.Fatalf("write pipeline.star: %v", err)
+	}
+
+	spec, err := darkoobstarlark.LoadFile(pipelinePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := res.Engine.Start(context.Background()); err != nil {
+		_ = res.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := res.Engine.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	_, _ = client.WriteToUDPAddrPort([]byte("DROP-this"), srv.Addr())
+	_, _ = client.WriteToUDPAddrPort([]byte("ping"), srv.Addr())
+
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 128)
+	n, _, err := client.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if string(buf[:n]) != "rewritten:ping" {
+		t.Fatalf("reply = %q; want rewritten:ping", buf[:n])
+	}
+
+	// Path traversal in transform.starlark(file = "../...") must be rejected.
+	badPath := filepath.Join(dir, "bad.star")
+	badSrc := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+rw   = transform.starlark("rewrite", file = "../outside.star")
+chain("c", input = edge, transforms = [rw], output = edge.reply)
+`
+	if err := os.WriteFile(badPath, []byte(badSrc), 0o600); err != nil {
+		t.Fatalf("write bad.star: %v", err)
+	}
+	if _, err := darkoobstarlark.LoadFile(badPath); err == nil || !strings.Contains(err.Error(), "escapes config directory") {
+		t.Fatalf("expected path escape error, got %v", err)
+	}
+}
