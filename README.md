@@ -100,20 +100,24 @@ Validate and inspect the resolved graph (JSON or Graphviz DOT) without binding s
 
 ```sh
 make build
-./bin/darkoob run --listen 127.0.0.1:9000 --remote 127.0.0.1:9001 --bidirectional
+./bin/darkoob run --config pipeline.star
+./bin/darkoob proxy --listen 127.0.0.1:9000 --remote 127.0.0.1:9001 --bidirectional
 ```
 
 Commands:
-- `darkoob run` — run the packet pipeline (from `--config <file.star>` or quick UDP proxy flags)
+- `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`)
+- `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
 - `darkoob inspect` — evaluate and validate a Starlark config and print its Graph IR (`--format json|dot`)
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob version` — print the build version
 
 Flags (`darkoob run`):
-- `-c, --config` — path to a Starlark pipeline configuration script
+- `-c, --config` — path to a Starlark pipeline configuration script (or pass as positional arg)
 - `--var` — config script variable in `key=value` form (repeatable)
+
+Flags (`darkoob proxy`):
 - `-l, --listen` — local UDP listen address (default `127.0.0.1:9000`)
-- `-r, --remote` — remote UDP destination address (required without `--config`)
+- `-r, --remote` — remote UDP destination address (required)
 - `-b, --bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
 - `--session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
 - `--drop-src` — source IPs/CIDRs to drop (repeatable or comma-separated)
@@ -135,7 +139,7 @@ Flags (`darkoob run`):
 | `transform/echo` | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
-| `cmd/darkoob` | CLI binary (`run`, `inspect`, `echo`, `version`) |
+| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `version`) |
 
 ## Testing & Verification
 

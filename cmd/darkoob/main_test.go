@@ -25,24 +25,35 @@ func TestVersionCmd(t *testing.T) {
 	}
 }
 
-func TestRunCmdRequiresRemote(t *testing.T) {
+func TestRunCmdRequiresConfig(t *testing.T) {
 	var errOut bytes.Buffer
 	cmd := newRootCmd()
 	cmd.SetErr(&errOut)
 	cmd.SetArgs([]string{"run"})
 
 	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected error when --config is omitted")
+	}
+}
+
+func TestProxyCmdRequiresRemote(t *testing.T) {
+	var errOut bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"proxy"})
+
+	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected error when --remote is omitted")
 	}
 }
 
-func TestRunCmdStartsAndStopsCleanly(t *testing.T) {
+func TestProxyCmdStartsAndStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
 	cmd := newRootCmd()
 	cmd.SetArgs([]string{
-		"run",
+		"proxy",
 		"--listen", "127.0.0.1:0",
 		"--remote", "127.0.0.1:9999",
 		"--drop-src", "192.0.2.0/24",
@@ -51,7 +62,7 @@ func TestRunCmdStartsAndStopsCleanly(t *testing.T) {
 	})
 
 	if err := cmd.ExecuteContext(ctx); err != nil {
-		t.Fatalf("run execute: %v", err)
+		t.Fatalf("proxy execute: %v", err)
 	}
 }
 
