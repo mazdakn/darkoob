@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -402,3 +403,132 @@ func (f *fakeCloserInput) Close() error {
 	return nil
 }
 func (f *fakeCloserInput) Write(_ context.Context, _ *packet.Packet) error { return nil }
+
+func TestHookRefJSONRoundTrip(t *testing.T) {
+	named := config.HookRef{Ref: "auth"}
+	b, err := json.Marshal(named)
+	if err != nil {
+		t.Fatalf("marshal named: %v", err)
+	}
+	var gotNamed config.HookRef
+	if err := json.Unmarshal(b, &gotNamed); err != nil {
+		t.Fatalf("unmarshal named: %v", err)
+	}
+	if gotNamed.Ref != "auth" || gotNamed.Inline != nil {
+		t.Fatalf("gotNamed = %+v", gotNamed)
+	}
+
+	inline := config.HookRef{
+		Inline: &config.ModuleSpec{
+			Type:   "starlark",
+			Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
+		},
+	}
+	b, err = json.Marshal(inline)
+	if err != nil {
+		t.Fatalf("marshal inline: %v", err)
+	}
+	var gotInline config.HookRef
+	if err := json.Unmarshal(b, &gotInline); err != nil {
+		t.Fatalf("unmarshal inline: %v", err)
+	}
+	if gotInline.Inline == nil || gotInline.Inline.Type != "starlark" || gotInline.Inline.Config["code"] != "def hook(ctx): return ALLOW" {
+		t.Fatalf("gotInline = %+v", gotInline)
+	}
+}
+
+func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
+	// Unknown hook reference fails validation.
+	spec := config.NewSpec()
+	spec.IO["srv"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": "127.0.0.1:0"},
+		Hooks:  map[string][]config.HookRef{"client_accept": {{Ref: "missing"}}},
+	}
+	spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "unknown hook") {
+		t.Fatalf("expected unknown hook error, got %v", err)
+	}
+
+	// Unsupported hook event on udp_server fails build.
+	spec.Hooks["h"] = config.ModuleSpec{
+		Type:   "starlark",
+		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
+	}
+	spec.IO["srv"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": "127.0.0.1:0"},
+		Hooks:  map[string][]config.HookRef{"bad_event": {{Ref: "h"}}},
+	}
+	if _, err := config.Build(spec); err == nil || !strings.Contains(err.Error(), "unsupported hook event") {
+		t.Fatalf("expected unsupported hook event error, got %v", err)
+	}
+
+	// Hooks on a module without hook support fail build cleanly.
+	spec2 := config.NewSpec()
+	spec2.Hooks["h"] = config.ModuleSpec{
+		Type:   "starlark",
+		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
+	}
+	spec2.IO["srv"] = config.ModuleSpec{
+		Type:   "udp_server",
+		Config: map[string]any{"listen": "127.0.0.1:0"},
+	}
+	spec2.Transforms["ec"] = config.ModuleSpec{
+		Type:  "echo",
+		Hooks: map[string][]config.HookRef{"any": {{Ref: "h"}}},
+	}
+	spec2.Chains["c"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "srv"}},
+		Transforms: []config.TransformRef{{Ref: "ec"}},
+	}
+	if _, err := config.Build(spec2); err == nil || !strings.Contains(err.Error(), "does not support hooks") {
+		t.Fatalf("expected does not support hooks error, got %v", err)
+	}
+
+	// Custom module receives resolved hooks via BuildContext.Hooks and unused
+	// hooks are skipped by Reachable().
+	reg := config.DefaultRegistry()
+	var unusedBuilt atomic.Bool
+	if err := reg.RegisterHook("unused_test", func(_ config.BuildContext, _ string, _ map[string]any) (hook.Hook, error) {
+		unusedBuilt.Store(true)
+		return hook.NewFunc("u", nil), nil
+	}); err != nil {
+		t.Fatalf("RegisterHook: %v", err)
+	}
+	var gotCustomHooks int
+	if err := reg.RegisterIO("custom_in", func(ctx config.BuildContext, _ string, _ map[string]any) (any, error) {
+		gotCustomHooks = len(ctx.Hooks["on_custom"])
+		return &fakeCloserInput{}, nil
+	}); err != nil {
+		t.Fatalf("RegisterIO: %v", err)
+	}
+
+	spec3 := config.NewSpec()
+	spec3.Hooks["used"] = config.ModuleSpec{
+		Type:   "starlark",
+		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
+	}
+	spec3.Hooks["unused"] = config.ModuleSpec{Type: "unused_test"}
+	spec3.IO["in"] = config.ModuleSpec{
+		Type: "custom_in",
+		Hooks: map[string][]config.HookRef{
+			"on_custom": {
+				{Ref: "used"},
+				{Inline: &config.ModuleSpec{Type: "starlark", Config: map[string]any{"code": "def hook(ctx): return ALLOW"}}},
+			},
+		},
+	}
+	spec3.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "in"}}}
+	res, err := config.Build(spec3, config.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("Build custom: %v", err)
+	}
+	_ = res.Close()
+	if gotCustomHooks != 2 {
+		t.Fatalf("gotCustomHooks = %d; want 2", gotCustomHooks)
+	}
+	if unusedBuilt.Load() {
+		t.Fatal("unreachable hook should not have been instantiated")
+	}
+}

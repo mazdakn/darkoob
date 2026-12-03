@@ -107,6 +107,30 @@ func (t *transformHandle) Hash() (uint32, error) {
 	return hashString("transform:" + t.ref.Ref), nil
 }
 
+// hookHandle is a first-class Starlark value representing either a named hook
+// or an inline hook specification.
+type hookHandle struct {
+	ref config.HookRef
+}
+
+var _ starlark.Value = (*hookHandle)(nil)
+
+func (h *hookHandle) String() string {
+	if h.ref.Inline != nil {
+		return fmt.Sprintf("inline_hook(%s)", h.ref.Inline.Type)
+	}
+	return h.ref.Ref
+}
+func (h *hookHandle) Type() string         { return "hook" }
+func (h *hookHandle) Freeze()              {}
+func (h *hookHandle) Truth() starlark.Bool { return starlark.True }
+func (h *hookHandle) Hash() (uint32, error) {
+	if h.ref.Inline != nil {
+		return 0, fmt.Errorf("unhashable type: inline hook")
+	}
+	return hashString("hook:" + h.ref.Ref), nil
+}
+
 // routeHandle represents a single route entry created by route(...) for a
 // routed FanOut.
 type routeHandle struct {
@@ -184,6 +208,55 @@ func toTransformRef(v starlark.Value) (config.TransformRef, error) {
 		}, nil
 	default:
 		return config.TransformRef{}, fmt.Errorf("expected transform handle, string, or inline dict, got %s", v.Type())
+	}
+}
+
+func toHookRef(v starlark.Value) (config.HookRef, error) {
+	switch x := v.(type) {
+	case *hookHandle:
+		return x.ref, nil
+	case starlark.String:
+		if string(x) == "" {
+			return config.HookRef{}, fmt.Errorf("hook name must not be empty")
+		}
+		return config.HookRef{Ref: string(x)}, nil
+	case *starlark.Dict:
+		goVal, err := starlarkToGo(x)
+		if err != nil {
+			return config.HookRef{}, err
+		}
+		m, ok := goVal.(map[string]any)
+		if !ok {
+			return config.HookRef{}, fmt.Errorf("inline hook must be a dict")
+		}
+		typ, _ := m["type"].(string)
+		if typ == "" {
+			return config.HookRef{}, fmt.Errorf("inline hook dict must specify string field %q", "type")
+		}
+		cfg := make(map[string]any, len(m))
+		if nested, hasNested := m["config"]; hasNested {
+			nestedMap, ok := nested.(map[string]any)
+			if !ok {
+				return config.HookRef{}, fmt.Errorf("inline hook %q config must be a dict", typ)
+			}
+			for k, val := range nestedMap {
+				cfg[k] = val
+			}
+		}
+		for k, val := range m {
+			if k == "type" || k == "config" {
+				continue
+			}
+			cfg[k] = val
+		}
+		return config.HookRef{
+			Inline: &config.ModuleSpec{
+				Type:   typ,
+				Config: cfg,
+			},
+		}, nil
+	default:
+		return config.HookRef{}, fmt.Errorf("expected hook handle, string, or inline dict, got %s", v.Type())
 	}
 }
 

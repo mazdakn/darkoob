@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -50,17 +51,26 @@ func WithErrorHandler(fn engine.ErrorHandler) BuildOption {
 // BuildResult holds the compiled Engine along with the instantiated reachable
 // I/O modules (useful for inspecting bound addresses or test assertions).
 type BuildResult struct {
-	Engine *engine.Engine
-	IO     map[string]any
+	Engine  *engine.Engine
+	IO      map[string]any
+	closers []io.Closer
 }
 
-// Close closes every instantiated I/O module implementing io.Closer. Call this
+// Close closes every instantiated module/hook implementing io.Closer. Call this
 // if you abandon a BuildResult without running Engine.Run/Start+Stop.
 func (r *BuildResult) Close() error {
 	if r == nil {
 		return nil
 	}
 	var firstErr error
+	if len(r.closers) > 0 {
+		for _, c := range r.closers {
+			if err := c.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	}
 	for _, name := range slices.Sorted(maps.Keys(r.IO)) {
 		if c, ok := r.IO[name].(io.Closer); ok {
 			if err := c.Close(); err != nil && firstErr == nil {
@@ -96,6 +106,7 @@ func Build(spec *Spec, opts ...BuildOption) (*BuildResult, error) {
 		reg:        bo.registry,
 		ctx:        BuildContext{Logger: bo.logger},
 		reachable:  spec.Reachable(),
+		hookInsts:  make(map[string]hook.Hook),
 		ioInsts:    make(map[string]any),
 		txInsts:    make(map[string]module.Transformer),
 		chainInsts: make(map[string]*engine.Chain),
@@ -116,6 +127,7 @@ type builder struct {
 	ctx       BuildContext
 	reachable ReachableSet
 
+	hookInsts  map[string]hook.Hook
 	ioInsts    map[string]any
 	txInsts    map[string]module.Transformer
 	chainInsts map[string]*engine.Chain
@@ -136,6 +148,16 @@ func (b *builder) cleanup() {
 }
 
 func (b *builder) build(bo buildOptions) (*BuildResult, error) {
+	// 0. Instantiate reachable named Hooks.
+	for _, name := range slices.Sorted(maps.Keys(b.reachable.Hooks)) {
+		ms := b.spec.Hooks[name]
+		h, err := b.instantiateHook(name, ms)
+		if err != nil {
+			return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
+		}
+		b.hookInsts[name] = h
+	}
+
 	// 1. Instantiate reachable I/O modules.
 	for _, name := range slices.Sorted(maps.Keys(b.reachable.IO)) {
 		ms := b.spec.IO[name]
@@ -143,7 +165,11 @@ func (b *builder) build(bo buildOptions) (*BuildResult, error) {
 		if !ok {
 			return nil, fmt.Errorf("io %q: unknown type %q", name, ms.Type)
 		}
-		inst, err := factory(b.ctx, name, ms.Config)
+		modCtx, err := b.buildContextWithHooks(name, ms.Hooks)
+		if err != nil {
+			return nil, fmt.Errorf("io %q (%s): %w", name, ms.Type, err)
+		}
+		inst, err := factory(modCtx, name, ms.Config)
 		if err != nil {
 			return nil, fmt.Errorf("io %q (%s): %w", name, ms.Type, err)
 		}
@@ -212,9 +238,58 @@ func (b *builder) build(bo buildOptions) (*BuildResult, error) {
 	}
 
 	return &BuildResult{
-		Engine: eng,
-		IO:     b.ioInsts,
+		Engine:  eng,
+		IO:      b.ioInsts,
+		closers: b.closers,
 	}, nil
+}
+
+func (b *builder) instantiateHook(name string, ms ModuleSpec) (hook.Hook, error) {
+	factory, ok := b.reg.LookupHook(ms.Type)
+	if !ok {
+		return nil, fmt.Errorf("unknown hook type %q", ms.Type)
+	}
+	h, err := factory(b.ctx, name, ms.Config)
+	if err != nil {
+		return nil, err
+	}
+	b.trackCloser(h)
+	return h, nil
+}
+
+func (b *builder) buildContextWithHooks(ownerName string, hookRefs map[string][]HookRef) (BuildContext, error) {
+	ctx := b.ctx
+	if len(hookRefs) == 0 {
+		return ctx, nil
+	}
+	resolved := make(map[string][]hook.Hook, len(hookRefs))
+	for _, event := range slices.Sorted(maps.Keys(hookRefs)) {
+		refs := hookRefs[event]
+		list := make([]hook.Hook, 0, len(refs))
+		for i, hr := range refs {
+			if hr.Ref != "" {
+				h, ok := b.hookInsts[hr.Ref]
+				if !ok {
+					return BuildContext{}, fmt.Errorf("hooks[%q][%d]: unknown hook %q", event, i, hr.Ref)
+				}
+				list = append(list, h)
+				continue
+			}
+			inlineName := fmt.Sprintf("%s-hook-%s-%d", ownerName, event, i)
+			h, err := b.instantiateHook(inlineName, *hr.Inline)
+			if err != nil {
+				return BuildContext{}, fmt.Errorf("hooks[%q][%d] (%s): %w", event, i, hr.Inline.Type, err)
+			}
+			list = append(list, h)
+		}
+		if len(list) > 0 {
+			resolved[event] = list
+		}
+	}
+	if len(resolved) > 0 {
+		ctx.Hooks = resolved
+	}
+	return ctx, nil
 }
 
 func (b *builder) instantiateTransform(name string, ms ModuleSpec) (module.Transformer, error) {
@@ -222,7 +297,11 @@ func (b *builder) instantiateTransform(name string, ms ModuleSpec) (module.Trans
 	if !ok {
 		return nil, fmt.Errorf("unknown transform type %q", ms.Type)
 	}
-	tx, err := factory(b.ctx, name, ms.Config)
+	modCtx, err := b.buildContextWithHooks(name, ms.Hooks)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := factory(modCtx, name, ms.Config)
 	if err != nil {
 		return nil, err
 	}

@@ -4,9 +4,13 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mazdakn/darkoob/hook"
+	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
+	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -105,6 +109,174 @@ func TestServerReceiveAndReply(t *testing.T) {
 	}
 }
 
+func TestServerClientAcceptStarlarkHook(t *testing.T) {
+	var hookCalls atomic.Int32
+	counterHook := hook.NewFunc("counter", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+		hookCalls.Add(1)
+		return hook.Allow, nil
+	})
+
+	starHook, err := starlarkhook.New(
+		starlarkhook.WithName("auth-handshake"),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    if ctx.event != "client_accept" or ctx.proto != "udp":
+        return DENY
+    if not ctx.payload.startswith("HELLO"):
+        return DENY
+    ctx.set_meta("client_auth", "starlark")
+    ctx.set_meta("peer", ctx.client_addr)
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+
+	srv, err := udpserver.New(
+		udpserver.WithName("hooked-udp"),
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithClientTimeout(120*time.Millisecond),
+		udpserver.WithOnClientAccept(counterHook),
+		udpserver.WithOnClientAccept(starHook),
+	)
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotCh := make(chan *packet.Packet, 8)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	// Client 1: rejected handshake -> dropped, not admitted.
+	badClient, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP badClient: %v", err)
+	}
+	defer func() { _ = badClient.Close() }()
+
+	// Client 2: accepted handshake -> admitted; second packet does NOT re-run hook.
+	goodClient, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP goodClient: %v", err)
+	}
+	defer func() { _ = goodClient.Close() }()
+
+	_, _ = badClient.WriteToUDPAddrPort([]byte("NOPE"), srv.Addr())
+	_, _ = goodClient.WriteToUDPAddrPort([]byte("HELLO-1"), srv.Addr())
+	_, _ = goodClient.WriteToUDPAddrPort([]byte("FOLLOWUP"), srv.Addr())
+
+	var pkts []*packet.Packet
+	for range 2 {
+		select {
+		case p := <-gotCh:
+			pkts = append(pkts, p)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for packet (received %d so far)", len(pkts))
+		}
+	}
+
+	if string(pkts[0].Payload) != "HELLO-1" || string(pkts[1].Payload) != "FOLLOWUP" {
+		t.Fatalf("payloads = [%q, %q]; want [HELLO-1, FOLLOWUP]", pkts[0].Payload, pkts[1].Payload)
+	}
+	for i, p := range pkts {
+		if v, ok := p.GetMeta("client_auth"); !ok || v != "starlark" {
+			t.Errorf("pkt[%d] meta[client_auth] = (%v, %v); want starlark", i, v, ok)
+		}
+	}
+	// Hook ran once for badClient and once for goodClient (NOT on FOLLOWUP).
+	if got := hookCalls.Load(); got != 2 {
+		t.Errorf("hookCalls = %d; want 2", got)
+	}
+
+	// Wait for client timeout to expire; goodClient sending non-HELLO must now be rejected.
+	time.Sleep(180 * time.Millisecond)
+	_, _ = goodClient.WriteToUDPAddrPort([]byte("EXPIRED-NOPE"), srv.Addr())
+	_, _ = goodClient.WriteToUDPAddrPort([]byte("HELLO-2"), srv.Addr())
+
+	select {
+	case p := <-gotCh:
+		if string(p.Payload) != "HELLO-2" {
+			t.Fatalf("after expiry got %q; want HELLO-2", p.Payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for HELLO-2 after expiry")
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+}
+
+func TestServerClientAcceptWasmHook(t *testing.T) {
+	// Minimal Wasm hook: denies if first payload byte == 'X', otherwise sets meta "gate"="wasm" and allows.
+	wh, err := wasmhook.New(
+		wasmhook.WithName("wasm-gate"),
+		wasmhook.WithBytes(buildRejectXWasmHook()),
+	)
+	if err != nil {
+		t.Fatalf("wasmhook.New: %v", err)
+	}
+
+	srv, err := udpserver.New(
+		udpserver.WithName("wasm-udp"),
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithHook(udpserver.EventClientAccept, wh),
+	)
+	if err != nil {
+		_ = wh.Close()
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotCh := make(chan *packet.Packet, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c1.Close() }()
+	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c2.Close() }()
+
+	_, _ = c1.WriteToUDPAddrPort([]byte("X-denied"), srv.Addr())
+	_, _ = c2.WriteToUDPAddrPort([]byte("ok-client"), srv.Addr())
+
+	select {
+	case p := <-gotCh:
+		if string(p.Payload) != "ok-client" {
+			t.Fatalf("payload = %q; want ok-client", p.Payload)
+		}
+		if v, ok := p.GetMeta("gate"); !ok || v != "wasm" {
+			t.Fatalf("meta[gate] = (%v, %v); want wasm", v, ok)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for packet")
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+}
+
 func TestServerValidation(t *testing.T) {
 	if _, err := udpserver.New(); err == nil {
 		t.Error("New() without listen addr or conn expected error")
@@ -115,4 +287,128 @@ func TestServerValidation(t *testing.T) {
 	if _, err := udpserver.New(udpserver.WithReadBufferSize(0)); err == nil {
 		t.Error("WithReadBufferSize(0) expected error")
 	}
+	if _, err := udpserver.New(udpserver.WithClientTimeout(0)); err == nil {
+		t.Error("WithClientTimeout(0) expected error")
+	}
+	if _, err := udpserver.New(
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithHook("unknown_event", hook.NewFunc("h", nil)),
+	); err == nil {
+		t.Error("WithHook unknown_event expected error")
+	}
+}
+
+// buildRejectXWasmHook builds a self-contained Wasm hook module that reads
+// field "payload" into offset 256, denies (-1) if payload[0] == 'X', and
+// otherwise sets meta "gate" = "wasm" and returns 0.
+func buildRejectXWasmHook() []byte {
+	uleb := func(v uint32) []byte {
+		var out []byte
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if v != 0 {
+				b |= 0x80
+			}
+			out = append(out, b)
+			if v == 0 {
+				return out
+			}
+		}
+	}
+	sleb := func(v int32) []byte {
+		var out []byte
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
+				out = append(out, b)
+				return out
+			}
+			out = append(out, b|0x80)
+		}
+	}
+	sec := func(id byte, payload []byte) []byte {
+		out := append([]byte{id}, uleb(uint32(len(payload)))...)
+		return append(out, payload...)
+	}
+	wstr := func(s string) []byte {
+		return append(uleb(uint32(len(s))), s...)
+	}
+
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Types: 0=(i32,i32,i32,i32)->i32, 1=()->i32
+	typeSec := []byte{
+		2,
+		0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
+		0x60, 0, 1, 0x7f,
+	}
+	mod = append(mod, sec(1, typeSec)...)
+
+	// Imports: darkoob.get_field (func 0), darkoob.set_meta (func 1)
+	var impSec []byte
+	impSec = append(impSec, 2)
+	for _, fn := range []string{"get_field", "set_meta"} {
+		impSec = append(impSec, wstr("darkoob")...)
+		impSec = append(impSec, wstr(fn)...)
+		impSec = append(impSec, 0x00, 0x00)
+	}
+	mod = append(mod, sec(2, impSec)...)
+
+	// Defined func 2 -> type 1
+	mod = append(mod, sec(3, []byte{1, 1})...)
+	// Memory min=1
+	mod = append(mod, sec(5, []byte{1, 0, 1})...)
+
+	// Exports: memory + hook (func 2)
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wstr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wstr("hook")...)
+	expSec = append(expSec, 0x00, 0x02)
+	mod = append(mod, sec(7, expSec)...)
+
+	// Data offsets: 0="payload"(7), 16="gate"(4), 24="wasm"(4), 256=scratch
+	var body []byte
+	body = append(body, 0x01, 0x01, 0x7f) // local 0 = n
+	body = append(body, 0x41, 0, 0x41, 7, 0x41)
+	body = append(body, sleb(256)...)
+	body = append(body, 0x41)
+	body = append(body, sleb(256)...)
+	body = append(body, 0x10, 0x00, 0x21, 0x00) // n = get_field("payload", 256, 256)
+
+	body = append(body, 0x20, 0x00, 0x41, 0x00, 0x4a, 0x04, 0x40) // if n > 0
+	body = append(body, 0x41)
+	body = append(body, sleb(256)...)
+	body = append(body, 0x2d, 0x00, 0x00, 0x41)
+	body = append(body, sleb('X')...)
+	body = append(body, 0x46, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x0b) // if mem[256]=='X' return -1
+
+	body = append(body, 0x41, 16, 0x41, 4, 0x41, 24, 0x41, 4, 0x10, 0x01, 0x1a) // set_meta("gate","wasm")
+	body = append(body, 0x41, 0x00, 0x0b)
+
+	codeSec := append([]byte{1}, uleb(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, sec(10, codeSec)...)
+
+	var dataSec []byte
+	dataSec = append(dataSec, 3)
+	for _, seg := range []struct {
+		off int32
+		s   string
+	}{
+		{0, "payload"},
+		{16, "gate"},
+		{24, "wasm"},
+	} {
+		dataSec = append(dataSec, 0x00, 0x41)
+		dataSec = append(dataSec, sleb(seg.off)...)
+		dataSec = append(dataSec, 0x0b)
+		dataSec = append(dataSec, wstr(seg.s)...)
+	}
+	mod = append(mod, sec(11, dataSec)...)
+	return mod
 }

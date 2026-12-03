@@ -432,3 +432,257 @@ chain("wasm_echo", input = edge, transforms = [up, ec], output = edge.reply)
 		t.Fatalf("reply = %q; want HELLO", buf[:n])
 	}
 }
+
+func TestUDPServerStarlarkAndWasmHooksEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	starHookPath := filepath.Join(dir, "accept.star")
+	wasmHookPath := filepath.Join(dir, "gate.wasm")
+	pipelinePath := filepath.Join(dir, "pipeline.star")
+
+	// Starlark hook: requires payload starting with "HELLO" and attaches client_tier="gold".
+	starHookSrc := `
+def hook(ctx):
+    if ctx.event != "client_accept" or ctx.module != "edge":
+        return DENY
+    if not ctx.payload.startswith("HELLO"):
+        return DENY
+    ctx.set_meta("client_tier", "gold")
+    return ALLOW
+`
+	if err := os.WriteFile(starHookPath, []byte(starHookSrc), 0o600); err != nil {
+		t.Fatalf("write accept.star: %v", err)
+	}
+
+	// Minimal Wasm hook: denies if payload byte[5] == '!' (i.e. "HELLO!"), otherwise sets meta "wasm_ok"="1".
+	wasmBytes := buildMinimalWasmClientHook()
+	if err := os.WriteFile(wasmHookPath, wasmBytes, 0o600); err != nil {
+		t.Fatalf("write gate.wasm: %v", err)
+	}
+
+	pipelineSrc := `
+auth = hook.starlark("auth", file = "accept.star", max_steps = 50000)
+gate = hook.wasm("gate", file = "gate.wasm", timeout = "100ms")
+
+edge = io.udp_server(
+    "edge",
+    listen = "127.0.0.1:0",
+    client_timeout = "30s",
+    hooks = {
+        "client_accept": [
+            auth,
+            gate,
+            hook.inline("starlark", code = """
+def hook(ctx):
+    ctx.set_meta("inline", "yes")
+    return ALLOW
+"""),
+        ],
+    },
+)
+
+fmt = transform.starlark("fmt", code = """
+def process(pkt):
+    tier = pkt.get_meta("client_tier", "none")
+    w = pkt.get_meta("wasm_ok", "0")
+    inl = pkt.get_meta("inline", "no")
+    pkt.payload = tier + ":" + w + ":" + inl + ":" + pkt.payload
+    pkt.swap_endpoints()
+    return CONTINUE
+""")
+
+chain("hooked_echo", input = edge, transforms = [fmt], output = edge.reply)
+`
+	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
+		t.Fatalf("write pipeline.star: %v", err)
+	}
+
+	spec, err := darkoobstarlark.LoadFile(pipelinePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := res.Engine.Start(context.Background()); err != nil {
+		_ = res.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := res.Engine.Stop(stopCtx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+
+	// Client 1: rejected by Starlark hook (doesn't start with HELLO).
+	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c1.Close() }()
+	_, _ = c1.WriteToUDPAddrPort([]byte("BAD"), srv.Addr())
+
+	// Client 2: passes Starlark hook, rejected by Wasm hook ("HELLO!").
+	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c2.Close() }()
+	_, _ = c2.WriteToUDPAddrPort([]byte("HELLO!"), srv.Addr())
+
+	// Client 3: passes all hooks ("HELLO-ok"), then sends a second datagram ("next").
+	c3, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c3.Close() }()
+	_, _ = c3.WriteToUDPAddrPort([]byte("HELLO-ok"), srv.Addr())
+	_, _ = c3.WriteToUDPAddrPort([]byte("next"), srv.Addr())
+
+	buf := make([]byte, 128)
+	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := c3.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("c3 read 1: %v", err)
+	}
+	if string(buf[:n]) != "gold:1:yes:HELLO-ok" {
+		t.Fatalf("c3 reply 1 = %q; want gold:1:yes:HELLO-ok", buf[:n])
+	}
+
+	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = c3.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("c3 read 2: %v", err)
+	}
+	if string(buf[:n]) != "gold:1:yes:next" {
+		t.Fatalf("c3 reply 2 = %q; want gold:1:yes:next", buf[:n])
+	}
+
+	// Ensure c1 and c2 did not receive any replies.
+	_ = c1.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	if n, _, err := c1.ReadFromUDPAddrPort(buf); err == nil {
+		t.Fatalf("c1 unexpectedly received reply %q", buf[:n])
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	if n, _, err := c2.ReadFromUDPAddrPort(buf); err == nil {
+		t.Fatalf("c2 unexpectedly received reply %q", buf[:n])
+	}
+
+	// Path traversal in hook.wasm / hook.inline must be rejected.
+	badPath := filepath.Join(dir, "bad_hook.star")
+	badSrc := `
+h = hook.wasm("bad", file = "../escape.wasm")
+edge = io.udp_server("edge", listen = "127.0.0.1:0", hooks = {"client_accept": h})
+chain("c", input = edge, output = edge.reply)
+`
+	if err := os.WriteFile(badPath, []byte(badSrc), 0o600); err != nil {
+		t.Fatalf("write bad_hook.star: %v", err)
+	}
+	if _, err := darkoobstarlark.LoadFile(badPath); err == nil || !strings.Contains(err.Error(), "escapes config directory") {
+		t.Fatalf("expected path escape error, got %v", err)
+	}
+}
+
+// buildMinimalWasmClientHook builds a Wasm hook that denies (-1) if
+// len(payload) >= 6 && payload[5] == '!', else sets meta "wasm_ok"="1" and returns 0.
+func buildMinimalWasmClientHook() []byte {
+	uleb := func(v uint32) []byte {
+		var out []byte
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if v != 0 {
+				b |= 0x80
+			}
+			out = append(out, b)
+			if v == 0 {
+				return out
+			}
+		}
+	}
+	sleb := func(v int32) []byte {
+		var out []byte
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
+				out = append(out, b)
+				return out
+			}
+			out = append(out, b|0x80)
+		}
+	}
+	sec := func(id byte, payload []byte) []byte {
+		out := append([]byte{id}, uleb(uint32(len(payload)))...)
+		return append(out, payload...)
+	}
+	wstr := func(s string) []byte {
+		return append(uleb(uint32(len(s))), s...)
+	}
+
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+	typeSec := []byte{
+		2,
+		0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
+		0x60, 0, 1, 0x7f,
+	}
+	mod = append(mod, sec(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 2)
+	for _, fn := range []string{"get_field", "set_meta"} {
+		impSec = append(impSec, wstr("darkoob")...)
+		impSec = append(impSec, wstr(fn)...)
+		impSec = append(impSec, 0x00, 0x00)
+	}
+	mod = append(mod, sec(2, impSec)...)
+	mod = append(mod, sec(3, []byte{1, 1})...)
+	mod = append(mod, sec(5, []byte{1, 0, 1})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wstr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wstr("hook")...)
+	expSec = append(expSec, 0x00, 0x02)
+	mod = append(mod, sec(7, expSec)...)
+
+	// Data offsets: 0="payload"(7), 16="wasm_ok"(7), 32="1"(1), 256=scratch
+	var body []byte
+	body = append(body, 0x01, 0x01, 0x7f) // local 0 = n
+	body = append(body, 0x41, 0, 0x41, 7, 0x41)
+	body = append(body, sleb(256)...)
+	body = append(body, 0x41)
+	body = append(body, sleb(256)...)
+	body = append(body, 0x10, 0x00, 0x21, 0x00) // n = get_field("payload", 256, 256)
+
+	// if n >= 6 && mem[261] == '!' (0x21) -> return -1
+	body = append(body, 0x20, 0x00, 0x41, 6, 0x4e, 0x04, 0x40)
+	body = append(body, 0x41)
+	body = append(body, sleb(261)...)
+	body = append(body, 0x2d, 0x00, 0x00, 0x41)
+	body = append(body, sleb('!')...)
+	body = append(body, 0x46, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x0b)
+
+	// set_meta("wasm_ok", "1")
+	body = append(body, 0x41, 16, 0x41, 7, 0x41, 32, 0x41, 1, 0x10, 0x01, 0x1a)
+	body = append(body, 0x41, 0x00, 0x0b)
+
+	codeSec := append([]byte{1}, uleb(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, sec(10, codeSec)...)
+
+	var dataSec []byte
+	dataSec = append(dataSec, 3)
+	for _, seg := range []struct {
+		off int32
+		s   string
+	}{
+		{0, "payload"},
+		{16, "wasm_ok"},
+		{32, "1"},
+	} {
+		dataSec = append(dataSec, 0x00, 0x41)
+		dataSec = append(dataSec, sleb(seg.off)...)
+		dataSec = append(dataSec, 0x0b)
+		dataSec = append(dataSec, wstr(seg.s)...)
+	}
+	mod = append(mod, sec(11, dataSec)...)
+	return mod
+}

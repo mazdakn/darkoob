@@ -27,6 +27,7 @@ type Spec struct {
 	Engine     EngineSpec            `json:"engine,omitempty"`
 	IO         map[string]ModuleSpec `json:"io,omitempty"`
 	Transforms map[string]ModuleSpec `json:"transforms,omitempty"`
+	Hooks      map[string]ModuleSpec `json:"hooks,omitempty"`
 	FanOuts    map[string]FanOutSpec `json:"fanouts,omitempty"`
 	Chains     map[string]ChainSpec  `json:"chains,omitempty"`
 }
@@ -36,6 +37,7 @@ func NewSpec() *Spec {
 	return &Spec{
 		IO:         make(map[string]ModuleSpec),
 		Transforms: make(map[string]ModuleSpec),
+		Hooks:      make(map[string]ModuleSpec),
 		FanOuts:    make(map[string]FanOutSpec),
 		Chains:     make(map[string]ChainSpec),
 	}
@@ -46,10 +48,45 @@ type EngineSpec struct {
 	DefaultBufferSize int `json:"default_buffer_size,omitempty"`
 }
 
-// ModuleSpec describes a typed module instance (an I/O module or Transformer).
+// ModuleSpec describes a typed module instance (an I/O module, Transformer, or Hook).
 type ModuleSpec struct {
-	Type   string         `json:"type"`
-	Config map[string]any `json:"config,omitempty"`
+	Type   string               `json:"type"`
+	Config map[string]any       `json:"config,omitempty"`
+	Hooks  map[string][]HookRef `json:"hooks,omitempty"`
+}
+
+// HookRef references either a named hook in Spec.Hooks or an inline ModuleSpec
+// attached to a module event.
+type HookRef struct {
+	Ref    string
+	Inline *ModuleSpec
+}
+
+// MarshalJSON encodes a named hook reference as a JSON string and an inline
+// hook as a ModuleSpec object.
+func (h HookRef) MarshalJSON() ([]byte, error) {
+	if h.Inline != nil {
+		return json.Marshal(h.Inline)
+	}
+	return json.Marshal(h.Ref)
+}
+
+// UnmarshalJSON decodes either a JSON string (named reference) or a JSON object
+// (inline ModuleSpec).
+func (h *HookRef) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		h.Ref = s
+		h.Inline = nil
+		return nil
+	}
+	var m ModuleSpec
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("hook ref must be a string or module object: %w", err)
+	}
+	h.Ref = ""
+	h.Inline = &m
+	return nil
 }
 
 // EndpointRef identifies a module (an I/O module, FanOut, or Chain) and an

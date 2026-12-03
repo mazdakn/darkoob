@@ -12,6 +12,7 @@ import (
 type ReachableSet struct {
 	IO         map[string]bool
 	Transforms map[string]bool
+	Hooks      map[string]bool
 	FanOuts    map[string]bool
 	Chains     map[string]bool
 }
@@ -85,6 +86,9 @@ func (s *Spec) validateNamesAndTypes() error {
 		if s.IO[name].Type == "" {
 			return fmt.Errorf("io %q: type must not be empty", name)
 		}
+		if err := s.validateModuleHooks(fmt.Sprintf("io %q", name), s.IO[name].Hooks); err != nil {
+			return err
+		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.Transforms)) {
@@ -93,6 +97,21 @@ func (s *Spec) validateNamesAndTypes() error {
 		}
 		if s.Transforms[name].Type == "" {
 			return fmt.Errorf("transform %q: type must not be empty", name)
+		}
+		if err := s.validateModuleHooks(fmt.Sprintf("transform %q", name), s.Transforms[name].Hooks); err != nil {
+			return err
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(s.Hooks)) {
+		if name == "" {
+			return fmt.Errorf("hook name must not be empty")
+		}
+		if s.Hooks[name].Type == "" {
+			return fmt.Errorf("hook %q: type must not be empty", name)
+		}
+		if len(s.Hooks[name].Hooks) > 0 {
+			return fmt.Errorf("hook %q: nested hooks are not supported", name)
 		}
 	}
 
@@ -136,6 +155,9 @@ func (s *Spec) validateChain(name string, ch ChainSpec) error {
 		case tr.Inline != nil:
 			if tr.Inline.Type == "" {
 				return fmt.Errorf("chain %q: inline transforms[%d] type must not be empty", name, i)
+			}
+			if err := s.validateModuleHooks(fmt.Sprintf("chain %q inline transforms[%d]", name, i), tr.Inline.Hooks); err != nil {
+				return err
 			}
 		default:
 			return fmt.Errorf("chain %q: transforms[%d] must reference a transform or define an inline spec", name, i)
@@ -312,14 +334,63 @@ func (s *Spec) downstreamNodes(node string) []string {
 	return out
 }
 
-// Reachable computes the subset of IO modules, Transforms, FanOuts, and Chains
-// reachable from enabled Chains that have at least one Input binding.
+func (s *Spec) validateModuleHooks(owner string, hooks map[string][]HookRef) error {
+	for _, event := range slices.Sorted(maps.Keys(hooks)) {
+		if event == "" {
+			return fmt.Errorf("%s: hook event name must not be empty", owner)
+		}
+		for i, hr := range hooks[event] {
+			switch {
+			case hr.Ref != "" && hr.Inline != nil:
+				return fmt.Errorf("%s: hooks[%q][%d] cannot set both ref and inline", owner, event, i)
+			case hr.Ref != "":
+				if _, ok := s.Hooks[hr.Ref]; !ok {
+					return fmt.Errorf("%s: hooks[%q][%d] references unknown hook %q", owner, event, i, hr.Ref)
+				}
+			case hr.Inline != nil:
+				if hr.Inline.Type == "" {
+					return fmt.Errorf("%s: inline hooks[%q][%d] type must not be empty", owner, event, i)
+				}
+				if len(hr.Inline.Hooks) > 0 {
+					return fmt.Errorf("%s: inline hooks[%q][%d] nested hooks are not supported", owner, event, i)
+				}
+			default:
+				return fmt.Errorf("%s: hooks[%q][%d] must reference a hook or define an inline spec", owner, event, i)
+			}
+		}
+	}
+	return nil
+}
+
+// Reachable computes the subset of IO modules, Transforms, Hooks, FanOuts, and
+// Chains reachable from enabled Chains that have at least one Input binding.
 func (s *Spec) Reachable() ReachableSet {
 	r := ReachableSet{
 		IO:         make(map[string]bool),
 		Transforms: make(map[string]bool),
+		Hooks:      make(map[string]bool),
 		FanOuts:    make(map[string]bool),
 		Chains:     make(map[string]bool),
+	}
+
+	markHooks := func(hooks map[string][]HookRef) {
+		for _, refs := range hooks {
+			for _, hr := range refs {
+				if hr.Ref != "" {
+					r.Hooks[hr.Ref] = true
+				}
+			}
+		}
+	}
+
+	markIO := func(name string) {
+		if r.IO[name] {
+			return
+		}
+		r.IO[name] = true
+		if ms, ok := s.IO[name]; ok {
+			markHooks(ms.Hooks)
+		}
 	}
 
 	var visitTarget func(ref EndpointRef)
@@ -328,7 +399,7 @@ func (s *Spec) Reachable() ReachableSet {
 
 	visitTarget = func(ref EndpointRef) {
 		if _, ok := s.IO[ref.Module]; ok {
-			r.IO[ref.Module] = true
+			markIO(ref.Module)
 			return
 		}
 		if _, ok := s.FanOuts[ref.Module]; ok {
@@ -350,11 +421,18 @@ func (s *Spec) Reachable() ReachableSet {
 		}
 		r.Chains[name] = true
 		for _, from := range ch.From {
-			r.IO[from.Module] = true
+			markIO(from.Module)
 		}
 		for _, tr := range ch.Transforms {
 			if tr.Ref != "" {
-				r.Transforms[tr.Ref] = true
+				if !r.Transforms[tr.Ref] {
+					r.Transforms[tr.Ref] = true
+					if ms, ok := s.Transforms[tr.Ref]; ok {
+						markHooks(ms.Hooks)
+					}
+				}
+			} else if tr.Inline != nil {
+				markHooks(tr.Inline.Hooks)
 			}
 		}
 		if ch.To != nil {

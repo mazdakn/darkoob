@@ -227,10 +227,21 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		},
 	}
 
+	hookMod := &starlarkstruct.Module{
+		Name: "hook",
+		Members: starlark.StringDict{
+			"starlark": starlark.NewBuiltin("hook.starlark", e.builtinFileAwareHook("starlark")),
+			"wasm":     starlark.NewBuiltin("hook.wasm", e.builtinFileAwareHook("wasm")),
+			"module":   starlark.NewBuiltin("hook.module", e.builtinGenericHook),
+			"inline":   starlark.NewBuiltin("hook.inline", e.builtinInlineHook),
+		},
+	}
+
 	return starlark.StringDict{
 		"engine":    starlark.NewBuiltin("engine", e.builtinEngine),
 		"io":        ioMod,
 		"transform": txMod,
+		"hook":      hookMod,
 		"rule":      starlark.NewBuiltin("rule", builtinRule),
 		"route":     starlark.NewBuiltin("route", builtinRoute),
 		"fanout":    starlark.NewBuiltin("fanout", e.builtinFanOut),
@@ -273,11 +284,15 @@ func (e *scriptEnv) builtinTypedIO(typeName string) func(*starlark.Thread, *star
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := kwargsToMap(restKwargs)
+		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 		if err != nil {
 			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 		}
-		return e.registerIO(name, typeName, cfg)
+		cfg, err := kwargsToMap(cfgKwargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		return e.registerIO(name, typeName, cfg, hooks)
 	}
 }
 
@@ -286,14 +301,18 @@ func (e *scriptEnv) builtinGenericIO(_ *starlark.Thread, fn *starlark.Builtin, a
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := kwargsToMap(restKwargs)
+	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
-	return e.registerIO(name, typeName, cfg)
+	cfg, err := kwargsToMap(cfgKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+	}
+	return e.registerIO(name, typeName, cfg, hooks)
 }
 
-func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any) (starlark.Value, error) {
+func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
 	if name == "" {
 		return nil, fmt.Errorf("io name must not be empty")
 	}
@@ -306,6 +325,7 @@ func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any) (starl
 	e.spec.IO[name] = config.ModuleSpec{
 		Type:   typeName,
 		Config: cfg,
+		Hooks:  hooks,
 	}
 	return &endpointHandle{
 		ref:  config.EndpointRef{Module: name},
@@ -332,30 +352,43 @@ func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
 	return target, nil
 }
 
+func (e *scriptEnv) resolveFileField(cfg map[string]any) error {
+	rawFile, ok := cfg["file"]
+	if !ok {
+		return nil
+	}
+	fileStr, ok := rawFile.(string)
+	if !ok {
+		return fmt.Errorf("file must be a string")
+	}
+	if e.loadDir != "" {
+		resolved, err := e.resolveSandboxedPath(fileStr)
+		if err != nil {
+			return err
+		}
+		cfg["file"] = resolved
+	}
+	return nil
+}
+
 func (e *scriptEnv) builtinFileAwareTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := kwargsToMap(restKwargs)
+		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 		if err != nil {
 			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 		}
-		if rawFile, ok := cfg["file"]; ok {
-			fileStr, ok := rawFile.(string)
-			if !ok {
-				return nil, fmt.Errorf("%s(%q): file must be a string", fn.Name(), name)
-			}
-			if e.loadDir != "" {
-				resolved, err := e.resolveSandboxedPath(fileStr)
-				if err != nil {
-					return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-				}
-				cfg["file"] = resolved
-			}
+		cfg, err := kwargsToMap(cfgKwargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 		}
-		return e.registerTransform(name, typeName, cfg)
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		return e.registerTransform(name, typeName, cfg, hooks)
 	}
 }
 
@@ -365,11 +398,15 @@ func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := kwargsToMap(restKwargs)
+		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 		if err != nil {
 			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 		}
-		return e.registerTransform(name, typeName, cfg)
+		cfg, err := kwargsToMap(cfgKwargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		return e.registerTransform(name, typeName, cfg, hooks)
 	}
 }
 
@@ -378,11 +415,15 @@ func (e *scriptEnv) builtinGenericTransform(_ *starlark.Thread, fn *starlark.Bui
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := kwargsToMap(restKwargs)
+	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
-	return e.registerTransform(name, typeName, cfg)
+	cfg, err := kwargsToMap(cfgKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+	}
+	return e.registerTransform(name, typeName, cfg, hooks)
 }
 
 func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -393,21 +434,31 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	if typeName == "" {
 		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
 	}
-	cfg, err := kwargsToMap(restKwargs)
+	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+	}
+	cfg, err := kwargsToMap(cfgKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+	}
+	if typeName == "starlark" || typeName == "wasm" {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+		}
 	}
 	return &transformHandle{
 		ref: config.TransformRef{
 			Inline: &config.ModuleSpec{
 				Type:   typeName,
 				Config: cfg,
+				Hooks:  hooks,
 			},
 		},
 	}, nil
 }
 
-func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any) (starlark.Value, error) {
+func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
 	if name == "" {
 		return nil, fmt.Errorf("transform name must not be empty")
 	}
@@ -420,10 +471,175 @@ func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any)
 	e.spec.Transforms[name] = config.ModuleSpec{
 		Type:   typeName,
 		Config: cfg,
+		Hooks:  hooks,
 	}
 	return &transformHandle{
 		ref: config.TransformRef{Ref: name},
 	}, nil
+}
+
+func (e *scriptEnv) builtinFileAwareHook(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := kwargsToMap(restKwargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+		return e.registerHook(name, typeName, cfg)
+	}
+}
+
+func (e *scriptEnv) builtinGenericHook(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	name, typeName, restKwargs, err := extractNameAndTypeArgs(fn.Name(), args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := kwargsToMap(restKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+	}
+	return e.registerHook(name, typeName, cfg)
+}
+
+func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	typeName, restKwargs, err := extractSingleStringArg(fn.Name(), "type", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	if typeName == "" {
+		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
+	}
+	cfg, err := kwargsToMap(restKwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+	}
+	if typeName == "starlark" || typeName == "wasm" {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+		}
+	}
+	return &hookHandle{
+		ref: config.HookRef{
+			Inline: &config.ModuleSpec{
+				Type:   typeName,
+				Config: cfg,
+			},
+		},
+	}, nil
+}
+
+func (e *scriptEnv) registerHook(name, typeName string, cfg map[string]any) (starlark.Value, error) {
+	if name == "" {
+		return nil, fmt.Errorf("hook name must not be empty")
+	}
+	if typeName == "" {
+		return nil, fmt.Errorf("hook %q: type must not be empty", name)
+	}
+	if _, exists := e.spec.Hooks[name]; exists {
+		return nil, fmt.Errorf("hook %q is already defined", name)
+	}
+	e.spec.Hooks[name] = config.ModuleSpec{
+		Type:   typeName,
+		Config: cfg,
+	}
+	return &hookHandle{
+		ref: config.HookRef{Ref: name},
+	}, nil
+}
+
+func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]config.HookRef, []starlark.Tuple, error) {
+	var hooksVal starlark.Value
+	var rest []starlark.Tuple
+	for _, kv := range kwargs {
+		k := string(kv[0].(starlark.String))
+		if k == "hooks" {
+			hooksVal = kv[1]
+			continue
+		}
+		rest = append(rest, kv)
+	}
+	if hooksVal == nil || hooksVal == starlark.None {
+		return nil, rest, nil
+	}
+	d, ok := hooksVal.(*starlark.Dict)
+	if !ok {
+		return nil, nil, fmt.Errorf("hooks must be a dict mapping event names to hook(s), got %s", hooksVal.Type())
+	}
+	if d.Len() == 0 {
+		return nil, rest, nil
+	}
+
+	out := make(map[string][]config.HookRef, d.Len())
+	for _, item := range d.Items() {
+		evKey, ok := item[0].(starlark.String)
+		if !ok {
+			return nil, nil, fmt.Errorf("hooks keys must be strings, got %s", item[0].Type())
+		}
+		event := string(evKey)
+		if event == "" {
+			return nil, nil, fmt.Errorf("hooks event name must not be empty")
+		}
+		refs, err := e.unpackHookList(item[1])
+		if err != nil {
+			return nil, nil, fmt.Errorf("hooks[%q]: %w", event, err)
+		}
+		out[event] = refs
+	}
+	return out, rest, nil
+}
+
+func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.HookRef, error) {
+	unpackOne := func(item starlark.Value) (config.HookRef, error) {
+		ref, err := toHookRef(item)
+		if err != nil {
+			return config.HookRef{}, err
+		}
+		// Raw inline dicts bypass hook.inline, so resolve sandboxed file paths here.
+		if _, isDict := item.(*starlark.Dict); isDict && ref.Inline != nil &&
+			(ref.Inline.Type == "starlark" || ref.Inline.Type == "wasm") {
+			if err := e.resolveFileField(ref.Inline.Config); err != nil {
+				return config.HookRef{}, err
+			}
+		}
+		return ref, nil
+	}
+
+	switch x := v.(type) {
+	case *hookHandle, starlark.String, *starlark.Dict:
+		ref, err := unpackOne(x)
+		if err != nil {
+			return nil, err
+		}
+		return []config.HookRef{ref}, nil
+	case *starlark.List:
+		out := make([]config.HookRef, x.Len())
+		for i := range x.Len() {
+			ref, err := unpackOne(x.Index(i))
+			if err != nil {
+				return nil, fmt.Errorf("[%d]: %w", i, err)
+			}
+			out[i] = ref
+		}
+		return out, nil
+	case starlark.Tuple:
+		out := make([]config.HookRef, len(x))
+		for i, item := range x {
+			ref, err := unpackOne(item)
+			if err != nil {
+				return nil, fmt.Errorf("[%d]: %w", i, err)
+			}
+			out[i] = ref
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("expected hook or list of hooks, got %s", v.Type())
+	}
 }
 
 func builtinRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

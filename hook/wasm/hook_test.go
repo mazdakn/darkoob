@@ -1,0 +1,542 @@
+package wasm_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/hook"
+	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
+)
+
+func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
+	h, err := wasmhook.New(
+		wasmhook.WithName("client-check"),
+		wasmhook.WithBytes(buildClientCheckHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	if h.Name() != "client-check" {
+		t.Fatalf("Name() = %q; want client-check", h.Name())
+	}
+
+	// Allowed: client_port >= 1024 and payload doesn't start with 'X'.
+	allowCtx := hook.NewContext("client_accept", "edge").
+		WithField("client_port", 40000).
+		WithField("payload", []byte("hello"))
+	act, err := h.Run(context.Background(), allowCtx)
+	if err != nil {
+		t.Fatalf("Run allow: %v", err)
+	}
+	if act != hook.Allow {
+		t.Fatalf("act = %v; want Allow", act)
+	}
+	if v, ok := allowCtx.GetMeta("from"); !ok || v != "wasm" {
+		t.Fatalf("meta[from] = (%v, %v); want (wasm, true)", v, ok)
+	}
+
+	// Denied: client_port < 1024.
+	lowPortCtx := hook.NewContext("client_accept", "edge").
+		WithField("client_port", 80).
+		WithField("payload", []byte("hello"))
+	act, err = h.Run(context.Background(), lowPortCtx)
+	if err != nil || act != hook.Deny {
+		t.Fatalf("Run low port = (%v, %v); want (Deny, nil)", act, err)
+	}
+
+	// Denied: payload starts with 'X' (0x58).
+	badPayloadCtx := hook.NewContext("client_accept", "edge").
+		WithField("client_port", 40000).
+		WithField("payload", []byte("X-blocked"))
+	act, err = h.Run(context.Background(), badPayloadCtx)
+	if err != nil || act != hook.Deny {
+		t.Fatalf("Run bad payload = (%v, %v); want (Deny, nil)", act, err)
+	}
+}
+
+func TestWasmHookJSONAndEventHostCalls(t *testing.T) {
+	h, err := wasmhook.New(
+		wasmhook.WithName("json-inspector"),
+		wasmhook.WithBytes(buildJSONCopyHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	hctx := hook.NewContext("client_accept", "edge-udp").
+		WithField("client_ip", "192.0.2.10")
+	act, err := h.Run(context.Background(), hctx)
+	if err != nil || act != hook.Allow {
+		t.Fatalf("Run = (%v, %v); want (Allow, nil)", act, err)
+	}
+
+	ev, _ := hctx.GetMeta("event")
+	if ev != "client_accept" {
+		t.Errorf("meta[event] = %q; want client_accept", ev)
+	}
+	mod, _ := hctx.GetMeta("module")
+	if mod != "edge-udp" {
+		t.Errorf("meta[module] = %q; want edge-udp", mod)
+	}
+	rawJSON, _ := hctx.GetMeta("json")
+	if s, ok := rawJSON.(string); !ok || !strings.Contains(s, `"client_ip":"192.0.2.10"`) {
+		t.Errorf("meta[json] = %v; expected JSON containing client_ip", rawJSON)
+	}
+}
+
+func TestWasmHookConcurrencyAndFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "check.wasm")
+	if err := os.WriteFile(path, buildClientCheckHookWasm(), 0o600); err != nil {
+		t.Fatalf("write wasm: %v", err)
+	}
+
+	h, err := wasmhook.New(
+		wasmhook.WithName("concurrent"),
+		wasmhook.WithFile(path),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	var wg sync.WaitGroup
+	for g := range 12 {
+		id := g
+		wg.Go(func() {
+			for i := range 40 {
+				port := 2000 + id*100 + i
+				if i%2 == 1 {
+					port = 100
+				}
+				hctx := hook.NewContext("client_accept", "srv").
+					WithField("client_port", port).
+					WithField("payload", []byte("ok"))
+				act, err := h.Run(context.Background(), hctx)
+				if err != nil {
+					t.Errorf("Run: %v", err)
+					return
+				}
+				want := hook.Allow
+				if port < 1024 {
+					want = hook.Deny
+				}
+				if act != want {
+					t.Errorf("port=%d: act=%v; want %v", port, act, want)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestWasmHookTimeoutOnInfiniteLoop(t *testing.T) {
+	h, err := wasmhook.New(
+		wasmhook.WithName("looper"),
+		wasmhook.WithBytes(buildInfiniteLoopHookWasm()),
+		wasmhook.WithTimeout(30*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	act, err := h.Run(context.Background(), hook.NewContext("ev", "m"))
+	if err == nil || !strings.Contains(err.Error(), "timed out") || act != hook.Deny {
+		t.Fatalf("expected timeout error + Deny, got act=%v err=%v", act, err)
+	}
+}
+
+func TestWasmHookValidationAndClose(t *testing.T) {
+	if _, err := wasmhook.New(); err == nil {
+		t.Fatal("expected error when neither bytes nor file is set")
+	}
+	if _, err := wasmhook.New(wasmhook.WithBytes([]byte{0}), wasmhook.WithFile("a.wasm")); err == nil {
+		t.Fatal("expected error when both bytes and file are set")
+	}
+	if _, err := wasmhook.New(wasmhook.WithBytes([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})); err == nil {
+		t.Fatal("expected error for module missing hook export")
+	}
+
+	h, err := wasmhook.New(wasmhook.WithBytes(buildConstReturnHookWasm(0)))
+	if err != nil {
+		t.Fatalf("New const hook: %v", err)
+	}
+	if _, err := h.Run(context.Background(), nil); err == nil {
+		t.Fatal("expected error for nil context")
+	}
+	act, err := h.Run(context.Background(), hook.NewContext("ev", "m"))
+	if err != nil || act != hook.Allow {
+		t.Fatalf("Run const 0 = (%v, %v); want (Allow, nil)", act, err)
+	}
+	_ = h.Close()
+	if _, err := h.Run(context.Background(), hook.NewContext("ev", "m")); err == nil {
+		t.Fatal("expected error after Close")
+	}
+}
+
+// --- Minimal WebAssembly binary builders for self-contained tests ---
+
+func wasmSection(id byte, payload []byte) []byte {
+	var out []byte
+	out = append(out, id)
+	out = append(out, uleb128(uint32(len(payload)))...)
+	out = append(out, payload...)
+	return out
+}
+
+func uleb128(v uint32) []byte {
+	var out []byte
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		out = append(out, b)
+		if v == 0 {
+			return out
+		}
+	}
+}
+
+func sleb128(v int32) []byte {
+	var out []byte
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
+			out = append(out, b)
+			return out
+		}
+		out = append(out, b|0x80)
+	}
+}
+
+func wasmStr(s string) []byte {
+	out := uleb128(uint32(len(s)))
+	return append(out, s...)
+}
+
+func wasmFuncType(params, results []byte) []byte {
+	out := []byte{0x60}
+	out = append(out, uleb128(uint32(len(params)))...)
+	out = append(out, params...)
+	out = append(out, uleb128(uint32(len(results)))...)
+	out = append(out, results...)
+	return out
+}
+
+// buildConstReturnHookWasm constructs a pure Wasm module without linear memory
+// that exports hook() -> i32 returning val.
+func buildConstReturnHookWasm(val int32) []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Type 0: () -> i32
+	typeSec := append([]byte{1}, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	// Function 0 -> type 0
+	mod = append(mod, wasmSection(3, []byte{1, 0})...)
+
+	// Export "hook" -> func 0
+	var expSec []byte
+	expSec = append(expSec, 1)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x00)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	var body []byte
+	body = append(body, 0x00) // 0 locals
+	body = append(body, 0x41)
+	body = append(body, sleb128(val)...)
+	body = append(body, 0x0b)
+
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+	return mod
+}
+
+// buildClientCheckHookWasm builds a Wasm module that:
+//   - imports darkoob.get_field_int(i32, i32) -> i64          [func 0]
+//   - imports darkoob.get_field(i32, i32, i32, i32) -> i32    [func 1]
+//   - imports darkoob.set_meta(i32, i32, i32, i32) -> i32     [func 2]
+//   - exports memory (1 page) with data strings at fixed offsets:
+//     0..10:  "client_port" (len 11)
+//     16..22: "payload"     (len 7)
+//     32..35: "from"        (len 4)
+//     40..43: "wasm"        (len 4)
+//     256..:  scratch buffer for payload
+//   - exports hook() -> i32 [func 3]:
+//     1. if get_field_int("client_port") < 1024 -> return -1
+//     2. n = get_field("payload", 256, 256); if n > 0 && mem[256] == 'X' -> return -1
+//     3. set_meta("from", "wasm")
+//     4. return 0
+func buildClientCheckHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Types:
+	// 0: (i32, i32) -> i64
+	// 1: (i32, i32, i32, i32) -> i32
+	// 2: () -> i32
+	var typeSec []byte
+	typeSec = append(typeSec, 3)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, []byte{0x7e})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	// Imports:
+	var impSec []byte
+	impSec = append(impSec, 3)
+	addImp := func(name string, typeIdx byte) {
+		impSec = append(impSec, wasmStr("darkoob")...)
+		impSec = append(impSec, wasmStr(name)...)
+		impSec = append(impSec, 0x00, typeIdx)
+	}
+	addImp("get_field_int", 0) // func 0
+	addImp("get_field", 1)     // func 1
+	addImp("set_meta", 1)      // func 2
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	// Defined func 3 -> type 2
+	mod = append(mod, wasmSection(3, []byte{1, 2})...)
+
+	// Memory: min=1
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+
+	// Exports: memory + hook (func 3)
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x03)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Code for hook() -> i32:
+	// local 0: i32 (n)
+	var body []byte
+	body = append(body, 0x01, 0x01, 0x7f) // 1 local i32
+
+	// if get_field_int(0, 11) < 1024 -> return -1
+	body = append(body,
+		0x41, 0x00, // i32.const 0 ("client_port")
+		0x41, 11, // i32.const 11
+		0x10, 0x00, // call get_field_int
+		0x42, // i64.const 1024
+	)
+	body = append(body, sleb128(1024)...)
+	body = append(body,
+		0x53,       // i64.lt_s
+		0x04, 0x40, // if
+		0x41, 0x7f, // i32.const -1
+		0x0f, // return
+		0x0b, // end if
+	)
+
+	// local.0 = get_field(16, 7, 256, 256)
+	body = append(body, 0x41, 16, 0x41, 7)
+	body = append(body, 0x41)
+	body = append(body, sleb128(256)...)
+	body = append(body, 0x41)
+	body = append(body, sleb128(256)...)
+	body = append(body,
+		0x10, 0x01, // call get_field
+		0x21, 0x00, // local.set 0
+	)
+
+	// if local.0 > 0 && mem[256] == 'X' (0x58) -> return -1
+	body = append(body,
+		0x20, 0x00, // local.get 0
+		0x41, 0x00, // i32.const 0
+		0x4a,       // i32.gt_s
+		0x04, 0x40, // if
+		0x41, // i32.const 256
+	)
+	body = append(body, sleb128(256)...)
+	body = append(body,
+		0x2d, 0x00, 0x00, // i32.load8_u
+		0x41, // i32.const 'X'
+	)
+	body = append(body, sleb128('X')...)
+	body = append(body,
+		0x46,       // i32.eq
+		0x04, 0x40, // if
+		0x41, 0x7f, // i32.const -1
+		0x0f, // return
+		0x0b, // end if
+		0x0b, // end if
+	)
+
+	// set_meta(32, 4, 40, 4) -> drop
+	body = append(body,
+		0x41, 32,
+		0x41, 4,
+		0x41, 40,
+		0x41, 4,
+		0x10, 0x02, // call set_meta
+		0x1a, // drop
+	)
+
+	// return 0
+	body = append(body, 0x41, 0x00, 0x0b)
+
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	// Data section: 4 segments
+	addSeg := func(buf *[]byte, offset int32, s string) {
+		*buf = append(*buf, 0x00, 0x41)
+		*buf = append(*buf, sleb128(offset)...)
+		*buf = append(*buf, 0x0b)
+		*buf = append(*buf, wasmStr(s)...)
+	}
+	var dataSec []byte
+	dataSec = append(dataSec, 4)
+	addSeg(&dataSec, 0, "client_port")
+	addSeg(&dataSec, 16, "payload")
+	addSeg(&dataSec, 32, "from")
+	addSeg(&dataSec, 40, "wasm")
+	mod = append(mod, wasmSection(11, dataSec)...)
+
+	return mod
+}
+
+// buildJSONCopyHookWasm reads event, module, and context JSON via host imports
+// and writes them into meta keys "event", "module", and "json".
+func buildJSONCopyHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Types:
+	// 0: (i32, i32) -> i32
+	// 1: (i32, i32, i32, i32) -> i32
+	// 2: () -> i32
+	var typeSec []byte
+	typeSec = append(typeSec, 3)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 4)
+	addImp := func(name string, typeIdx byte) {
+		impSec = append(impSec, wasmStr("darkoob")...)
+		impSec = append(impSec, wasmStr(name)...)
+		impSec = append(impSec, 0x00, typeIdx)
+	}
+	addImp("get_event", 0)        // func 0
+	addImp("get_module", 0)       // func 1
+	addImp("get_context_json", 0) // func 2
+	addImp("set_meta", 1)         // func 3
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	mod = append(mod, wasmSection(3, []byte{1, 2})...)
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x04)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Data offsets:
+	// 0:  "event"  (len 5)
+	// 16: "module" (len 6)
+	// 32: "json"   (len 4)
+	// 256: scratch buffer (cap 1024)
+	var body []byte
+	body = append(body, 0x01, 0x01, 0x7f) // local 0: i32 (len)
+
+	emitCopy := func(getterIdx byte, keyOff, keyLen int32) {
+		body = append(body, 0x41)
+		body = append(body, sleb128(256)...)
+		body = append(body, 0x41)
+		body = append(body, sleb128(1024)...)
+		body = append(body, 0x10, getterIdx, 0x21, 0x00) // local.0 = getter(256, 1024)
+
+		body = append(body, 0x41)
+		body = append(body, sleb128(keyOff)...)
+		body = append(body, 0x41)
+		body = append(body, sleb128(keyLen)...)
+		body = append(body, 0x41)
+		body = append(body, sleb128(256)...)
+		body = append(body, 0x20, 0x00)       // local.0
+		body = append(body, 0x10, 0x03, 0x1a) // set_meta(...); drop
+	}
+	emitCopy(0, 0, 5)  // event
+	emitCopy(1, 16, 6) // module
+	emitCopy(2, 32, 4) // json
+	body = append(body, 0x41, 0x00, 0x0b)
+
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	addSeg := func(buf *[]byte, offset int32, s string) {
+		*buf = append(*buf, 0x00, 0x41)
+		*buf = append(*buf, sleb128(offset)...)
+		*buf = append(*buf, 0x0b)
+		*buf = append(*buf, wasmStr(s)...)
+	}
+	var dataSec []byte
+	dataSec = append(dataSec, 3)
+	addSeg(&dataSec, 0, "event")
+	addSeg(&dataSec, 16, "module")
+	addSeg(&dataSec, 32, "json")
+	mod = append(mod, wasmSection(11, dataSec)...)
+
+	return mod
+}
+
+func buildInfiniteLoopHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+	typeSec := append([]byte{1}, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+	mod = append(mod, wasmSection(3, []byte{1, 0})...)
+
+	var expSec []byte
+	expSec = append(expSec, 1)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x00)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	body := []byte{
+		0x00,       // 0 locals
+		0x03, 0x40, // loop
+		0x0c, 0x00, // br 0
+		0x0b,       // end loop
+		0x41, 0x00, // i32.const 0
+		0x0b, // end
+	}
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+	return mod
+}
