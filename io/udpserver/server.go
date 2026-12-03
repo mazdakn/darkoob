@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/hook"
@@ -53,6 +54,7 @@ type config struct {
 	listenAddr    string
 	conn          *net.UDPConn
 	readBuf       int
+	workers       int
 	clientTimeout time.Duration
 	hooks         []hookRegistration
 	logger        *slog.Logger
@@ -99,6 +101,20 @@ func WithReadBufferSize(n int) Option {
 			return fmt.Errorf("read buffer size must be positive, got %d", n)
 		}
 		c.readBuf = n
+		return nil
+	}
+}
+
+// WithWorkers sets the number of concurrent UDP reader worker goroutines.
+// On Unix systems with WithListenAddr and workers > 1, each worker binds its
+// own SO_REUSEPORT socket to the same address so the kernel hashes flows across
+// workers for multi-core run-to-completion scaling. Defaults to 1.
+func WithWorkers(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return fmt.Errorf("workers must be positive, got %d", n)
+		}
+		c.workers = n
 		return nil
 	}
 }
@@ -154,16 +170,18 @@ type clientSession struct {
 
 // Server is a UDP Input I/O module that reads datagrams and emits darkoob
 // Packets. It also exposes ReplyOutput for sending reverse-chain packets back
-// to clients from the same bound UDP socket.
+// to clients from the same bound UDP socket(s).
 type Server struct {
 	name          string
-	conn          *net.UDPConn
+	conns         []*net.UDPConn
 	localAddr     netip.AddrPort
 	readBuf       int
+	workers       int
 	clientTimeout time.Duration
 	hooks         *hook.Runner
 	logger        *slog.Logger
 	closeOnce     sync.Once
+	replyIdx      atomic.Uint64
 
 	clientsMu sync.Mutex
 	clients   map[netip.AddrPort]*clientSession
@@ -181,6 +199,7 @@ func New(opts ...Option) (*Server, error) {
 	cfg := config{
 		name:          "udp-server",
 		readBuf:       defaultReadBufferSize,
+		workers:       1,
 		clientTimeout: defaultClientTimeout,
 		logger:        slog.Default(),
 	}
@@ -200,28 +219,28 @@ func New(opts ...Option) (*Server, error) {
 		}
 	}
 
-	conn := cfg.conn
-	if conn == nil {
+	var conns []*net.UDPConn
+	if cfg.conn != nil {
+		conns = []*net.UDPConn{cfg.conn}
+	} else {
 		if cfg.listenAddr == "" {
 			return nil, fmt.Errorf("udpserver requires WithListenAddr or WithConn")
 		}
-		udpAddr, err := net.ResolveUDPAddr("udp", cfg.listenAddr)
+		var err error
+		conns, err = listenUDPConns(cfg.listenAddr, cfg.workers)
 		if err != nil {
-			return nil, fmt.Errorf("resolve listen addr %q: %w", cfg.listenAddr, err)
-		}
-		conn, err = net.ListenUDP("udp", udpAddr)
-		if err != nil {
-			return nil, fmt.Errorf("listen udp %q: %w", cfg.listenAddr, err)
+			return nil, err
 		}
 	}
 
-	localAP := normalizeAddrPort(conn.LocalAddr().(*net.UDPAddr).AddrPort())
+	localAP := normalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())
 
 	return &Server{
 		name:          cfg.name,
-		conn:          conn,
+		conns:         conns,
 		localAddr:     localAP,
 		readBuf:       cfg.readBuf,
+		workers:       cfg.workers,
 		clientTimeout: cfg.clientTimeout,
 		hooks:         runner,
 		logger:        cfg.logger,
@@ -239,6 +258,11 @@ func (s *Server) Addr() netip.AddrPort {
 	return s.localAddr
 }
 
+// Workers returns the configured number of reader worker goroutines.
+func (s *Server) Workers() int {
+	return s.workers
+}
+
 // SupportedHooks returns the list of hook event names supported by Server.
 func (s *Server) SupportedHooks() []string {
 	return s.hooks.SupportedEvents()
@@ -250,16 +274,22 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 		return fmt.Errorf("udpserver %q: emit function must not be nil", s.name)
 	}
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
 	// Wake ReadFromUDPAddrPort immediately upon ctx cancellation without
-	// closing the socket yet so ReplyOutput can still flush in-flight packets.
-	stopWake := context.AfterFunc(ctx, func() {
-		_ = s.conn.SetReadDeadline(time.Now())
+	// closing sockets yet so ReplyOutput can still flush in-flight packets.
+	stopWake := context.AfterFunc(runCtx, func() {
+		now := time.Now()
+		for _, c := range s.conns {
+			_ = c.SetReadDeadline(now)
+		}
 	})
 	defer stopWake()
 
 	hasAcceptHooks := s.hooks.Has(EventClientAccept)
 	if hasAcceptHooks {
-		reaperCtx, cancelReaper := context.WithCancel(ctx)
+		reaperCtx, cancelReaper := context.WithCancel(runCtx)
 		var reaperWG sync.WaitGroup
 		reaperWG.Go(func() {
 			s.reapLoop(reaperCtx)
@@ -270,13 +300,38 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 		}()
 	}
 
+	if s.workers <= 1 {
+		return s.readLoop(runCtx, s.conns[0], emit, hasAcceptHooks)
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for i := range s.workers {
+		conn := s.conns[i%len(s.conns)]
+		wg.Go(func() {
+			if err := s.readLoop(runCtx, conn, emit, hasAcceptHooks); err != nil {
+				errOnce.Do(func() {
+					firstErr = err
+					cancelRun()
+				})
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
+}
+
+func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.EmitFunc, hasAcceptHooks bool) error {
 	buf := make([]byte, s.readBuf)
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
 
-		n, clientAddr, err := s.conn.ReadFromUDPAddrPort(buf)
+		n, clientAddr, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
@@ -429,16 +484,17 @@ func (s *Server) OutputPort(name string) (module.Output, error) {
 	}
 }
 
-// Close closes the underlying UDP socket and any closable registered hooks.
+// Close closes the underlying UDP socket(s) and any closable registered hooks.
 // Safe to call multiple times.
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
-		connErr := s.conn.Close()
-		hookErr := s.hooks.Close()
-		if connErr != nil {
-			err = connErr
-		} else {
+		for _, c := range s.conns {
+			if closeErr := c.Close(); closeErr != nil && err == nil {
+				err = closeErr
+			}
+		}
+		if hookErr := s.hooks.Close(); hookErr != nil && err == nil {
 			err = hookErr
 		}
 	})
@@ -460,7 +516,12 @@ func (r *replyOutput) Write(_ context.Context, pkt *packet.Packet) error {
 	if !pkt.Dst.IsValid() {
 		return fmt.Errorf("udpserver %q reply: invalid destination address", r.server.name)
 	}
-	_, err := r.server.conn.WriteToUDPAddrPort(pkt.Payload, normalizeAddrPort(pkt.Dst))
+	conn := r.server.conns[0]
+	if len(r.server.conns) > 1 {
+		idx := r.server.replyIdx.Add(1) % uint64(len(r.server.conns))
+		conn = r.server.conns[idx]
+	}
+	_, err := conn.WriteToUDPAddrPort(pkt.Payload, normalizeAddrPort(pkt.Dst))
 	return err
 }
 

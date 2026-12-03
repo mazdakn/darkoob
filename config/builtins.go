@@ -38,7 +38,7 @@ func rejectUnsupportedHooks(ctx BuildContext) error {
 }
 
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := checkAllowedKeys(cfg, "listen", "read_buffer_size", "client_timeout"); err != nil {
+	if err := checkAllowedKeys(cfg, "listen", "read_buffer_size", "client_timeout", "workers"); err != nil {
 		return nil, err
 	}
 
@@ -60,6 +60,12 @@ func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, err
 		return nil, err
 	} else if hasBuf {
 		opts = append(opts, udpserver.WithReadBufferSize(readBuf))
+	}
+
+	if workers, hasWorkers, err := optInt(cfg, "workers"); err != nil {
+		return nil, err
+	} else if hasWorkers {
+		opts = append(opts, udpserver.WithWorkers(workers))
 	}
 
 	if timeout, hasTimeout, err := optDuration(cfg, "client_timeout"); err != nil {

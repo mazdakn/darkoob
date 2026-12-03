@@ -2,8 +2,10 @@ package udpserver_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -287,6 +289,9 @@ func TestServerValidation(t *testing.T) {
 	if _, err := udpserver.New(udpserver.WithReadBufferSize(0)); err == nil {
 		t.Error("WithReadBufferSize(0) expected error")
 	}
+	if _, err := udpserver.New(udpserver.WithWorkers(0)); err == nil {
+		t.Error("WithWorkers(0) expected error")
+	}
 	if _, err := udpserver.New(udpserver.WithClientTimeout(0)); err == nil {
 		t.Error("WithClientTimeout(0) expected error")
 	}
@@ -295,6 +300,105 @@ func TestServerValidation(t *testing.T) {
 		udpserver.WithHook("unknown_event", hook.NewFunc("h", nil)),
 	); err == nil {
 		t.Error("WithHook unknown_event expected error")
+	}
+}
+
+func TestServerMultiWorkerReceiveReplyAndHooks(t *testing.T) {
+	sh, err := starlarkhook.New(
+		starlarkhook.WithName("multi-worker-auth"),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    if ctx.payload.startswith("DENY"):
+        return DENY
+    ctx.set_meta("ok", "1")
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+
+	srv, err := udpserver.New(
+		udpserver.WithName("multi-udp"),
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithWorkers(4),
+		udpserver.WithOnClientAccept(sh),
+	)
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	if srv.Workers() != 4 {
+		t.Fatalf("Workers() = %d; want 4", srv.Workers())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	replyOut := srv.ReplyOutput()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(emitCtx context.Context, pkt *packet.Packet) error {
+			okMeta, _ := pkt.GetMeta("ok")
+			reply := &packet.Packet{
+				Src:     pkt.Dst,
+				Dst:     pkt.Src,
+				Proto:   proto.UDP,
+				Payload: []byte(fmt.Sprintf("%v:%s", okMeta, pkt.Payload)),
+			}
+			return replyOut.Write(emitCtx, reply)
+		})
+	}()
+
+	const numClients = 8
+	const msgsPerClient = 5
+	var wg sync.WaitGroup
+	for c := range numClients {
+		cid := c
+		wg.Go(func() {
+			conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Errorf("client %d listen: %v", cid, err)
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			buf := make([]byte, 128)
+			for i := range msgsPerClient {
+				msg := fmt.Sprintf("c%d-m%d", cid, i)
+				if _, err := conn.WriteToUDPAddrPort([]byte(msg), srv.Addr()); err != nil {
+					t.Errorf("client %d write: %v", cid, err)
+					return
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				n, from, err := conn.ReadFromUDPAddrPort(buf)
+				if err != nil {
+					t.Errorf("client %d read %d: %v", cid, i, err)
+					return
+				}
+				if got, want := string(buf[:n]), "1:"+msg; got != want {
+					t.Errorf("client %d reply = %q; want %q", cid, got, want)
+					return
+				}
+				fromUnmapped := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+				if fromUnmapped != srv.Addr() {
+					t.Errorf("client %d reply from %v; want %v", cid, fromUnmapped, srv.Addr())
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run returned error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for multi-worker udpserver.Run to exit")
 	}
 }
 

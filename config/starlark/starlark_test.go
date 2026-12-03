@@ -450,7 +450,7 @@ def hook(ctx):
 	}
 
 	pipelineSrc := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
+edge = io.udp_server("edge", listen = "127.0.0.1:0", workers = 4)
 
 star_pkt = hook.starlark("star_pkt", file = "pkt.star")
 wasm_pkt = hook.wasm("wasm_pkt", file = "pkt.wasm", timeout = "100ms")
