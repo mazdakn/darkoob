@@ -218,12 +218,10 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter":   starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
-			"echo":     starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
-			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinFileAwareTransform("starlark")),
-			"wasm":     starlark.NewBuiltin("transform.wasm", e.builtinFileAwareTransform("wasm")),
-			"module":   starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
-			"inline":   starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
+			"filter": starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
+			"echo":   starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
+			"module": starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
+			"inline": starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
 	}
 
@@ -371,27 +369,6 @@ func (e *scriptEnv) resolveFileField(cfg map[string]any) error {
 	return nil
 }
 
-func (e *scriptEnv) builtinFileAwareTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
-	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
-		if err != nil {
-			return nil, err
-		}
-		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-		cfg, err := kwargsToMap(cfgKwargs)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-		return e.registerTransform(name, typeName, cfg, hooks)
-	}
-}
-
 func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
@@ -441,11 +418,6 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	cfg, err := kwargsToMap(cfgKwargs)
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
-	}
-	if typeName == "starlark" || typeName == "wasm" {
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
-		}
 	}
 	return &transformHandle{
 		ref: config.TransformRef{

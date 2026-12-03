@@ -2,6 +2,7 @@ package starlark_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 func TestStarlarkBidirectionalProxyEndToEnd(t *testing.T) {
@@ -263,176 +266,6 @@ bad = c.reply
 	})
 }
 
-func TestStarlarkPacketTransformerEndToEnd(t *testing.T) {
-	dir := t.TempDir()
-	rewritePath := filepath.Join(dir, "rewrite.star")
-	pipelinePath := filepath.Join(dir, "pipeline.star")
-
-	rewriteSrc := `
-def process(pkt):
-    if pkt.payload.startswith("DROP"):
-        return DROP
-    pkt.payload = "rewritten:" + pkt.payload
-    pkt.swap_endpoints()
-    return CONTINUE
-`
-	pipelineSrc := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
-rw   = transform.starlark("rewrite", file = "rewrite.star", max_steps = 50000)
-chain("echo_rw", input = edge, transforms = [rw], output = edge.reply)
-`
-	if err := os.WriteFile(rewritePath, []byte(rewriteSrc), 0o600); err != nil {
-		t.Fatalf("write rewrite.star: %v", err)
-	}
-	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
-		t.Fatalf("write pipeline.star: %v", err)
-	}
-
-	spec, err := darkoobstarlark.LoadFile(pipelinePath)
-	if err != nil {
-		t.Fatalf("LoadFile: %v", err)
-	}
-	res, err := config.Build(spec)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if err := res.Engine.Start(context.Background()); err != nil {
-		_ = res.Close()
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := res.Engine.Stop(stopCtx); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	}()
-
-	srv := res.IO["edge"].(*udpserver.Server)
-	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatalf("ListenUDP client: %v", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	_, _ = client.WriteToUDPAddrPort([]byte("DROP-this"), srv.Addr())
-	_, _ = client.WriteToUDPAddrPort([]byte("ping"), srv.Addr())
-
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 128)
-	n, _, err := client.ReadFromUDPAddrPort(buf)
-	if err != nil {
-		t.Fatalf("client read: %v", err)
-	}
-	if string(buf[:n]) != "rewritten:ping" {
-		t.Fatalf("reply = %q; want rewritten:ping", buf[:n])
-	}
-
-	// Path traversal in transform.starlark(file = "../...") must be rejected.
-	badPath := filepath.Join(dir, "bad.star")
-	badSrc := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
-rw   = transform.starlark("rewrite", file = "../outside.star")
-chain("c", input = edge, transforms = [rw], output = edge.reply)
-`
-	if err := os.WriteFile(badPath, []byte(badSrc), 0o600); err != nil {
-		t.Fatalf("write bad.star: %v", err)
-	}
-	if _, err := darkoobstarlark.LoadFile(badPath); err == nil || !strings.Contains(err.Error(), "escapes config directory") {
-		t.Fatalf("expected path escape error, got %v", err)
-	}
-}
-
-func TestWasmTransformerInStarlarkPipelineEndToEnd(t *testing.T) {
-	dir := t.TempDir()
-	wasmPath := filepath.Join(dir, "upper.wasm")
-	pipelinePath := filepath.Join(dir, "pipeline.star")
-
-	// Minimal valid Wasm module: exports memory (1 page) + process(ptr,len,cap)->len
-	// that XORs every byte with 0x20 (toggles ASCII case).
-	funcBody := []byte{
-		0x01, 0x01, 0x7f, // 1 local i32 (local 3 = i)
-		0x02, 0x40, // block
-		0x03, 0x40, // loop
-		0x20, 0x03, 0x20, 0x01, 0x4e, 0x0d, 0x01, // if i >= len: break
-		0x20, 0x00, 0x20, 0x03, 0x6a, // ptr + i
-		0x20, 0x00, 0x20, 0x03, 0x6a, 0x2d, 0x00, 0x00, // mem[ptr+i]
-		0x41, 0x20, 0x73, // ^ 0x20
-		0x3a, 0x00, 0x00, // store8
-		0x20, 0x03, 0x41, 0x01, 0x6a, 0x21, 0x03, // i++
-		0x0c, 0x00, // continue
-		0x0b, 0x0b, // end loop, end block
-		0x20, 0x01, // return len
-		0x0b, // end func
-	}
-	codeSection := append([]byte{0x01, byte(len(funcBody))}, funcBody...)
-	wasmBytes := []byte{
-		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
-		0x01, 0x08, 0x01, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, // type 0
-		0x03, 0x02, 0x01, 0x00, // func 0 -> type 0
-		0x05, 0x03, 0x01, 0x00, 0x01, // memory min=1
-		0x07, 0x14, 0x02, // exports
-		0x06, 'm', 'e', 'm', 'o', 'r', 'y', 0x02, 0x00,
-		0x07, 'p', 'r', 'o', 'c', 'e', 's', 's', 0x00, 0x00,
-		0x0a, byte(len(codeSection)),
-	}
-	wasmBytes = append(wasmBytes, codeSection...)
-
-	pipelineSrc := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
-up   = transform.wasm("upper", file = "upper.wasm", timeout = "100ms")
-ec   = transform.echo("echo")
-chain("wasm_echo", input = edge, transforms = [up, ec], output = edge.reply)
-`
-	if err := os.WriteFile(wasmPath, wasmBytes, 0o600); err != nil {
-		t.Fatalf("write upper.wasm: %v", err)
-	}
-	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
-		t.Fatalf("write pipeline.star: %v", err)
-	}
-
-	spec, err := darkoobstarlark.LoadFile(pipelinePath)
-	if err != nil {
-		t.Fatalf("LoadFile: %v", err)
-	}
-	res, err := config.Build(spec)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if err := res.Engine.Start(context.Background()); err != nil {
-		_ = res.Close()
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := res.Engine.Stop(stopCtx); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	}()
-
-	srv := res.IO["edge"].(*udpserver.Server)
-	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatalf("ListenUDP client: %v", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	if _, err := client.WriteToUDPAddrPort([]byte("hello"), srv.Addr()); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 64)
-	n, _, err := client.ReadFromUDPAddrPort(buf)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if string(buf[:n]) != "HELLO" {
-		t.Fatalf("reply = %q; want HELLO", buf[:n])
-	}
-}
-
 func TestUDPServerStarlarkAndWasmHooksEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	starHookPath := filepath.Join(dir, "accept.star")
@@ -480,27 +313,42 @@ def hook(ctx):
     },
 )
 
-fmt = transform.starlark("fmt", code = """
-def process(pkt):
-    tier = pkt.get_meta("client_tier", "none")
-    w = pkt.get_meta("wasm_ok", "0")
-    inl = pkt.get_meta("inline", "no")
-    pkt.payload = tier + ":" + w + ":" + inl + ":" + pkt.payload
-    pkt.swap_endpoints()
-    return CONTINUE
-""")
-
+fmt = transform.module("fmt", "meta_echo")
 chain("hooked_echo", input = edge, transforms = [fmt], output = edge.reply)
 `
 	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
 		t.Fatalf("write pipeline.star: %v", err)
 	}
 
+	reg := config.DefaultRegistry()
+	if err := reg.RegisterTransform("meta_echo", func(_ config.BuildContext, name string, _ map[string]any) (module.Transformer, error) {
+		return module.NewTransformerFunc(name, func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+			metaStr := func(key, def string) string {
+				if v, ok := pkt.GetMeta(key); ok {
+					return fmt.Sprint(v)
+				}
+				return def
+			}
+			out := fmt.Sprintf("%s:%s:%s:%s",
+				metaStr("client_tier", "none"),
+				metaStr("wasm_ok", "0"),
+				metaStr("inline", "no"),
+				string(pkt.Payload),
+			)
+			pkt.Payload = []byte(out)
+			pkt.Size = uint32(len(pkt.Payload))
+			pkt.Src, pkt.Dst = pkt.Dst, pkt.Src
+			return pkt, module.Continue, nil
+		}), nil
+	}); err != nil {
+		t.Fatalf("RegisterTransform: %v", err)
+	}
+
 	spec, err := darkoobstarlark.LoadFile(pipelinePath)
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}
-	res, err := config.Build(spec)
+	res, err := config.Build(spec, config.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

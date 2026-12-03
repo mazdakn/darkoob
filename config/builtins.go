@@ -17,8 +17,6 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
-	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
-	wasmtx "github.com/mazdakn/darkoob/transform/wasm"
 )
 
 func registerBuiltins(r *Registry) {
@@ -26,8 +24,6 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_client", buildUDPClient)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
-	_ = r.RegisterTransform("starlark", buildStarlarkTransform)
-	_ = r.RegisterTransform("wasm", buildWasmTransform)
 	_ = r.RegisterHook("starlark", buildStarlarkHook)
 	_ = r.RegisterHook("wasm", buildWasmHook)
 }
@@ -154,98 +150,6 @@ func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (modu
 	}
 
 	return echo.New(opts...), nil
-}
-
-func buildStarlarkTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
-	if err := checkAllowedKeys(cfg, "code", "file", "entry", "max_steps"); err != nil {
-		return nil, err
-	}
-
-	opts := []starlarktx.Option{
-		starlarktx.WithName(name),
-		starlarktx.WithLogger(ctx.Logger),
-	}
-
-	if code, ok, err := optString(cfg, "code"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarktx.WithCode(code))
-	}
-
-	if file, ok, err := optString(cfg, "file"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarktx.WithFile(file))
-	}
-
-	if entry, ok, err := optString(cfg, "entry"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarktx.WithEntry(entry))
-	}
-
-	if maxSteps, ok, err := optInt(cfg, "max_steps"); err != nil {
-		return nil, err
-	} else if ok {
-		if maxSteps < 0 {
-			return nil, fmt.Errorf("max_steps must be non-negative, got %d", maxSteps)
-		}
-		opts = append(opts, starlarktx.WithMaxSteps(uint64(maxSteps)))
-	}
-
-	return starlarktx.New(opts...)
-}
-
-func buildWasmTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
-	if err := checkAllowedKeys(cfg, "file", "entry", "buffer_size", "buffer_offset", "timeout"); err != nil {
-		return nil, err
-	}
-
-	opts := []wasmtx.Option{
-		wasmtx.WithName(name),
-		wasmtx.WithLogger(ctx.Logger),
-	}
-
-	if file, ok, err := optString(cfg, "file"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmtx.WithFile(file))
-	}
-
-	if entry, ok, err := optString(cfg, "entry"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmtx.WithEntry(entry))
-	}
-
-	if bufSize, ok, err := optInt(cfg, "buffer_size"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmtx.WithBufferSize(bufSize))
-	}
-
-	if bufOffset, ok, err := optInt(cfg, "buffer_offset"); err != nil {
-		return nil, err
-	} else if ok {
-		if bufOffset < 0 || bufOffset > math.MaxUint32 {
-			return nil, fmt.Errorf("buffer_offset %d out of uint32 range", bufOffset)
-		}
-		opts = append(opts, wasmtx.WithBufferOffset(uint32(bufOffset)))
-	}
-
-	if timeout, ok, err := optDuration(cfg, "timeout"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmtx.WithTimeout(timeout))
-	}
-
-	return wasmtx.New(opts...)
 }
 
 func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {

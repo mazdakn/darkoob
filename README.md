@@ -140,8 +140,6 @@ Flags (`darkoob proxy`):
 | `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | `transform/filter` | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | `transform/echo` | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| `transform/starlark` | Sandboxed per-packet Starlark script transformer (inspect, mutate, or drop packets) |
-| `transform/wasm` | Pure-Go (`CGO_ENABLED=0`) WebAssembly JIT packet transformer powered by `wazero` |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
 | `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `version`) |
