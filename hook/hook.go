@@ -45,12 +45,15 @@ func (a Action) String() string {
 
 // Context carries module-supplied event information into a Hook invocation,
 // along with a mutable Meta map that hooks can read and write to pass data
-// back to the calling module or downstream hooks.
+// back to the calling module or downstream hooks. Hooks may also mutate or add
+// fields via SetField; modules can inspect ChangedKeys to apply field updates.
 type Context struct {
 	Event  string
 	Module string
 	Fields map[string]any
 	Meta   map[string]any
+
+	changedKeys []string
 }
 
 // NewContext constructs a Context for the given event and module name.
@@ -61,7 +64,8 @@ func NewContext(event, moduleName string) *Context {
 	}
 }
 
-// WithField sets a module-provided context field and returns c for chaining.
+// WithField sets a module-provided initial context field and returns c for
+// chaining. Initial fields are not recorded as hook mutations.
 func (c *Context) WithField(key string, val any) *Context {
 	if c.Fields == nil {
 		c.Fields = make(map[string]any)
@@ -71,6 +75,7 @@ func (c *Context) WithField(key string, val any) *Context {
 }
 
 // WithFields copies all entries from fields into c.Fields and returns c.
+// Initial fields are not recorded as hook mutations.
 func (c *Context) WithFields(fields map[string]any) *Context {
 	if len(fields) == 0 {
 		return c
@@ -80,6 +85,28 @@ func (c *Context) WithFields(fields map[string]any) *Context {
 	}
 	maps.Copy(c.Fields, fields)
 	return c
+}
+
+// SetField sets or updates a field in c.Fields and records key as mutated in
+// write order so the calling module can apply field updates back if desired.
+func (c *Context) SetField(key string, val any) {
+	if c.Fields == nil {
+		c.Fields = make(map[string]any)
+	}
+	c.Fields[key] = val
+	if idx := slices.Index(c.changedKeys, key); idx >= 0 {
+		c.changedKeys = slices.Delete(c.changedKeys, idx, idx+1)
+	}
+	c.changedKeys = append(c.changedKeys, key)
+}
+
+// ChangedKeys returns the field keys modified via SetField in order of their
+// most recent write.
+func (c *Context) ChangedKeys() []string {
+	if c == nil || len(c.changedKeys) == 0 {
+		return nil
+	}
+	return slices.Clone(c.changedKeys)
 }
 
 // Field returns the value of a module-provided context field.
@@ -145,10 +172,11 @@ func (c *Context) Clone() *Context {
 		return nil
 	}
 	return &Context{
-		Event:  c.Event,
-		Module: c.Module,
-		Fields: CloneMap(c.Fields),
-		Meta:   CloneMap(c.Meta),
+		Event:       c.Event,
+		Module:      c.Module,
+		Fields:      CloneMap(c.Fields),
+		Meta:        CloneMap(c.Meta),
+		changedKeys: slices.Clone(c.changedKeys),
 	}
 }
 

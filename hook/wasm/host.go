@@ -22,6 +22,8 @@
 //   - has_field(kptr i32, klen i32) -> i32
 //   - get_field(kptr i32, klen i32, vptr i32, vcap i32) -> i32
 //   - get_field_int(kptr i32, klen i32) -> i64
+//   - set_field(kptr i32, klen i32, vptr i32, vlen i32) -> i32
+//   - set_field_int(kptr i32, klen i32, val i64) -> i32
 //   - get_context_json(ptr i32, cap i32) -> i32
 //   - get_meta(kptr i32, klen i32, vptr i32, vcap i32) -> i32
 //   - set_meta(kptr i32, klen i32, vptr i32, vlen i32) -> i32
@@ -66,6 +68,8 @@ func instantiateHostModule(ctx context.Context, rt wazero.Runtime) error {
 		NewFunctionBuilder().WithFunc(hostHasField).Export("has_field").
 		NewFunctionBuilder().WithFunc(hostGetField).Export("get_field").
 		NewFunctionBuilder().WithFunc(hostGetFieldInt).Export("get_field_int").
+		NewFunctionBuilder().WithFunc(hostSetField).Export("set_field").
+		NewFunctionBuilder().WithFunc(hostSetFieldInt).Export("set_field_int").
 		NewFunctionBuilder().WithFunc(hostGetContextJSON).Export("get_context_json").
 		NewFunctionBuilder().WithFunc(hostGetMeta).Export("get_meta").
 		NewFunctionBuilder().WithFunc(hostSetMeta).Export("set_meta").
@@ -144,6 +148,36 @@ func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int
 		return -1
 	}
 	return n
+}
+
+func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uint32) int32 {
+	st := getCallState(ctx)
+	if st == nil || st.hctx == nil {
+		return -1
+	}
+	key, ok := readGuestString(mod, kPtr, kLen)
+	if !ok || key == "" {
+		return -1
+	}
+	val, ok := readGuestString(mod, vPtr, vLen)
+	if !ok {
+		return -1
+	}
+	st.hctx.SetField(key, val)
+	return 0
+}
+
+func hostSetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32, val int64) int32 {
+	st := getCallState(ctx)
+	if st == nil || st.hctx == nil {
+		return -1
+	}
+	key, ok := readGuestString(mod, kPtr, kLen)
+	if !ok || key == "" {
+		return -1
+	}
+	st.hctx.SetField(key, val)
+	return 0
 }
 
 func hostGetContextJSON(ctx context.Context, mod api.Module, ptr, capacity uint32) int32 {

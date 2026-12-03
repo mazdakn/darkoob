@@ -17,6 +17,7 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
+	"github.com/mazdakn/darkoob/transform/passthrough"
 )
 
 func registerBuiltins(r *Registry) {
@@ -24,6 +25,7 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_client", buildUDPClient)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
+	_ = r.RegisterTransform("passthrough", buildPassthroughTransform)
 	_ = r.RegisterHook("starlark", buildStarlarkHook)
 	_ = r.RegisterHook("wasm", buildWasmHook)
 }
@@ -150,6 +152,20 @@ func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (modu
 	}
 
 	return echo.New(opts...), nil
+}
+
+func buildPassthroughTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
+	if err := checkAllowedKeys(cfg); err != nil {
+		return nil, err
+	}
+
+	opts := []passthrough.Option{passthrough.WithName(name)}
+	for _, event := range slices.Sorted(maps.Keys(ctx.Hooks)) {
+		for _, h := range ctx.Hooks[event] {
+			opts = append(opts, passthrough.WithHook(event, h))
+		}
+	}
+	return passthrough.New(opts...)
 }
 
 func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {

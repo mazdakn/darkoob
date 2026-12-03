@@ -218,10 +218,11 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter": starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
-			"echo":   starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
-			"module": starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
-			"inline": starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
+			"filter":      starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
+			"echo":        starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
+			"passthrough": starlark.NewBuiltin("transform.passthrough", e.builtinTypedTransform("passthrough")),
+			"module":      starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
+			"inline":      starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
 	}
 

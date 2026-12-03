@@ -34,8 +34,9 @@ type starlarkContext struct {
 }
 
 var (
-	_ starlark.Value    = (*starlarkContext)(nil)
-	_ starlark.HasAttrs = (*starlarkContext)(nil)
+	_ starlark.Value       = (*starlarkContext)(nil)
+	_ starlark.HasAttrs    = (*starlarkContext)(nil)
+	_ starlark.HasSetField = (*starlarkContext)(nil)
 )
 
 func (c *starlarkContext) String() string {
@@ -57,6 +58,7 @@ var builtinContextAttrs = []string{
 	"keys",
 	"meta",
 	"module",
+	"set",
 	"set_meta",
 }
 
@@ -93,6 +95,8 @@ func (c *starlarkContext) Attr(name string) (starlark.Value, error) {
 		return goMapToStarlarkDict(c.hctx.Meta), nil
 	case "get":
 		return starlark.NewBuiltin("hook_context.get", c.methodGet), nil
+	case "set":
+		return starlark.NewBuiltin("hook_context.set", c.methodSet), nil
 	case "has":
 		return starlark.NewBuiltin("hook_context.has", c.methodHas), nil
 	case "keys":
@@ -109,6 +113,41 @@ func (c *starlarkContext) Attr(name string) (starlark.Value, error) {
 		}
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("hook_context has no attribute %q", name))
 	}
+}
+
+func (c *starlarkContext) SetField(name string, val starlark.Value) error {
+	if c.frozen {
+		return fmt.Errorf("cannot modify frozen hook context")
+	}
+	if slices.Contains(builtinContextAttrs, name) {
+		return fmt.Errorf("hook_context attribute %q is read-only", name)
+	}
+	goVal, err := starlarkToGo(val)
+	if err != nil {
+		return fmt.Errorf("hook_context.%s: %w", name, err)
+	}
+	c.hctx.SetField(name, goVal)
+	return nil
+}
+
+func (c *starlarkContext) methodSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if c.frozen {
+		return nil, fmt.Errorf("cannot modify frozen hook context")
+	}
+	var key string
+	var val starlark.Value
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return nil, fmt.Errorf("field key must not be empty")
+	}
+	goVal, err := starlarkToGo(val)
+	if err != nil {
+		return nil, fmt.Errorf("set(%q): %w", key, err)
+	}
+	c.hctx.SetField(key, goVal)
+	return starlark.None, nil
 }
 
 func (c *starlarkContext) methodGet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
