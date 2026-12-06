@@ -145,21 +145,23 @@ Flags (`darkoob proxy`):
 | [`transform/filter`](transform/filter/README.md) | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark, Wasm, or Go) |
-| `io/afpacket` | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
-| `io/pcap` | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
-| `io/tun` | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
+| [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
+| [`io/pcap`](io/pcap/README.md) | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
+| [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
-| `io/wireguard` | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
-| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `version`) |
+| [`io/wireguard`](io/wireguard/README.md) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
+| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `wg`, `version`) |
+| [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 
 ## Testing & Verification
 
 ```sh
 make all
+make fv
 ```
 
-Runs `go vet`, `golangci-lint`, `go test ./... -vet=all -race -cover`, and builds `bin/darkoob`.
+`make all` runs `go vet`, `golangci-lint`, unit tests (`-vet=all -race -cover`) across root and `fv/lab`, and builds `bin/darkoob`. `make fv` runs the Docker-based container networking scenarios in `fv/scenarios`.
 
 ## License
 
