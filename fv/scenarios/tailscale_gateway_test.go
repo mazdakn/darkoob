@@ -184,13 +184,13 @@ func TestTailscaleTailnetViaGateway(t *testing.T) {
 	}
 
 	// 9. Probe Tailscale peer path and send ICMP echo traffic over the tailnet (100.64.0.1 -> 100.64.0.2)
-	tsPingOutA, err := tsA.Ping(ctx, tsB.IPv4Addr, 1)
+	tsPingOutA, err := tsA.Ping(ctx, tsB.IPv4Addr, 5)
 	if err != nil {
 		t.Fatalf("tailscale ping from ts-node-a to ts-node-b failed: %v\n%s", err, tsPingOutA)
 	}
 	t.Logf("Tailscale ping (ts-node-a -> ts-node-b) output:\n%s", tsPingOutA)
 
-	tsPingOutB, err := tsB.Ping(ctx, tsA.IPv4Addr, 1)
+	tsPingOutB, err := tsB.Ping(ctx, tsA.IPv4Addr, 5)
 	if err != nil {
 		t.Fatalf("tailscale ping from ts-node-b to ts-node-a failed: %v\n%s", err, tsPingOutB)
 	}

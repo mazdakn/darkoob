@@ -1,17 +1,13 @@
 package scenarios
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
@@ -68,11 +64,6 @@ func TestDarkoobWireGuardInlineFilter(t *testing.T) {
 
 	// Start a custom darkoob pipeline on peer-b that drops decrypted ICMP on
 	// ingress while allowing UDP and tapping surviving packets to io.pcap.
-	darkoobPath, err := peerB.EnsureDarkoob(ctx)
-	if err != nil {
-		t.Fatalf("ensure darkoob on peer-b: %v", err)
-	}
-
 	peerBPcapPath := "/tmp/wg-ingress.pcap"
 	peerBConfig := fmt.Sprintf(`
 t = io.tun("tun", iface = "wg0", mtu = 1420, address = "10.100.0.2/24", up = True)
@@ -104,36 +95,15 @@ chain("egress",  input = t,        output = wg)
 chain("ingress", input = wg.reply, transforms = [flt], output = tap)
 `, keyB.PrivateKey, keyA.PublicKey, peerBPcapPath)
 
-	startPeerB := fmt.Sprintf(
-		"umask 077 && cat <<'EOF' > /tmp/peer-b.star\n%sEOF\n"+
-			"%s run -c /tmp/peer-b.star > /tmp/peer-b.log 2>&1 & echo $! > /tmp/peer-b.pid; "+
-			"for i in $(seq 1 100); do "+
-			"  if grep -q 'wireguard tunnel active' /tmp/peer-b.log 2>/dev/null; then exit 0; fi; "+
-			"  if ! kill -0 $(cat /tmp/peer-b.pid) 2>/dev/null; then cat /tmp/peer-b.log >&2; exit 1; fi; "+
-			"  sleep 0.02; "+
-			"done; cat /tmp/peer-b.log >&2; exit 1",
-		peerBConfig, darkoobPath,
-	)
-	if out, err := peerB.Exec(ctx, []string{"sh", "-c", startPeerB}); err != nil {
-		t.Fatalf("start darkoob pipeline on peer-b: %v\n%s", err, out)
+	if _, err := peerB.StartDarkoob(ctx, "peer-b", peerBConfig, "wireguard tunnel active"); err != nil {
+		t.Fatalf("start darkoob pipeline on peer-b: %v", err)
 	}
-
-	// Start darkoob echo on peer-b's WireGuard overlay IP (10.100.0.2:8000).
-	startEcho := fmt.Sprintf(
-		"%s echo --listen 10.100.0.2:8000 --prefix wg: > /tmp/echo.log 2>&1 & echo $! > /tmp/echo.pid; "+
-			"for i in $(seq 1 100); do "+
-			"  if grep -q 'darkoob echo started' /tmp/echo.log 2>/dev/null; then exit 0; fi; "+
-			"  if ! kill -0 $(cat /tmp/echo.pid) 2>/dev/null; then cat /tmp/echo.log >&2; exit 1; fi; "+
-			"  sleep 0.02; "+
-			"done; cat /tmp/echo.log >&2; exit 1",
-		darkoobPath,
-	)
-	if out, err := peerB.Exec(ctx, []string{"sh", "-c", startEcho}); err != nil {
-		t.Fatalf("start darkoob echo on peer-b: %v\n%s", err, out)
+	if _, err := peerB.StartDarkoobEcho(ctx, "wg-echo", "10.100.0.2:8000", "wg:"); err != nil {
+		t.Fatalf("start darkoob echo on peer-b: %v", err)
 	}
 
 	// 1. Allowed UDP traffic over the WireGuard tunnel should succeed and echo back.
-	echoOut, err := peerA.Exec(ctx, []string{"sh", "-c", "printf 'hello-darkoob' | nc -u -w 2 10.100.0.2 8000"})
+	echoOut, err := peerA.Exec(ctx, []string{"sh", "-c", "printf 'hello-darkoob' | nc -u -w 1 10.100.0.2 8000"})
 	if err != nil {
 		t.Fatalf("UDP echo over WireGuard failed: %v\n%s", err, echoOut)
 	}
@@ -147,34 +117,13 @@ chain("ingress", input = wg.reply, transforms = [flt], output = tap)
 	}
 
 	// 3. Verify peer-b's tapped ingress pcap captured the allowed UDP packet and 0 ICMP packets.
-	rc, err := peerB.Container.CopyFileFromContainer(ctx, peerBPcapPath)
+	pkts, err := peerB.ReadPCAPFile(ctx, peerBPcapPath)
 	if err != nil {
-		t.Fatalf("copy pcap from peer-b: %v", err)
-	}
-	rawPcap, readErr := io.ReadAll(rc)
-	_ = rc.Close()
-	if readErr != nil {
-		t.Fatalf("read pcap bytes from peer-b: %v", readErr)
-	}
-
-	reader, err := pcapgo.NewReader(bytes.NewReader(rawPcap))
-	if err != nil {
-		t.Fatalf("open pcap reader: %v", err)
+		t.Fatalf("read peer-b ingress pcap: %v", err)
 	}
 
 	var udpMatches, icmpMatches int
-	for {
-		data, _, err := reader.ReadPacketData()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read pcap record: %v", err)
-		}
-		if len(data) == 0 || data[0]>>4 != 4 {
-			continue
-		}
-		pkt := gopacket.NewPacket(data, layers.LayerTypeIPv4, gopacket.Default)
+	for _, pkt := range pkts {
 		if pkt.Layer(layers.LayerTypeICMPv4) != nil {
 			icmpMatches++
 		}

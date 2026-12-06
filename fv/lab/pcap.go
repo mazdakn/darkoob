@@ -303,14 +303,38 @@ func (c *PacketCapture) Stop(ctx context.Context) error {
 // Packets reads the captured .pcap bytes from the container and decodes them natively
 // in Go using pcapgo.NewReader and gopacket.NewPacket.
 func (c *PacketCapture) Packets(ctx context.Context) ([]gopacket.Packet, error) {
-	raw, err := c.Bytes(ctx)
+	pkts, err := c.node.ReadPCAPFile(ctx, c.containerPath)
 	if err != nil {
 		return nil, err
+	}
+	if c.packetFilter == nil {
+		return pkts, nil
+	}
+	filtered := make([]gopacket.Packet, 0, len(pkts))
+	for _, pkt := range pkts {
+		if c.packetFilter(pkt) {
+			filtered = append(filtered, pkt)
+		}
+	}
+	return filtered, nil
+}
+
+// ReadPCAPFile copies a .pcap file at containerPath from the Node and decodes
+// its records into typed gopacket.Packet values.
+func (n *Node) ReadPCAPFile(ctx context.Context, containerPath string) ([]gopacket.Packet, error) {
+	rc, err := n.Container.CopyFileFromContainer(ctx, containerPath)
+	if err != nil {
+		return nil, fmt.Errorf("copy pcap %s from %s: %w", containerPath, n.Name, err)
+	}
+	raw, readErr := io.ReadAll(rc)
+	_ = rc.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read pcap stream %s from %s: %w", containerPath, n.Name, readErr)
 	}
 
 	reader, err := pcapgo.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("open pcapgo reader on %s: %w", c.node.Name, err)
+		return nil, fmt.Errorf("open pcapgo reader for %s on %s: %w", containerPath, n.Name, err)
 	}
 
 	linkType := reader.LinkType()
@@ -321,7 +345,7 @@ func (c *PacketCapture) Packets(ctx context.Context) ([]gopacket.Packet, error) 
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read packet from pcapgo reader on %s: %w", c.node.Name, err)
+			return nil, fmt.Errorf("read packet from %s on %s: %w", containerPath, n.Name, err)
 		}
 
 		// For LinkTypeRaw, determine IPv4 vs IPv6 from the first nibble
@@ -337,10 +361,6 @@ func (c *PacketCapture) Packets(ctx context.Context) ([]gopacket.Packet, error) 
 
 		pkt := gopacket.NewPacket(data, decoder, gopacket.Default)
 		pkt.Metadata().CaptureInfo = ci
-
-		if c.packetFilter != nil && !c.packetFilter(pkt) {
-			continue
-		}
 		packets = append(packets, pkt)
 	}
 
