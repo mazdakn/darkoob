@@ -37,6 +37,8 @@ const (
 
 	// LabelNodeName identifies the logical node name inside a Lab.
 	LabelNodeName = "org.darkoob.fv.node"
+
+	containerDarkoobPath = "/tmp/darkoob"
 )
 
 // Lab manages the lifecycle of networks and container nodes for a single Go test.
@@ -116,6 +118,9 @@ type Node struct {
 	Name      string
 	Container testcontainers.Container
 	IPs       map[string]string // keyed by Network.Name
+
+	binMu      sync.Mutex
+	copiedBins map[string]bool
 }
 
 // New creates a new Lab tied to the lifecycle of t.
@@ -508,6 +513,37 @@ func (n *Node) Ping(ctx context.Context, targetIP string, count int) (string, er
 	return n.Exec(ctx, []string{
 		"ping", "-c", fmt.Sprintf("%d", count), "-W", "3", targetIP,
 	})
+}
+
+// EnsureDarkoob builds (once per test process) and copies the darkoob binary
+// into the Node, returning its path inside the container.
+func (n *Node) EnsureDarkoob(ctx context.Context) (string, error) {
+	if n.t != nil {
+		n.t.Helper()
+	}
+	return n.ensureBinary(ctx, darkoobBinary, containerDarkoobPath)
+}
+
+func (n *Node) ensureBinary(ctx context.Context, builder *agentBuilder, containerPath string) (string, error) {
+	n.binMu.Lock()
+	defer n.binMu.Unlock()
+
+	if n.copiedBins[containerPath] {
+		return containerPath, nil
+	}
+
+	hostBin, err := builder.build()
+	if err != nil {
+		return "", err
+	}
+	if err := n.Container.CopyFileToContainer(ctx, hostBin, containerPath, 0o755); err != nil {
+		return "", fmt.Errorf("copy %s to %s: %w", builder.name, n.Name, err)
+	}
+	if n.copiedBins == nil {
+		n.copiedBins = make(map[string]bool)
+	}
+	n.copiedBins[containerPath] = true
+	return containerPath, nil
 }
 
 func (n *Node) onCleanup(fn func(context.Context)) {

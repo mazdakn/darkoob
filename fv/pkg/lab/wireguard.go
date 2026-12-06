@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-var wgAgent = &agentBuilder{name: "wg-agent", cmdDir: "wgagent"}
-
 const containerWGAgentPath = "/tmp/darkoob-fv-wg-agent"
 
 // WGKeyPair holds a WireGuard X25519 private and public key pair.
@@ -87,13 +85,8 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		iface = "wg0"
 	}
 
-	hostBin, err := wgAgent.build()
-	if err != nil {
+	if _, err := n.ensureBinary(ctx, wgAgent, containerWGAgentPath); err != nil {
 		return err
-	}
-
-	if err := n.Container.CopyFileToContainer(ctx, hostBin, containerWGAgentPath, 0o755); err != nil {
-		return fmt.Errorf("copy wg-agent to %s: %w", n.Name, err)
 	}
 
 	uapiConf, err := buildUAPIConfig(cfg)

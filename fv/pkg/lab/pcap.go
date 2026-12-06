@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,12 +18,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 )
 
-var (
-	captureCounter uint64
-	pcapAgent      = &agentBuilder{name: "pcap-agent", cmdDir: "pcapagent"}
-)
-
-const containerAgentPath = "/tmp/darkoob-fv-pcap-agent"
+var captureCounter uint64
 
 // CaptureOption configures a PacketCapture started on a Node.
 type CaptureOption func(*captureConfig)
@@ -44,8 +41,8 @@ func WithInterface(iface string) CaptureOption {
 	}
 }
 
-// WithBPFFilter sets a filter expression evaluated by the pure-Go capture agent
-// (e.g. "udp port 51820", "icmp", "udp", "tcp", "host 10.100.0.1").
+// WithBPFFilter sets a capture filter expression translated into a darkoob
+// transform.filter stage (e.g. "udp port 51820", "icmp", "udp", "tcp", "host 10.100.0.1").
 func WithBPFFilter(filter string) CaptureOption {
 	return func(c *captureConfig) {
 		c.bpfFilter = filter
@@ -89,7 +86,7 @@ func WithSaveAlways(dir string) CaptureOption {
 	}
 }
 
-// PacketCapture represents an active or completed pure-Go gopacket/pcapgo capture on a Node.
+// PacketCapture represents an active or completed darkoob capture on a Node.
 type PacketCapture struct {
 	node          *Node
 	packetFilter  func(gopacket.Packet) bool
@@ -100,20 +97,16 @@ type PacketCapture struct {
 	stopped bool
 }
 
-// StartCapture injects the pure-Go pcapgo agent into the Node, opens an AF_PACKET socket
-// on the target interface, and waits until the socket is actively listening before returning.
+// StartCapture copies darkoob into the Node, runs a Starlark afpacket -> [filter] -> pcap
+// pipeline on the target interface, and waits until the AF_PACKET socket is active.
 func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*PacketCapture, error) {
 	if n.t != nil {
 		n.t.Helper()
 	}
 
-	hostAgentBin, err := pcapAgent.build()
+	darkoobPath, err := n.EnsureDarkoob(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	if err := n.Container.CopyFileToContainer(ctx, hostAgentBin, containerAgentPath, 0o755); err != nil {
-		return nil, fmt.Errorf("copy pcap-agent to %s: %w", n.Name, err)
 	}
 
 	cfg := &captureConfig{
@@ -127,38 +120,34 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	id := atomic.AddUint64(&captureCounter, 1)
 	base := fmt.Sprintf("/tmp/capture-%d", id)
 	pcapPath := base + ".pcap"
+	configPath := base + ".star"
 	pidPath := base + ".pid"
-	readyPath := base + ".ready"
 	logPath := base + ".log"
 
-	args := []string{
-		containerAgentPath,
-		"-iface", cfg.iface,
-		"-out", pcapPath,
-		"-ready", readyPath,
-		"-snaplen", fmt.Sprintf("%d", cfg.snapLen),
-	}
-	if cfg.maxPackets > 0 {
-		args = append(args, "-c", fmt.Sprintf("%d", cfg.maxPackets))
-	}
-	if cfg.bpfFilter != "" {
-		args = append(args, "-filter", fmt.Sprintf("'%s'", cfg.bpfFilter))
+	starlarkCfg, err := buildCaptureStarlarkConfig(cfg, pcapPath)
+	if err != nil {
+		return nil, fmt.Errorf("build darkoob capture config on %s: %w", n.Name, err)
 	}
 
-	cmdStr := strings.Join(args, " ")
+	cmdStr := fmt.Sprintf("%s run -c %s", darkoobPath, configPath)
 	startScript := fmt.Sprintf(
-		"%s > %s 2>&1 & echo $! > %s; "+
-			"for i in $(seq 1 50); do "+
-			"  if [ -f %s ]; then exit 0; fi; "+
+		"cat <<'EOF' > %s\n%sEOF\n"+
+			"%s > %s 2>&1 & echo $! > %s; "+
+			"for i in $(seq 1 100); do "+
+			"  if grep -q 'afpacket capture active' %s 2>/dev/null; then exit 0; fi; "+
 			"  if ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
 			"  sleep 0.02; "+
 			"done; "+
 			"cat %s >&2; exit 1",
-		cmdStr, logPath, pidPath, readyPath, pidPath, logPath, logPath,
+		configPath, starlarkCfg,
+		cmdStr, logPath, pidPath,
+		logPath,
+		pidPath, logPath,
+		logPath,
 	)
 
 	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
-		return nil, fmt.Errorf("start pcap-agent (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
+		return nil, fmt.Errorf("start darkoob capture (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
 	}
 
 	cap := &PacketCapture{
@@ -192,7 +181,109 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	return cap, nil
 }
 
-// Stop gracefully stops the pure-Go capture agent inside the Node and waits for it to flush.
+func buildCaptureStarlarkConfig(cfg *captureConfig, pcapPath string) (string, error) {
+	rules, err := parseFilterRules(cfg.bpfFilter)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	if cfg.maxPackets > 0 && len(rules) == 0 {
+		fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d, max_packets = %d)\n",
+			strconv.Quote(cfg.iface), cfg.snapLen, cfg.maxPackets)
+	} else {
+		fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d)\n",
+			strconv.Quote(cfg.iface), cfg.snapLen)
+	}
+
+	if cfg.maxPackets > 0 {
+		fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True, max_packets = %d)\n",
+			strconv.Quote(pcapPath), cfg.snapLen, cfg.maxPackets)
+	} else {
+		fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True)\n",
+			strconv.Quote(pcapPath), cfg.snapLen)
+	}
+
+	if len(rules) > 0 {
+		b.WriteString("flt = transform.filter(\"flt\", default_action = \"drop\", rules = [\n")
+		for _, r := range rules {
+			fmt.Fprintf(&b, "    %s,\n", r)
+		}
+		b.WriteString("])\n")
+		b.WriteString("chain(\"capture\", input = src, transforms = [flt], output = out)\n")
+	} else {
+		b.WriteString("chain(\"capture\", input = src, output = out)\n")
+	}
+
+	return b.String(), nil
+}
+
+// parseFilterRules translates common BPF-style filter expressions into darkoob
+// Starlark transform.filter rules:
+//   - "" (match all)
+//   - "icmp"
+//   - "udp" / "tcp"
+//   - "port <N>" / "udp port <N>" / "tcp port <N>"
+//   - "host <IP>"
+func parseFilterRules(expr string) ([]string, error) {
+	expr = strings.TrimSpace(strings.ToLower(expr))
+	if expr == "" {
+		return nil, nil
+	}
+
+	tokens := strings.Fields(expr)
+	switch {
+	case len(tokens) == 1 && tokens[0] == "icmp":
+		return []string{`rule(proto = ["icmp", "icmpv6"], action = "accept")`}, nil
+
+	case len(tokens) == 1 && (tokens[0] == "udp" || tokens[0] == "tcp"):
+		return []string{fmt.Sprintf(`rule(proto = %q, action = "accept")`, tokens[0])}, nil
+
+	case len(tokens) == 2 && tokens[0] == "port":
+		port, err := parseFilterPort(tokens[1])
+		if err != nil {
+			return nil, err
+		}
+		return []string{
+			fmt.Sprintf(`rule(proto = ["udp", "tcp"], src_port = %d, action = "accept")`, port),
+			fmt.Sprintf(`rule(proto = ["udp", "tcp"], dst_port = %d, action = "accept")`, port),
+		}, nil
+
+	case len(tokens) == 3 && (tokens[0] == "udp" || tokens[0] == "tcp") && tokens[1] == "port":
+		port, err := parseFilterPort(tokens[2])
+		if err != nil {
+			return nil, err
+		}
+		return []string{
+			fmt.Sprintf(`rule(proto = %q, src_port = %d, action = "accept")`, tokens[0], port),
+			fmt.Sprintf(`rule(proto = %q, dst_port = %d, action = "accept")`, tokens[0], port),
+		}, nil
+
+	case len(tokens) == 2 && tokens[0] == "host":
+		addr, err := netip.ParseAddr(tokens[1])
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP %q", tokens[1])
+		}
+		quoted := strconv.Quote(addr.String())
+		return []string{
+			fmt.Sprintf(`rule(src_net = %s, action = "accept")`, quoted),
+			fmt.Sprintf(`rule(dst_net = %s, action = "accept")`, quoted),
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported filter expression %q", expr)
+	}
+}
+
+func parseFilterPort(s string) (int, error) {
+	port, err := strconv.Atoi(s)
+	if err != nil || port < 0 || port > 65535 {
+		return 0, fmt.Errorf("invalid port %q", s)
+	}
+	return port, nil
+}
+
+// Stop gracefully stops the darkoob capture process inside the Node and waits for it to flush.
 func (c *PacketCapture) Stop(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -201,8 +292,8 @@ func (c *PacketCapture) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	if err := c.node.stopPIDFile(ctx, c.pidFile, "INT", 30, "0.02"); err != nil {
-		return fmt.Errorf("stop pcap-agent on %s: %w", c.node.Name, err)
+	if err := c.node.stopPIDFile(ctx, c.pidFile, "INT", 50, "0.02"); err != nil {
+		return fmt.Errorf("stop darkoob capture on %s: %w", c.node.Name, err)
 	}
 
 	c.stopped = true

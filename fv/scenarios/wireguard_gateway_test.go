@@ -136,7 +136,7 @@ func TestWireGuardPeersViaSuricata(t *testing.T) {
 		t.Fatalf("setup wireguard on wg-peer-b: %v", err)
 	}
 
-	// 6. Start pure-Go gopacket/pcapgo captures on the gateway (underlay UDP:51820) and wg-peer-b (overlay wg0 ICMP)
+	// 6. Start darkoob packet captures on the gateway (underlay UDP:51820) and wg-peer-b (overlay wg0 ICMP)
 	gwCapture, err := gateway.StartCapture(
 		ctx,
 		lab.WithInterface("any"),
