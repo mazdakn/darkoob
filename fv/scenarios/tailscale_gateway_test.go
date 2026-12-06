@@ -25,7 +25,6 @@ func TestTailscaleTailnetViaGateway(t *testing.T) {
 	defer cancel()
 
 	topo := lab.New(t)
-	defer topo.Cleanup(context.Background())
 
 	// 1. Create two isolated underlay networks
 	netA, err := topo.CreateNetwork(ctx, "net-a", "172.28.10.0/24", "172.28.10.1")
@@ -215,8 +214,7 @@ func TestTailscaleTailnetViaGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode gateway captured packets: %v", err)
 	}
-	gwSummary, _ := gwCapture.DumpText(ctx)
-	t.Logf("Gateway captured %d encrypted Tailscale UDP:41641 packets (gopacket):\n%s", len(gwPackets), gwSummary)
+	t.Logf("Gateway captured %d encrypted Tailscale UDP:41641 packets (gopacket):\n%s", len(gwPackets), lab.FormatPacketsSummary(gwPackets))
 	if len(gwPackets) == 0 {
 		t.Fatalf("expected gateway to capture UDP:41641 packets, got 0")
 	}
@@ -245,8 +243,7 @@ func TestTailscaleTailnetViaGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode ts-node-b tailscale0 captured packets: %v", err)
 	}
-	tsSummary, _ := tsCapture.DumpText(ctx)
-	t.Logf("ts-node-b tailscale0 captured %d decrypted ICMPv4 packets (gopacket):\n%s", len(tsPackets), tsSummary)
+	t.Logf("ts-node-b tailscale0 captured %d decrypted ICMPv4 packets (gopacket):\n%s", len(tsPackets), lab.FormatPacketsSummary(tsPackets))
 
 	var echoRequests, echoReplies int
 	for _, pkt := range tsPackets {

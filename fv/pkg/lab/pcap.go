@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,38 +18,10 @@ import (
 
 var (
 	captureCounter uint64
-	agentBuildOnce sync.Once
-	agentBinPath   string
-	agentBuildErr  error
+	pcapAgent      = &agentBuilder{name: "pcap-agent", cmdDir: "pcapagent"}
 )
 
-const containerAgentPath = "/tmp/netlab-pcap-agent"
-
-// buildPcapAgent compiles the static pure-Go pcapagent binary once per test process.
-func buildPcapAgent() (string, error) {
-	agentBuildOnce.Do(func() {
-		_, thisFile, _, _ := runtime.Caller(0)
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
-		agentSrc := filepath.Join(repoRoot, "cmd", "pcapagent")
-
-		tmpFile, err := os.CreateTemp("", "netlab-pcap-agent-*")
-		if err != nil {
-			agentBuildErr = fmt.Errorf("create temp agent binary: %w", err)
-			return
-		}
-		_ = tmpFile.Close()
-		agentBinPath = tmpFile.Name()
-
-		cmd := exec.Command("go", "build", "-o", agentBinPath, agentSrc)
-		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			agentBuildErr = fmt.Errorf("compile pcapagent: %w (%s)", err, strings.TrimSpace(string(out)))
-			return
-		}
-	})
-	return agentBinPath, agentBuildErr
-}
+const containerAgentPath = "/tmp/darkoob-fv-pcap-agent"
 
 // CaptureOption configures a PacketCapture started on a Node.
 type CaptureOption func(*captureConfig)
@@ -122,13 +92,9 @@ func WithSaveAlways(dir string) CaptureOption {
 // PacketCapture represents an active or completed pure-Go gopacket/pcapgo capture on a Node.
 type PacketCapture struct {
 	node          *Node
-	id            uint64
-	iface         string
-	bpfFilter     string
 	packetFilter  func(gopacket.Packet) bool
 	containerPath string
 	pidFile       string
-	logFile       string
 
 	mu      sync.Mutex
 	stopped bool
@@ -141,7 +107,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 		n.t.Helper()
 	}
 
-	hostAgentBin, err := buildPcapAgent()
+	hostAgentBin, err := pcapAgent.build()
 	if err != nil {
 		return nil, err
 	}
@@ -197,16 +163,12 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 
 	cap := &PacketCapture{
 		node:          n,
-		id:            id,
-		iface:         cfg.iface,
-		bpfFilter:     cfg.bpfFilter,
 		packetFilter:  cfg.packetFilter,
 		containerPath: pcapPath,
 		pidFile:       pidPath,
-		logFile:       logPath,
 	}
 
-	saveCapture := func(cleanupCtx context.Context) {
+	n.onCleanup(func(cleanupCtx context.Context) {
 		_ = cap.Stop(cleanupCtx)
 
 		if cfg.saveAlways || (cfg.saveOnFailure && n.t != nil && n.t.Failed()) {
@@ -225,16 +187,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 				n.t.Logf("saved packet capture to %s", destPath)
 			}
 		}
-	}
-
-	if n.lab != nil {
-		n.lab.OnCleanup(saveCapture)
-	} else if n.t != nil {
-		// Because t.Cleanup runs LIFO, this cleanup runs BEFORE CreateNode's container termination.
-		n.t.Cleanup(func() {
-			saveCapture(context.Background())
-		})
-	}
+	})
 
 	return cap, nil
 }
@@ -248,18 +201,7 @@ func (c *PacketCapture) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	stopScript := fmt.Sprintf(
-		"if [ -f %s ]; then "+
-			"  pid=$(cat %s); "+
-			"  kill -INT $pid 2>/dev/null || true; "+
-			"  for i in $(seq 1 30); do "+
-			"    kill -0 $pid 2>/dev/null || break; "+
-			"    sleep 0.02; "+
-			"  done; "+
-			"fi",
-		c.pidFile, c.pidFile,
-	)
-	if _, err := c.node.Exec(ctx, []string{"sh", "-c", stopScript}); err != nil {
+	if err := c.node.stopPIDFile(ctx, c.pidFile, "INT", 30, "0.02"); err != nil {
 		return fmt.Errorf("stop pcap-agent on %s: %w", c.node.Name, err)
 	}
 
@@ -320,11 +262,16 @@ func (c *PacketCapture) DumpText(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return FormatPacketsSummary(pkts), nil
+}
+
+// FormatPacketsSummary formats a slice of gopacket.Packet into human-readable summary lines.
+func FormatPacketsSummary(pkts []gopacket.Packet) string {
 	lines := make([]string, 0, len(pkts))
 	for _, pkt := range pkts {
 		lines = append(lines, FormatPacketSummary(pkt))
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n")
 }
 
 // FormatPacketSummary formats a single gopacket.Packet into a concise one-line summary.
@@ -358,7 +305,7 @@ func (c *PacketCapture) Bytes(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("copy pcap %s from %s: %w", c.containerPath, c.node.Name, err)
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 
 	data, err := io.ReadAll(rc)
 	if err != nil {

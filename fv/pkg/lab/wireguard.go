@@ -7,47 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
 )
 
-var (
-	wgAgentBuildOnce sync.Once
-	wgAgentBinPath   string
-	wgAgentBuildErr  error
-)
+var wgAgent = &agentBuilder{name: "wg-agent", cmdDir: "wgagent"}
 
-const containerWGAgentPath = "/tmp/netlab-wg-agent"
-
-// buildWGAgent compiles the static pure-Go wireguard-go agent binary once per test process.
-func buildWGAgent() (string, error) {
-	wgAgentBuildOnce.Do(func() {
-		_, thisFile, _, _ := runtime.Caller(0)
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
-		agentSrc := filepath.Join(repoRoot, "cmd", "wgagent")
-
-		tmpFile, err := os.CreateTemp("", "netlab-wg-agent-*")
-		if err != nil {
-			wgAgentBuildErr = fmt.Errorf("create temp wg-agent binary: %w", err)
-			return
-		}
-		_ = tmpFile.Close()
-		wgAgentBinPath = tmpFile.Name()
-
-		cmd := exec.Command("go", "build", "-o", wgAgentBinPath, agentSrc)
-		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			wgAgentBuildErr = fmt.Errorf("compile wgagent: %w (%s)", err, strings.TrimSpace(string(out)))
-			return
-		}
-	})
-	return wgAgentBinPath, wgAgentBuildErr
-}
+const containerWGAgentPath = "/tmp/darkoob-fv-wg-agent"
 
 // WGKeyPair holds a WireGuard X25519 private and public key pair.
 type WGKeyPair struct {
@@ -122,7 +87,7 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		iface = "wg0"
 	}
 
-	hostBin, err := buildWGAgent()
+	hostBin, err := wgAgent.build()
 	if err != nil {
 		return err
 	}

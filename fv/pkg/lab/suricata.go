@@ -75,10 +75,9 @@ type SuricataEVEEvent struct {
 
 // Suricata represents a running or stopped Suricata IDS/IPS instance inside a Node.
 type Suricata struct {
-	node      *Node
-	logDir    string
-	pidFile   string
-	rulesFile string
+	node    *Node
+	logDir  string
+	pidFile string
 
 	mu      sync.Mutex
 	stopped bool
@@ -90,12 +89,7 @@ func (n *Node) InstallSuricata(ctx context.Context) error {
 	if n.t != nil {
 		n.t.Helper()
 	}
-
-	installCmd := "command -v suricata >/dev/null 2>&1 || apk add --no-cache --no-scripts suricata"
-	if out, err := n.Exec(ctx, []string{"sh", "-c", installCmd}); err != nil {
-		return fmt.Errorf("install suricata on %s: %w (output: %s)", n.Name, err, out)
-	}
-	return nil
+	return n.ensureAlpinePackage(ctx, "suricata", "suricata")
 }
 
 // StartSuricata ensures Suricata is installed on the Node, writes any configured rules,
@@ -171,21 +165,14 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 	}
 
 	s := &Suricata{
-		node:      n,
-		logDir:    logDir,
-		pidFile:   pidFile,
-		rulesFile: rulesFile,
+		node:    n,
+		logDir:  logDir,
+		pidFile: pidFile,
 	}
 
-	if n.lab != nil {
-		n.lab.OnCleanup(func(cleanupCtx context.Context) {
-			_ = s.Stop(cleanupCtx)
-		})
-	} else if n.t != nil {
-		n.t.Cleanup(func() {
-			_ = s.Stop(context.Background())
-		})
-	}
+	n.onCleanup(func(cleanupCtx context.Context) {
+		_ = s.Stop(cleanupCtx)
+	})
 
 	return s, nil
 }
@@ -199,18 +186,7 @@ func (s *Suricata) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	stopScript := fmt.Sprintf(
-		"if [ -f %s ]; then "+
-			"  pid=$(cat %s); "+
-			"  kill -TERM $pid 2>/dev/null || true; "+
-			"  for i in $(seq 1 50); do "+
-			"    kill -0 $pid 2>/dev/null || break; "+
-			"    sleep 0.05; "+
-			"  done; "+
-			"fi",
-		s.pidFile, s.pidFile,
-	)
-	if _, err := s.node.Exec(ctx, []string{"sh", "-c", stopScript}); err != nil {
+	if err := s.node.stopPIDFile(ctx, s.pidFile, "TERM", 50, "0.05"); err != nil {
 		return fmt.Errorf("stop suricata on %s: %w", s.node.Name, err)
 	}
 

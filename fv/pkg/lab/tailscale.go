@@ -71,9 +71,7 @@ type Headscale struct {
 	serverAddr string
 	port       int
 	configPath string
-	socketPath string
 	pidFile    string
-	logFile    string
 
 	mu      sync.Mutex
 	stopped bool
@@ -84,12 +82,7 @@ func (n *Node) InstallHeadscale(ctx context.Context) error {
 	if n.t != nil {
 		n.t.Helper()
 	}
-
-	installCmd := "command -v headscale >/dev/null 2>&1 || apk add --no-cache --no-scripts headscale"
-	if out, err := n.Exec(ctx, []string{"sh", "-c", installCmd}); err != nil {
-		return fmt.Errorf("install headscale on %s: %w (output: %s)", n.Name, err, out)
-	}
-	return nil
+	return n.ensureAlpinePackage(ctx, "headscale", "headscale")
 }
 
 // StartHeadscale installs (if needed) and starts a self-contained Headscale coordination server
@@ -154,20 +147,12 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 		serverAddr: cfg.serverAddr,
 		port:       cfg.port,
 		configPath: configPath,
-		socketPath: socketPath,
 		pidFile:    pidFile,
-		logFile:    logFile,
 	}
 
-	if n.lab != nil {
-		n.lab.OnCleanup(func(cleanupCtx context.Context) {
-			_ = hs.Stop(cleanupCtx)
-		})
-	} else if n.t != nil {
-		n.t.Cleanup(func() {
-			_ = hs.Stop(context.Background())
-		})
-	}
+	n.onCleanup(func(cleanupCtx context.Context) {
+		_ = hs.Stop(cleanupCtx)
+	})
 
 	return hs, nil
 }
@@ -249,18 +234,7 @@ func (h *Headscale) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	stopScript := fmt.Sprintf(
-		"if [ -f %s ]; then "+
-			"  pid=$(cat %s); "+
-			"  kill -TERM $pid 2>/dev/null || true; "+
-			"  for i in $(seq 1 50); do "+
-			"    kill -0 $pid 2>/dev/null || break; "+
-			"    sleep 0.05; "+
-			"  done; "+
-			"fi",
-		h.pidFile, h.pidFile,
-	)
-	if _, err := h.node.Exec(ctx, []string{"sh", "-c", stopScript}); err != nil {
+	if err := h.node.stopPIDFile(ctx, h.pidFile, "TERM", 50, "0.05"); err != nil {
 		return fmt.Errorf("stop headscale on %s: %w", h.node.Name, err)
 	}
 
@@ -443,9 +417,7 @@ type Tailscale struct {
 	iface      string
 	port       int
 	socketPath string
-	stateDir   string
 	pidFile    string
-	logFile    string
 	IPv4Addr   string
 
 	mu      sync.Mutex
@@ -457,12 +429,7 @@ func (n *Node) InstallTailscale(ctx context.Context) error {
 	if n.t != nil {
 		n.t.Helper()
 	}
-
-	installCmd := "(command -v tailscale >/dev/null 2>&1 && command -v tailscaled >/dev/null 2>&1) || apk add --no-cache --no-scripts tailscale"
-	if out, err := n.Exec(ctx, []string{"sh", "-c", installCmd}); err != nil {
-		return fmt.Errorf("install tailscale on %s: %w (output: %s)", n.Name, err, out)
-	}
-	return nil
+	return n.ensureAlpinePackage(ctx, "tailscale", "tailscale", "tailscaled")
 }
 
 // StartTailscale installs (if needed) and starts `tailscaled` inside the Node.
@@ -520,20 +487,12 @@ func (n *Node) StartTailscale(ctx context.Context, opts ...TailscaleOption) (*Ta
 		iface:      cfg.iface,
 		port:       cfg.port,
 		socketPath: socketPath,
-		stateDir:   stateDir,
 		pidFile:    pidFile,
-		logFile:    logFile,
 	}
 
-	if n.lab != nil {
-		n.lab.OnCleanup(func(cleanupCtx context.Context) {
-			_ = ts.Stop(cleanupCtx)
-		})
-	} else if n.t != nil {
-		n.t.Cleanup(func() {
-			_ = ts.Stop(context.Background())
-		})
-	}
+	n.onCleanup(func(cleanupCtx context.Context) {
+		_ = ts.Stop(cleanupCtx)
+	})
 
 	if cfg.loginServer != "" || cfg.authKey != "" {
 		if err := ts.upWithConfig(ctx, cfg); err != nil {
@@ -683,18 +642,7 @@ func (t *Tailscale) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	stopScript := fmt.Sprintf(
-		"if [ -f %s ]; then "+
-			"  pid=$(cat %s); "+
-			"  kill -TERM $pid 2>/dev/null || true; "+
-			"  for i in $(seq 1 50); do "+
-			"    kill -0 $pid 2>/dev/null || break; "+
-			"    sleep 0.05; "+
-			"  done; "+
-			"fi",
-		t.pidFile, t.pidFile,
-	)
-	if _, err := t.node.Exec(ctx, []string{"sh", "-c", stopScript}); err != nil {
+	if err := t.node.stopPIDFile(ctx, t.pidFile, "TERM", 50, "0.05"); err != nil {
 		return fmt.Errorf("stop tailscaled on %s: %w", t.node.Name, err)
 	}
 

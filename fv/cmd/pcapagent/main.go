@@ -40,7 +40,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "create pcap %s: %v\n", *outPath, err)
 		os.Exit(1)
 	}
-	defer outFile.Close()
+	defer func() { _ = outFile.Close() }()
 
 	// Determine whether to use EthernetHandle (L2 Ethernet) or SOCK_DGRAM (L3 Raw IP for 'any' or tunnel interfaces like wg0)
 	useEthernet := false
@@ -174,7 +174,7 @@ func captureRawIP(
 	}
 
 	file := os.NewFile(uintptr(fd), "afpacket-dgram")
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	rawConn, err := file.SyscallConn()
 	if err != nil {

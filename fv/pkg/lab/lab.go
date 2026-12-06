@@ -26,17 +26,17 @@ const (
 	// Neither wireguard-tools nor tcpdump are required inside the image.
 	DefaultImage = "alpine:latest"
 
-	// LabelManagedBy identifies Docker resources (containers and networks) managed by netlab.
-	LabelManagedBy = "org.netlab.managed"
+	// LabelManagedBy identifies Docker resources (containers and networks) managed by darkoob/fv.
+	LabelManagedBy = "org.darkoob.fv.managed"
 
 	// LabelTestName identifies the Go test name that created a Docker resource.
-	LabelTestName = "org.netlab.test"
+	LabelTestName = "org.darkoob.fv.test"
 
 	// LabelNetworkName identifies the logical network name inside a Lab.
-	LabelNetworkName = "org.netlab.network"
+	LabelNetworkName = "org.darkoob.fv.network"
 
 	// LabelNodeName identifies the logical node name inside a Lab.
-	LabelNodeName = "org.netlab.node"
+	LabelNodeName = "org.darkoob.fv.node"
 )
 
 // Lab manages the lifecycle of networks and container nodes for a single Go test.
@@ -119,7 +119,7 @@ type Node struct {
 }
 
 // New creates a new Lab tied to the lifecycle of t.
-// It removes any stale netlab resources from previous failed or interrupted test runs,
+// It removes any stale lab resources from previous failed or interrupted test runs,
 // registers t.Cleanup, and traps SIGINT/SIGTERM so interrupted tests clean up after themselves.
 func New(t testing.TB) *Lab {
 	t.Helper()
@@ -217,13 +217,13 @@ func (l *Lab) Cleanup(ctx context.Context) error {
 	return firstErr
 }
 
-// CleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.netlab.managed=true").
+// CleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
 func CleanupStaleResources(ctx context.Context) error {
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		return err
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
 	f := make(client.Filters).Add("label", LabelManagedBy+"=true")
 
@@ -256,12 +256,24 @@ func removeContainerIfExists(ctx context.Context, name string) {
 	if err != nil {
 		return
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
-	_, _ = cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{
-		Force:         true,
-		RemoveVolumes: true,
+	f := make(client.Filters).
+		Add("label", LabelManagedBy+"=true").
+		Add("name", "^/"+name+"$")
+	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: f,
 	})
+	if err != nil {
+		return
+	}
+	for _, c := range ctrs.Items {
+		_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{
+			Force:         true,
+			RemoveVolumes: true,
+		})
+	}
 }
 
 func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
@@ -269,9 +281,12 @@ func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 	if err != nil {
 		return
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
-	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{})
+	f := make(client.Filters).Add("label", LabelManagedBy+"=true")
+	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
+		Filters: f,
+	})
 	if err != nil {
 		return
 	}
@@ -307,7 +322,9 @@ func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 // CreateNetwork creates an isolated bridge network with an explicit IPv4 subnet (e.g. "172.28.10.0/24")
 // and host bridge gateway IP (e.g. "172.28.10.1") so containers can use deterministic static IPs.
 func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP string) (*Network, error) {
-	l.t.Helper()
+	if l.t != nil {
+		l.t.Helper()
+	}
 
 	prefix, err := netip.ParsePrefix(subnet)
 	if err != nil {
@@ -361,7 +378,9 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 // CreateNode starts a container node with NET_ADMIN capability and /dev/net/tun access,
 // attaching it to all requested networks.
 func (l *Lab) CreateNode(ctx context.Context, name string, opts ...NodeOption) (*Node, error) {
-	l.t.Helper()
+	if l.t != nil {
+		l.t.Helper()
+	}
 
 	cfg := &nodeConfig{
 		image:   DefaultImage,
@@ -489,4 +508,42 @@ func (n *Node) Ping(ctx context.Context, targetIP string, count int) (string, er
 	return n.Exec(ctx, []string{
 		"ping", "-c", fmt.Sprintf("%d", count), "-W", "3", targetIP,
 	})
+}
+
+func (n *Node) onCleanup(fn func(context.Context)) {
+	if n.lab != nil {
+		n.lab.OnCleanup(fn)
+	} else if n.t != nil {
+		n.t.Cleanup(func() {
+			fn(context.Background())
+		})
+	}
+}
+
+func (n *Node) stopPIDFile(ctx context.Context, pidFile, sig string, maxPolls int, pollSleep string) error {
+	stopScript := fmt.Sprintf(
+		"if [ -f %s ]; then "+
+			"  pid=$(cat %s); "+
+			"  kill -%s $pid 2>/dev/null || true; "+
+			"  for i in $(seq 1 %d); do "+
+			"    kill -0 $pid 2>/dev/null || break; "+
+			"    sleep %s; "+
+			"  done; "+
+			"fi",
+		pidFile, pidFile, sig, maxPolls, pollSleep,
+	)
+	_, err := n.Exec(ctx, []string{"sh", "-c", stopScript})
+	return err
+}
+
+func (n *Node) ensureAlpinePackage(ctx context.Context, pkg string, checkBins ...string) error {
+	checks := make([]string, len(checkBins))
+	for i, bin := range checkBins {
+		checks[i] = fmt.Sprintf("command -v %s >/dev/null 2>&1", bin)
+	}
+	installCmd := fmt.Sprintf("(%s) || apk add --no-cache --no-scripts %s", strings.Join(checks, " && "), pkg)
+	if out, err := n.Exec(ctx, []string{"sh", "-c", installCmd}); err != nil {
+		return fmt.Errorf("install %s on %s: %w (output: %s)", pkg, n.Name, err, out)
+	}
+	return nil
 }

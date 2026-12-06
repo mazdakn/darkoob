@@ -79,7 +79,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "listen UAPI socket: %v\n", err)
 		os.Exit(1)
 	}
-	defer uapiListener.Close()
+	defer func() { _ = uapiListener.Close() }()
 
 	go func() {
 		for {
@@ -126,7 +126,7 @@ func queryStatus(iface string) error {
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", sockPath, err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 
 	if _, err := io.WriteString(c, "get=1\n\n"); err != nil {
