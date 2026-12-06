@@ -11,6 +11,7 @@ Functional verification (FV) lab for **darkoob**—an automated Docker-based net
 - **[`lab/tailscale.go`](lab/tailscale.go)**: Self-contained Headscale control plane and embedded DERP/STUN setup (`InstallHeadscale`, `StartHeadscale`, `CreateAuthKey`) paired with Tailscale node lifecycle and status helpers (`InstallTailscale`, `StartTailscale`, `WaitForPeer`, `Status`, `Ping`).
 - **[`scenarios/wireguard_gateway_test.go`](scenarios/wireguard_gateway_test.go)**: End-to-end test (`TestWireGuardPeersViaSuricata`) where two WireGuard peers on separate subnets (`172.28.10.0/24` and `172.28.20.0/24`) establish an encrypted tunnel (`10.100.0.0/24`) routed and inspected through an intermediate Suricata gateway container.
 - **[`scenarios/tailscale_gateway_test.go`](scenarios/tailscale_gateway_test.go)**: End-to-end test (`TestTailscaleTailnetViaGateway`) where two Tailscale nodes on separate subnets (`172.28.10.0/24` and `172.28.20.0/24`) register with a local Headscale coordination server on the gateway (`172.28.10.254:8080`) and establish direct encrypted peer-to-peer connectivity (`100.64.0.1` <-> `100.64.0.2`) over `tailscale0`.
+- **[`scenarios/darkoob_wireguard_filter_test.go`](scenarios/darkoob_wireguard_filter_test.go)**: End-to-end test (`TestDarkoobWireGuardInlineFilter`) verifying a full `darkoob` Starlark pipeline (`io.tun` with built-in `address`/`up`, `io.wireguard`, inline `transform.filter` dropping ICMP while allowing UDP, `fanout` → `io.pcap`, and `darkoob echo`).
 
 ## Running Tests
 

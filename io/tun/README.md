@@ -25,7 +25,7 @@ Package `tun` provides a Linux L3 TUN interface `module.Input` with a paired `Re
 ## Behavior
 
 - **Platform & privileges**: Linux-only (`openTUN` returns an error on non-Linux platforms). Creating a TUN interface requires `CAP_NET_ADMIN` (or root) and `/dev/net/tun` (which `io/tun` creates via `mknod` if absent and permitted).
-- **Interface lifecycle**: Opens `/dev/net/tun` with `IFF_TUN | IFF_NO_PI` and sets the configured MTU via `SIOCSIFMTU`. Assigning IP addresses and bringing the link up (`ip addr add ...`, `ip link set up dev ...`) is left to the caller/environment.
+- **Interface lifecycle**: Opens `/dev/net/tun` with `IFF_TUN | IFF_NO_PI` and sets the configured MTU via `SIOCSIFMTU`. Optionally assigns an IPv4 CIDR address (`SIOCSIFADDR`/`SIOCSIFNETMASK`) when `address` is set and brings the link UP (`SIOCSIFFLAGS` `IFF_UP | IFF_RUNNING`) when `up = true`.
 - **Ports**: Implements `module.Input`, `module.OutputPorts` (exposing `"reply"`), and `io.Closer`.
 - **Packet format**: Emitted packets populate `Src`, `Dst`, `Proto`, `Payload`, `Size`, `IngressIface`, and `Meta[capture.raw]`. Return packets written to `.reply` must contain raw IPv4/IPv6 bytes in `Meta[capture.raw]` or `Payload`.
 - **Hooks**: Not supported.
@@ -37,6 +37,8 @@ Package `tun` provides a Linux L3 TUN interface `module.Input` with a paired `Re
 | `tun.WithName(name)` | 1st argument | `"tun"` | Module name |
 | `tun.WithInterface(iface)` | `iface` (string) | `"tun0"` | Kernel TUN interface name (e.g. `"wg0"`) |
 | `tun.WithMTU(mtu)` | `mtu` (int) | `1420` | Interface MTU in bytes |
+| `tun.WithAddress(cidr)` | `address` (string) | none | Optional IPv4 CIDR to assign (e.g. `"10.100.0.1/24"`) |
+| `tun.WithUp(b)` | `up` (bool) | `false` | Bring the TUN interface UP upon creation |
 | `tun.WithLogger(l)` | — | `slog.Default()` | Structured logger |
 
 ## Usage
@@ -60,7 +62,7 @@ replyOut := dev.ReplyOutput()
 ### Starlark
 
 ```python
-t  = io.tun("tun", iface = "wg0", mtu = 1420)
+t  = io.tun("tun", iface = "wg0", mtu = 1420, address = "10.100.0.1/24", up = True)
 wg = io.wireguard("wg", private_key = var("privkey"), listen_port = 51820, peers = [
     peer(public_key = var("peer_pub"), endpoint = var("peer_ep"), allowed_ips = ["10.100.0.2/32"]),
 ])

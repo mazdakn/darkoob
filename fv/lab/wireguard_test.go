@@ -43,6 +43,7 @@ func TestBuildWireGuardStarlarkConfig(t *testing.T) {
 
 	got, err := buildWireGuardStarlarkConfig(WGInterfaceConfig{
 		Interface:  "wg0",
+		Address:    "10.100.0.1/24",
 		PrivateKey: kp1.PrivateKey,
 		ListenPort: 51820,
 		MTU:        1400,
@@ -60,7 +61,7 @@ func TestBuildWireGuardStarlarkConfig(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`io.tun("tun", iface = "wg0", mtu = 1400)`,
+		`io.tun("tun", iface = "wg0", mtu = 1400, address = "10.100.0.1/24", up = True)`,
 		`private_key = "` + kp1.PrivateKey + `"`,
 		`listen_port = 51820`,
 		`uapi = "wg0"`,

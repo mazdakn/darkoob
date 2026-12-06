@@ -3,8 +3,11 @@ package wireguard
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"net"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +157,93 @@ func TestTunnelValidation(t *testing.T) {
 	}
 	if _, err := New(WithMTU(0)); err == nil {
 		t.Fatal("expected error for non-positive MTU")
+	}
+}
+
+func TestBuildUAPIConfigAndDroppedReplies(t *testing.T) {
+	privHex := strings.Repeat("ab", 32)
+	pubHex := strings.Repeat("cd", 32)
+	pskHex := strings.Repeat("ef", 32)
+	if _, err := hex.DecodeString(privHex); err != nil {
+		t.Fatalf("invalid test hex: %v", err)
+	}
+
+	uapi, err := buildUAPIConfig(config{
+		privateKey: privHex,
+		listenPort: 51820,
+		peers: []PeerConfig{
+			{
+				PublicKey:           pubHex,
+				PresharedKey:        pskHex,
+				Endpoint:            "127.0.0.1:51821",
+				AllowedIPs:          []string{"10.0.0.2/32"},
+				PersistentKeepalive: 25,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("buildUAPIConfig: %v", err)
+	}
+	for _, want := range []string{
+		"private_key=" + privHex,
+		"listen_port=51820",
+		"public_key=" + pubHex,
+		"preshared_key=" + pskHex,
+		"endpoint=127.0.0.1:51821",
+		"allowed_ip=10.0.0.2/32",
+		"persistent_keepalive_interval=25",
+	} {
+		if !strings.Contains(uapi, want) {
+			t.Errorf("expected UAPI config to contain %q, got:\n%s", want, uapi)
+		}
+	}
+
+	// Verify virtualTUN counts dropped replies when inbound buffer is full.
+	vtun := newVirtualTUN("test-wg", 1420, 1, 1)
+	defer func() { _ = vtun.Close() }()
+
+	pkt := []byte{0x45, 0, 0, 20}
+	if _, err := vtun.Write([][]byte{pkt, pkt, pkt}, 0); err != nil {
+		t.Fatalf("vtun.Write: %v", err)
+	}
+	if got := vtun.droppedReplies.Load(); got != 2 {
+		t.Fatalf("droppedReplies = %d, want 2", got)
+	}
+}
+
+func TestQueryUAPISocket(t *testing.T) {
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	wg, err := New(WithName("wg-uapi"), WithPrivateKey(priv))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = wg.Close() }()
+
+	sockPath := filepath.Join(t.TempDir(), "wg.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("net.Listen unix: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go wg.dev.IpcHandle(c)
+		}
+	}()
+
+	status, err := QueryUAPISocket(sockPath)
+	if err != nil {
+		t.Fatalf("QueryUAPISocket: %v", err)
+	}
+	if !strings.Contains(status, fmt.Sprintf("listen_port=%d", wg.ListenPort())) || !strings.Contains(status, "errno=0") {
+		t.Fatalf("unexpected UAPI socket response:\n%s", status)
 	}
 }

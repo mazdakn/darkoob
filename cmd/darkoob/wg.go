@@ -42,6 +42,20 @@ func newWGCmd() *cobra.Command {
 	}
 	statusCmd.Flags().StringVar(&socketPath, "socket", "", "Explicit path to a WireGuard UAPI Unix socket")
 
-	wgCmd.AddCommand(statusCmd)
+	genkeyCmd := &cobra.Command{
+		Use:   "genkey",
+		Short: "Generate a base64-encoded WireGuard X25519 private/public key pair",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			priv, pub, err := wireguard.GenerateKeyPair()
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "private_key=%s\npublic_key=%s\n", priv, pub)
+			return err
+		},
+	}
+
+	wgCmd.AddCommand(statusCmd, genkeyCmd)
 	return wgCmd
 }

@@ -4,18 +4,20 @@ import (
 	"bytes"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
 
 type virtualTUN struct {
-	name     string
-	mtu      int
-	outbound chan []byte
-	inbound  chan []byte
-	events   chan tun.Event
-	closed   chan struct{}
-	once     sync.Once
+	name           string
+	mtu            int
+	outbound       chan []byte
+	inbound        chan []byte
+	events         chan tun.Event
+	closed         chan struct{}
+	droppedReplies atomic.Uint64
+	once           sync.Once
 }
 
 var _ tun.Device = (*virtualTUN)(nil)
@@ -67,6 +69,7 @@ func (v *virtualTUN) Write(bufs [][]byte, offset int) (int, error) {
 		default:
 			// Drop newest decrypted packet if the reply consumer is absent or full
 			// so wireguard-go receive goroutines never stall.
+			v.droppedReplies.Add(1)
 		}
 	}
 	return len(bufs), nil

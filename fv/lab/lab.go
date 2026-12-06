@@ -123,9 +123,12 @@ type Node struct {
 	copiedBins map[string]bool
 }
 
+var staleSweepOnce sync.Once
+
 // New creates a new Lab tied to the lifecycle of t.
-// It removes any stale lab resources from previous failed or interrupted test runs,
-// registers t.Cleanup, and traps SIGINT/SIGTERM so interrupted tests clean up after themselves.
+// On first invocation in a test process it sweeps any stale lab resources from
+// previous interrupted runs (safe for parallel tests), registers t.Cleanup, and
+// traps SIGINT/SIGTERM so interrupted tests clean up after themselves.
 func New(t testing.TB) *Lab {
 	t.Helper()
 	l := &Lab{
@@ -134,10 +137,13 @@ func New(t testing.TB) *Lab {
 		nodes:    make(map[string]*Node),
 	}
 
-	// Best-effort sweep of stale containers/networks left by previously crashed/killed runs.
-	sweepCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	_ = CleanupStaleResources(sweepCtx)
-	cancel()
+	// Best-effort sweep once per test process so concurrent/parallel tests do
+	// not tear down each other's active containers or networks.
+	staleSweepOnce.Do(func() {
+		sweepCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = CleanupStaleResources(sweepCtx)
+		cancel()
+	})
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

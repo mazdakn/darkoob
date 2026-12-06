@@ -243,7 +243,7 @@ func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "iface", "mtu"); err != nil {
+	if err := checkAllowedKeys(cfg, "iface", "mtu", "address", "up"); err != nil {
 		return nil, err
 	}
 
@@ -262,6 +262,18 @@ func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 		return nil, err
 	} else if ok {
 		opts = append(opts, tun.WithMTU(mtu))
+	}
+
+	if addr, ok, err := optString(cfg, "address"); err != nil {
+		return nil, err
+	} else if ok && addr != "" {
+		opts = append(opts, tun.WithAddress(addr))
+	}
+
+	if up, ok, err := optBool(cfg, "up"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, tun.WithUp(up))
 	}
 
 	return tun.New(opts...)

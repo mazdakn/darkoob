@@ -274,6 +274,10 @@ func (t *Tunnel) ListenPort() int { return t.listenPort }
 // UAPI returns the UAPI interface name, if enabled.
 func (t *Tunnel) UAPI() string { return t.uapiIface }
 
+// DroppedReplies returns the number of decrypted inbound packets dropped
+// because the reply buffer was full (or no reply consumer was bound).
+func (t *Tunnel) DroppedReplies() uint64 { return t.vtun.droppedReplies.Load() }
+
 // Status returns the raw WireGuard UAPI status (`get=1`) of the live device.
 func (t *Tunnel) Status() (string, error) {
 	return t.dev.IpcGet()

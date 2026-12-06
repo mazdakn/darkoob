@@ -33,7 +33,7 @@ Package `wireguard` provides a pure-Go (`CGO_ENABLED=0`) userspace WireGuard `mo
 ## Behavior
 
 - **Pure-Go & unprivileged**: Uses an in-memory channel-backed `tun.Device` so WireGuard tunnels run completely in userspace without OS TUN privileges. Pair with `io/tun` when OS-level routing into a kernel interface (`wg0`) is desired.
-- **Bidirectional ports**: Implements `module.Output`, `module.InputPorts` (exposing `"reply"`), and `io.Closer`. If no reverse chain is attached to `.reply` (or the reply buffer is full), inbound decrypted packets are dropped newest so `wireguard-go` receive goroutines never stall.
+- **Bidirectional ports**: Implements `module.Output`, `module.InputPorts` (exposing `"reply"`), and `io.Closer`. If no reverse chain is attached to `.reply` (or the reply buffer is full), inbound decrypted packets are dropped newest (counted by `Tunnel.DroppedReplies()`) so `wireguard-go` receive goroutines never stall.
 - **Key formats**: Accepts 32-byte X25519 keys (`private_key`, `public_key`, `preshared_key`) in either standard base64 or 64-character hex encoding.
 - **Optional UAPI control socket**: Setting `uapi = "<iface>"` opens `/var/run/wireguard/<iface>.sock` (Unix platforms), allowing live inspection via `Tunnel.Status()`, `wireguard.QueryUAPI(iface)`, `darkoob wg status <iface>`, or `wg show`.
 - **Hooks**: Not supported.
@@ -110,8 +110,9 @@ chain("egress",  input = t,        output = wg)
 chain("ingress", input = wg.reply, output = t.reply)
 ```
 
-### Inspecting Live Status (CLI)
+### CLI Helpers
 
 ```sh
+darkoob wg genkey
 darkoob wg status wg0
 ```

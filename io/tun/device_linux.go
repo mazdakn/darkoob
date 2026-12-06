@@ -4,6 +4,8 @@ package tun
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"time"
 
@@ -28,7 +30,7 @@ func ensureTunDeviceNode() error {
 	return nil
 }
 
-func openTUN(iface string, mtu int) (tunDevice, string, error) {
+func openTUN(iface string, mtu int, addr netip.Prefix, up bool) (tunDevice, string, error) {
 	if err := ensureTunDeviceNode(); err != nil {
 		return nil, "", fmt.Errorf("ensure /dev/net/tun: %w", err)
 	}
@@ -51,8 +53,8 @@ func openTUN(iface string, mtu int) (tunDevice, string, error) {
 	}
 	actualName := ifr.Name()
 
-	if mtu > 0 {
-		if err := setInterfaceMTU(actualName, mtu); err != nil {
+	if mtu > 0 || addr.IsValid() || up {
+		if err := configureInterface(actualName, mtu, addr, up); err != nil {
 			_ = unix.Close(fd)
 			return nil, "", err
 		}
@@ -62,22 +64,64 @@ func openTUN(iface string, mtu int) (tunDevice, string, error) {
 	return &linuxTUN{file: file}, actualName, nil
 }
 
-func setInterfaceMTU(iface string, mtu int) error {
+func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error {
 	sockFD, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("open socket for mtu: %w", err)
+		return fmt.Errorf("open interface config socket: %w", err)
 	}
 	defer func() { _ = unix.Close(sockFD) }()
 
-	ifr, err := unix.NewIfreq(iface)
-	if err != nil {
-		return fmt.Errorf("prepare mtu ifreq %q: %w", iface, err)
+	if mtu > 0 {
+		ifr, err := unix.NewIfreq(iface)
+		if err != nil {
+			return fmt.Errorf("prepare mtu ifreq %q: %w", iface, err)
+		}
+		ifr.SetUint32(uint32(mtu))
+		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFMTU, ifr); err != nil {
+			return fmt.Errorf("SIOCSIFMTU %q=%d: %w", iface, mtu, err)
+		}
 	}
-	ifr.SetUint32(uint32(mtu))
 
-	if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFMTU, ifr); err != nil {
-		return fmt.Errorf("SIOCSIFMTU %q=%d: %w", iface, mtu, err)
+	if addr.IsValid() {
+		addrBytes := addr.Addr().As4()
+		ifr, err := unix.NewIfreq(iface)
+		if err != nil {
+			return fmt.Errorf("prepare addr ifreq %q: %w", iface, err)
+		}
+		if err := ifr.SetInet4Addr(addrBytes[:]); err != nil {
+			return fmt.Errorf("set ipv4 addr %q: %w", addr, err)
+		}
+		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFADDR, ifr); err != nil {
+			return fmt.Errorf("SIOCSIFADDR %q=%s: %w", iface, addr.Addr(), err)
+		}
+
+		mask := net.CIDRMask(addr.Bits(), 32)
+		maskReq, err := unix.NewIfreq(iface)
+		if err != nil {
+			return fmt.Errorf("prepare netmask ifreq %q: %w", iface, err)
+		}
+		if err := maskReq.SetInet4Addr(mask); err != nil {
+			return fmt.Errorf("set ipv4 netmask /%d: %w", addr.Bits(), err)
+		}
+		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFNETMASK, maskReq); err != nil {
+			return fmt.Errorf("SIOCSIFNETMASK %q=/%d: %w", iface, addr.Bits(), err)
+		}
 	}
+
+	if up {
+		ifr, err := unix.NewIfreq(iface)
+		if err != nil {
+			return fmt.Errorf("prepare flags ifreq %q: %w", iface, err)
+		}
+		if err := unix.IoctlIfreq(sockFD, unix.SIOCGIFFLAGS, ifr); err != nil {
+			return fmt.Errorf("SIOCGIFFLAGS %q: %w", iface, err)
+		}
+		ifr.SetUint16(ifr.Uint16() | unix.IFF_UP | unix.IFF_RUNNING)
+		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFFLAGS, ifr); err != nil {
+			return fmt.Errorf("SIOCSIFFLAGS %q UP: %w", iface, err)
+		}
+	}
+
 	return nil
 }
 

@@ -2,8 +2,11 @@
 
 package tun
 
-import "fmt"
+import (
+	"fmt"
+	"net/netip"
+)
 
-func openTUN(string, int) (tunDevice, string, error) {
+func openTUN(string, int, netip.Prefix, bool) (tunDevice, string, error) {
 	return nil, "", fmt.Errorf("io/tun is only supported on Linux")
 }

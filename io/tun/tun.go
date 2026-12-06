@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -31,11 +32,13 @@ const (
 type Option func(*config) error
 
 type config struct {
-	name   string
-	iface  string
-	mtu    int
-	logger *slog.Logger
-	dev    tunDevice
+	name    string
+	iface   string
+	mtu     int
+	address netip.Prefix
+	up      bool
+	logger  *slog.Logger
+	dev     tunDevice
 }
 
 // WithName sets the module name returned by Device.Name.
@@ -72,6 +75,31 @@ func WithMTU(mtu int) Option {
 	}
 }
 
+// WithAddress configures an IPv4 CIDR address (e.g. "10.100.0.1/24") on the
+// TUN interface upon creation.
+func WithAddress(cidr string) Option {
+	return func(c *config) error {
+		p, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return fmt.Errorf("tun address %q: %w", cidr, err)
+		}
+		if !p.Addr().Is4() {
+			return fmt.Errorf("tun address %q: only IPv4 CIDRs are supported", cidr)
+		}
+		c.address = p
+		return nil
+	}
+}
+
+// WithUp controls whether the TUN interface is automatically brought UP
+// (IFF_UP) upon creation. Defaults to false.
+func WithUp(enabled bool) Option {
+	return func(c *config) error {
+		c.up = enabled
+		return nil
+	}
+}
+
 // WithLogger sets the structured logger for the TUN module.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) error {
@@ -102,11 +130,13 @@ type tunDevice interface {
 // Device is a Linux L3 TUN Input I/O module with a paired ReplyOutput() for
 // injecting return IPv4/IPv6 packets back into the kernel.
 type Device struct {
-	name   string
-	iface  string
-	mtu    int
-	logger *slog.Logger
-	dev    tunDevice
+	name    string
+	iface   string
+	mtu     int
+	address string
+	up      bool
+	logger  *slog.Logger
+	dev     tunDevice
 
 	closeOnce sync.Once
 }
@@ -139,18 +169,25 @@ func New(opts ...Option) (*Device, error) {
 	actualIface := cfg.iface
 	if dev == nil {
 		var err error
-		dev, actualIface, err = openTUN(cfg.iface, cfg.mtu)
+		dev, actualIface, err = openTUN(cfg.iface, cfg.mtu, cfg.address, cfg.up)
 		if err != nil {
 			return nil, fmt.Errorf("tun %q: %w", cfg.name, err)
 		}
 	}
 
+	var addrStr string
+	if cfg.address.IsValid() {
+		addrStr = cfg.address.String()
+	}
+
 	return &Device{
-		name:   cfg.name,
-		iface:  actualIface,
-		mtu:    cfg.mtu,
-		logger: cfg.logger,
-		dev:    dev,
+		name:    cfg.name,
+		iface:   actualIface,
+		mtu:     cfg.mtu,
+		address: addrStr,
+		up:      cfg.up,
+		logger:  cfg.logger,
+		dev:     dev,
 	}, nil
 }
 
@@ -167,6 +204,11 @@ func (d *Device) Interface() string {
 // MTU returns the configured MTU in bytes.
 func (d *Device) MTU() int {
 	return d.mtu
+}
+
+// Address returns the configured IPv4 CIDR address, or empty if unset.
+func (d *Device) Address() string {
+	return d.address
 }
 
 // Run reads raw IPv4/IPv6 packets from the TUN device and emits them into the

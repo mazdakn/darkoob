@@ -156,3 +156,17 @@ chain("echo", input = srv, transforms = [tx], output = srv.reply)
 		t.Fatalf("run with config: %v", err)
 	}
 }
+
+func TestWGGenkey(t *testing.T) {
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"wg", "genkey"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("wg genkey: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "private_key=") || !strings.Contains(got, "public_key=") {
+		t.Fatalf("unexpected wg genkey output: %q", got)
+	}
+}

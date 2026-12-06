@@ -107,14 +107,6 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		_ = n.stopPIDFile(cleanupCtx, pidPath, "INT", 50, "0.02")
 	})
 
-	if _, err := n.Exec(ctx, []string{"ip", "addr", "add", cfg.Address, "dev", iface}); err != nil {
-		return fmt.Errorf("assign address %s to %s on %s: %w", cfg.Address, iface, n.Name, err)
-	}
-
-	if _, err := n.Exec(ctx, []string{"ip", "link", "set", "up", "dev", iface}); err != nil {
-		return fmt.Errorf("bring up %s on %s: %w", iface, n.Name, err)
-	}
-
 	return nil
 }
 
@@ -141,7 +133,13 @@ func buildWireGuardStarlarkConfig(cfg WGInterfaceConfig, iface string) (string, 
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d)\n", strconv.Quote(iface), mtu)
+	if cfg.Address != "" {
+		fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d, address = %s, up = True)\n",
+			strconv.Quote(iface), mtu, strconv.Quote(cfg.Address))
+	} else {
+		fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d, up = True)\n",
+			strconv.Quote(iface), mtu)
+	}
 	b.WriteString("wg = io.wireguard(\n")
 	b.WriteString("    \"wg\",\n")
 	fmt.Fprintf(&b, "    private_key = %s,\n", strconv.Quote(cfg.PrivateKey))

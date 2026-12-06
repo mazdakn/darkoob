@@ -1,0 +1,201 @@
+package netutil_test
+
+import (
+	"bytes"
+	"encoding/binary"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
+)
+
+func buildIPv4UDP(src, dst [4]byte, sport, dport uint16, payload []byte) []byte {
+	udpLen := 8 + len(payload)
+	totLen := 20 + udpLen
+	b := make([]byte, totLen)
+	b[0] = 0x45
+	binary.BigEndian.PutUint16(b[2:4], uint16(totLen))
+	b[8] = 64
+	b[9] = byte(proto.UDP)
+	copy(b[12:16], src[:])
+	copy(b[16:20], dst[:])
+	binary.BigEndian.PutUint16(b[20:22], sport)
+	binary.BigEndian.PutUint16(b[22:24], dport)
+	binary.BigEndian.PutUint16(b[24:26], uint16(udpLen))
+	copy(b[28:], payload)
+	return b
+}
+
+func buildIPv4TCP(src, dst [4]byte, sport, dport uint16, payload []byte) []byte {
+	totLen := 40 + len(payload)
+	b := make([]byte, totLen)
+	b[0] = 0x45
+	binary.BigEndian.PutUint16(b[2:4], uint16(totLen))
+	b[8] = 64
+	b[9] = byte(proto.TCP)
+	copy(b[12:16], src[:])
+	copy(b[16:20], dst[:])
+	binary.BigEndian.PutUint16(b[20:22], sport)
+	binary.BigEndian.PutUint16(b[22:24], dport)
+	b[32] = 5 << 4
+	copy(b[40:], payload)
+	return b
+}
+
+func buildIPv6WithExtHeaders(src, dst [16]byte, sport, dport uint16, payload []byte) []byte {
+	// Hop-by-Hop (8 bytes) -> Fragment (8 bytes, offset 0) -> UDP
+	udpLen := 8 + len(payload)
+	payloadLen := 16 + udpLen
+	b := make([]byte, 40+payloadLen)
+	b[0] = 0x60
+	binary.BigEndian.PutUint16(b[4:6], uint16(payloadLen))
+	b[6] = 0 // Hop-by-Hop
+	b[7] = 64
+	copy(b[8:24], src[:])
+	copy(b[24:40], dst[:])
+
+	// Hop-by-Hop: next=44 (Fragment), hdrExtLen=0 (8 bytes)
+	b[40] = 44
+	// Fragment: next=17 (UDP), fragOff=0
+	b[48] = byte(proto.UDP)
+
+	udpOff := 56
+	binary.BigEndian.PutUint16(b[udpOff:udpOff+2], sport)
+	binary.BigEndian.PutUint16(b[udpOff+2:udpOff+4], dport)
+	binary.BigEndian.PutUint16(b[udpOff+4:udpOff+6], uint16(udpLen))
+	copy(b[udpOff+8:], payload)
+	return b
+}
+
+func TestDecodeRawIPv4(t *testing.T) {
+	ts := time.Unix(1700000000, 123000)
+
+	t.Run("UDP", func(t *testing.T) {
+		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 51820, 51820, []byte("hello"))
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)+10), "eth0", ts)
+		if !ok {
+			t.Fatal("DecodeRawIP returned false")
+		}
+		if pkt.Src != netip.MustParseAddrPort("10.0.0.1:51820") ||
+			pkt.Dst != netip.MustParseAddrPort("10.0.0.2:51820") ||
+			pkt.Proto != proto.UDP ||
+			string(pkt.Payload) != "hello" ||
+			pkt.IngressIface != "eth0" ||
+			pkt.Size != uint32(len(raw)+10) {
+			t.Fatalf("unexpected decoded UDP packet: %+v", pkt)
+		}
+		if lt, ok := pkt.GetMeta(packet.MetaCaptureLinkType); !ok || lt != netutil.LinkTypeRaw {
+			t.Fatalf("unexpected link type meta: %v (%v)", lt, ok)
+		}
+	})
+
+	t.Run("TCP", func(t *testing.T) {
+		raw := buildIPv4TCP([4]byte{192, 168, 1, 10}, [4]byte{192, 168, 1, 20}, 443, 55000, []byte("tls"))
+		pkt, ok := netutil.DecodeRawIP(raw, 0, "wg0", ts)
+		if !ok {
+			t.Fatal("DecodeRawIP returned false")
+		}
+		if pkt.Proto != proto.TCP || pkt.Src.Port() != 443 || pkt.Dst.Port() != 55000 || string(pkt.Payload) != "tls" {
+			t.Fatalf("unexpected decoded TCP packet: %+v", pkt)
+		}
+		if pkt.Size != uint32(len(raw)) {
+			t.Fatalf("expected origLen clamped to len(raw)=%d, got %d", len(raw), pkt.Size)
+		}
+	})
+
+	t.Run("NonInitialFragment", func(t *testing.T) {
+		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1111, 2222, []byte("frag"))
+		binary.BigEndian.PutUint16(raw[6:8], 8) // fragment offset != 0
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		if !ok {
+			t.Fatal("DecodeRawIP returned false")
+		}
+		if pkt.Src.Port() != 0 || pkt.Dst.Port() != 0 {
+			t.Fatalf("expected zero ports on non-initial fragment, got %v -> %v", pkt.Src, pkt.Dst)
+		}
+	})
+
+	t.Run("ICMP", func(t *testing.T) {
+		raw := make([]byte, 28)
+		raw[0] = 0x45
+		binary.BigEndian.PutUint16(raw[2:4], 28)
+		raw[9] = byte(proto.ICMP)
+		copy(raw[12:16], []byte{10, 1, 0, 1})
+		copy(raw[16:20], []byte{10, 1, 0, 2})
+		raw[20] = 8 // echo request
+		pkt, ok := netutil.DecodeRawIP(raw, 28, "wg0", ts)
+		if !ok || pkt.Proto != proto.ICMP || len(pkt.Payload) != 8 {
+			t.Fatalf("unexpected ICMP packet: ok=%v pkt=%+v", ok, pkt)
+		}
+	})
+}
+
+func TestDecodeRawIPv6(t *testing.T) {
+	src := [16]byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+	dst := [16]byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}
+	raw := buildIPv6WithExtHeaders(src, dst, 1234, 5678, []byte("v6-data"))
+
+	pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "tun0", time.Now())
+	if !ok {
+		t.Fatal("DecodeRawIP IPv6 returned false")
+	}
+	if pkt.Proto != proto.UDP || pkt.Src.Port() != 1234 || pkt.Dst.Port() != 5678 || string(pkt.Payload) != "v6-data" {
+		t.Fatalf("unexpected IPv6 packet: %+v", pkt)
+	}
+}
+
+func TestDecodeRawIPInvalid(t *testing.T) {
+	cases := [][]byte{
+		nil,
+		{},
+		{0x45, 0x00},                // truncated IPv4
+		{0x43, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // ihl < 20
+		{0x60, 0, 0, 0},             // truncated IPv6
+		{0x30, 0, 0, 0},             // unknown IP version
+	}
+	for i, raw := range cases {
+		if pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "any", time.Now()); ok || pkt != nil {
+			t.Errorf("case %d: expected (nil, false), got (%+v, %v)", i, pkt, ok)
+		}
+	}
+}
+
+func TestExtractRawIP(t *testing.T) {
+	raw4 := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1000, 2000, []byte("ok"))
+	raw6 := make([]byte, 40)
+	raw6[0] = 0x60
+
+	if _, err := netutil.ExtractRawIP(nil); err == nil {
+		t.Fatal("expected error for nil packet")
+	}
+
+	// Prefers MetaCaptureRaw over Payload.
+	pkt := &packet.Packet{
+		Payload: []byte("not-ip"),
+		Meta:    map[string]any{packet.MetaCaptureRaw: raw4},
+	}
+	got, err := netutil.ExtractRawIP(pkt)
+	if err != nil || !bytes.Equal(got, raw4) {
+		t.Fatalf("ExtractRawIP(MetaCaptureRaw) = (%v, %v), want raw4", got, err)
+	}
+
+	// Falls back to Payload for valid IPv4.
+	got, err = netutil.ExtractRawIP(&packet.Packet{Payload: raw4})
+	if err != nil || !bytes.Equal(got, raw4) {
+		t.Fatalf("ExtractRawIP(Payload v4) = (%v, %v), want raw4", got, err)
+	}
+
+	// Falls back to Payload for valid IPv6.
+	got, err = netutil.ExtractRawIP(&packet.Packet{Payload: raw6})
+	if err != nil || !bytes.Equal(got, raw6) {
+		t.Fatalf("ExtractRawIP(Payload v6) = (%v, %v), want raw6", got, err)
+	}
+
+	// Rejects non-IP payloads.
+	if _, err := netutil.ExtractRawIP(&packet.Packet{Payload: []byte("plain text")}); err == nil {
+		t.Fatal("expected error for non-IP payload")
+	}
+}

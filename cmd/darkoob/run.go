@@ -85,7 +85,7 @@ func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) erro
 			case *pcap.Writer:
 				logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
 			case *tun.Device:
-				logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU())
+				logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
 			case *wireguard.Tunnel:
 				logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
 			}
@@ -125,6 +125,13 @@ func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuil
 			"dropped", fs.Dropped,
 			"errors", fs.Errors,
 		)
+	}
+	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
+			if dropped := wg.DroppedReplies(); dropped > 0 {
+				logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
+			}
+		}
 	}
 	return runErr
 }

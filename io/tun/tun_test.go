@@ -143,4 +143,20 @@ func TestDeviceValidation(t *testing.T) {
 	if _, err := New(WithMTU(0)); err == nil {
 		t.Fatal("expected error for non-positive MTU")
 	}
+	if _, err := New(WithAddress("not-a-cidr")); err == nil {
+		t.Fatal("expected error for invalid CIDR address")
+	}
+	if _, err := New(WithAddress("fd00::1/64")); err == nil {
+		t.Fatal("expected error for IPv6 CIDR address")
+	}
+
+	fake := newFakeTUNDevice()
+	dev, err := New(WithAddress("10.100.0.1/24"), WithUp(true), withDevice(fake))
+	if err != nil {
+		t.Fatalf("New with address/up error: %v", err)
+	}
+	defer func() { _ = dev.Close() }()
+	if dev.Address() != "10.100.0.1/24" {
+		t.Fatalf("Address() = %q, want 10.100.0.1/24", dev.Address())
+	}
 }

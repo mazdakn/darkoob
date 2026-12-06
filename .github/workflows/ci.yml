@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Vet, Lint, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          skip-pkg-cache: true
+          only-new-issues: false
+          args: run ./...
+
+      - name: Lint fv module
+        working-directory: fv
+        run: golangci-lint run ./...
+
+      - name: Vet, test, and build
+        run: make all
+
+  fv:
+    name: Functional Verification (Docker)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run Docker FV scenarios
+        working-directory: fv
+        run: go test -v -timeout 10m ./scenarios/...

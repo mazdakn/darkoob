@@ -885,3 +885,49 @@ chain("ingress", input = wg.reply, output = t.reply)
 		t.Fatalf("unexpected wg config: %+v", wgSpec.Config)
 	}
 }
+
+
+func TestBuildWireGuardPipelineFromStarlark(t *testing.T) {
+	script := `
+wg = io.wireguard(
+    "wg",
+    private_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    listen_port = 0,
+    mtu = 1420,
+    peers = [
+        peer(
+            public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            allowed_ips = ["10.100.0.2/32"],
+        ),
+    ],
+)
+out = io.pcap("dump", path = var("out"), link_type = "raw")
+
+chain("ingress", input = wg.reply, output = out)
+`
+
+	pcapPath := filepath.Join(t.TempDir(), "wg.pcap")
+	spec, err := darkoobstarlark.Load("wg_build.star", script, darkoobstarlark.WithVars(map[string]string{
+		"out": pcapPath,
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("config.Build: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := res.Engine.Start(ctx); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+	if err := res.Engine.Stop(context.Background()); err != nil {
+		t.Fatalf("Engine.Stop: %v", err)
+	}
+
+	if _, ok := res.IO["wg"]; !ok {
+		t.Fatalf("expected built io module %q", "wg")
+	}
+}
