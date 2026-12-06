@@ -112,6 +112,7 @@ Commands:
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
 - `darkoob inspect` — evaluate and validate a Starlark config and print its Graph IR (`--format json|dot`)
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
+- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel
 - `darkoob version` — print the build version
 
 Flags (`darkoob run`):
@@ -146,8 +147,10 @@ Flags (`darkoob proxy`):
 | [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark, Wasm, or Go) |
 | `io/afpacket` | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | `io/pcap` | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
+| `io/tun` | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
+| `io/wireguard` | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
 | `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `version`) |
 
 ## Testing & Verification

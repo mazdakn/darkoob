@@ -20,10 +20,7 @@ type agentBuilder struct {
 	err  error
 }
 
-var (
-	darkoobBinary = &agentBuilder{name: "darkoob", moduleRel: "..", pkgPath: "./cmd/darkoob"}
-	wgAgent       = &agentBuilder{name: "wg-agent", moduleRel: ".", pkgPath: "./cmd/wgagent"}
-)
+var darkoobBinary = &agentBuilder{name: "darkoob", moduleRel: "..", pkgPath: "./cmd/darkoob"}
 
 // build compiles the static pure-Go binary once per test process into a
 // deterministic path in os.TempDir() via atomic rename so repeated runs do not

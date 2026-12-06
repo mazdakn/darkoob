@@ -14,8 +14,10 @@ import (
 	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/pcap"
+	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -28,6 +30,8 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_client", buildUDPClient)
 	_ = r.RegisterIO("afpacket", buildAFPacket)
 	_ = r.RegisterIO("pcap", buildPCAP)
+	_ = r.RegisterIO("tun", buildTUN)
+	_ = r.RegisterIO("wireguard", buildWireGuard)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
 	_ = r.RegisterTransform("passthrough", buildPassthroughTransform)
@@ -233,6 +237,162 @@ func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 	}
 
 	return pcap.New(opts...)
+}
+
+func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
+	if err := rejectUnsupportedHooks(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkAllowedKeys(cfg, "iface", "mtu"); err != nil {
+		return nil, err
+	}
+
+	opts := []tun.Option{
+		tun.WithName(name),
+		tun.WithLogger(ctx.Logger),
+	}
+
+	if iface, ok, err := optString(cfg, "iface"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, tun.WithInterface(iface))
+	}
+
+	if mtu, ok, err := optInt(cfg, "mtu"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, tun.WithMTU(mtu))
+	}
+
+	return tun.New(opts...)
+}
+
+func buildWireGuard(ctx BuildContext, name string, cfg map[string]any) (any, error) {
+	if err := rejectUnsupportedHooks(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkAllowedKeys(cfg,
+		"private_key",
+		"listen_port",
+		"mtu",
+		"uapi",
+		"outbound_buffer_size",
+		"reply_buffer_size",
+		"peers",
+	); err != nil {
+		return nil, err
+	}
+
+	privKey, ok, err := optString(cfg, "private_key")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || privKey == "" {
+		return nil, fmt.Errorf("missing required field %q", "private_key")
+	}
+
+	opts := []wireguard.Option{
+		wireguard.WithName(name),
+		wireguard.WithPrivateKey(privKey),
+		wireguard.WithLogger(ctx.Logger),
+	}
+
+	if port, ok, err := optInt(cfg, "listen_port"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wireguard.WithListenPort(port))
+	}
+
+	if mtu, ok, err := optInt(cfg, "mtu"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wireguard.WithMTU(mtu))
+	}
+
+	if uapi, ok, err := optString(cfg, "uapi"); err != nil {
+		return nil, err
+	} else if ok && uapi != "" {
+		opts = append(opts, wireguard.WithUAPI(uapi))
+	}
+
+	if outBuf, ok, err := optInt(cfg, "outbound_buffer_size"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wireguard.WithOutboundBufferSize(outBuf))
+	}
+
+	if replyBuf, ok, err := optInt(cfg, "reply_buffer_size"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wireguard.WithReplyBufferSize(replyBuf))
+	}
+
+	if rawPeers, exists := cfg["peers"]; exists && rawPeers != nil {
+		peerMaps, err := toMapSlice(rawPeers)
+		if err != nil {
+			return nil, fmt.Errorf("peers: %w", err)
+		}
+		for i, pm := range peerMaps {
+			p, err := buildWireGuardPeer(pm)
+			if err != nil {
+				return nil, fmt.Errorf("peers[%d]: %w", i, err)
+			}
+			opts = append(opts, wireguard.WithPeer(p))
+		}
+	}
+
+	return wireguard.New(opts...)
+}
+
+func buildWireGuardPeer(cfg map[string]any) (wireguard.PeerConfig, error) {
+	if err := checkAllowedKeys(cfg,
+		"public_key",
+		"preshared_key",
+		"endpoint",
+		"allowed_ips",
+		"persistent_keepalive",
+	); err != nil {
+		return wireguard.PeerConfig{}, err
+	}
+
+	pubKey, ok, err := optString(cfg, "public_key")
+	if err != nil {
+		return wireguard.PeerConfig{}, err
+	}
+	if !ok || pubKey == "" {
+		return wireguard.PeerConfig{}, fmt.Errorf("missing required field %q", "public_key")
+	}
+
+	p := wireguard.PeerConfig{PublicKey: pubKey}
+
+	if psk, ok, err := optString(cfg, "preshared_key"); err != nil {
+		return wireguard.PeerConfig{}, err
+	} else if ok {
+		p.PresharedKey = psk
+	}
+
+	if ep, ok, err := optString(cfg, "endpoint"); err != nil {
+		return wireguard.PeerConfig{}, err
+	} else if ok {
+		p.Endpoint = ep
+	}
+
+	if allowedIPs, ok, err := optStringList(cfg, "allowed_ips"); err != nil {
+		return wireguard.PeerConfig{}, err
+	} else if ok {
+		p.AllowedIPs = allowedIPs
+	}
+
+	if ka, ok, err := optInt(cfg, "persistent_keepalive"); err != nil {
+		return wireguard.PeerConfig{}, err
+	} else if ok {
+		if ka < 0 {
+			return wireguard.PeerConfig{}, fmt.Errorf("persistent_keepalive must be non-negative, got %d", ka)
+		}
+		p.PersistentKeepalive = ka
+	}
+
+	return p, nil
 }
 
 func parsePCAPLinkType(v any) (uint32, error) {

@@ -14,7 +14,9 @@ import (
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/pcap"
+	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/wireguard"
 )
 
 type runConfig struct {
@@ -82,6 +84,10 @@ func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) erro
 				logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
 			case *pcap.Writer:
 				logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
+			case *tun.Device:
+				logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU())
+			case *wireguard.Tunnel:
+				logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
 			}
 		}
 	})

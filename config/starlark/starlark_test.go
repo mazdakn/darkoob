@@ -840,3 +840,48 @@ chain("capture", input = cap, transforms = [flt], output = out)
 		t.Fatalf("dump path = %v; want /tmp/custom.pcap", outSpec.Config["path"])
 	}
 }
+
+func TestLoadTUNAndWireGuardBuiltins(t *testing.T) {
+	script := `
+t = io.tun("wg0", iface = "wg0", mtu = 1420)
+wg = io.wireguard(
+    "wg",
+    private_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    listen_port = 51820,
+    mtu = 1420,
+    uapi = "wg0",
+    peers = [
+        peer(
+            public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            endpoint = "172.28.20.10:51820",
+            allowed_ips = ["10.100.0.2/32"],
+            persistent_keepalive = 25,
+        ),
+    ],
+)
+
+chain("egress", input = t, output = wg)
+chain("ingress", input = wg.reply, output = t.reply)
+`
+
+	spec, err := darkoobstarlark.Load("wireguard.star", script)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	tunSpec, ok := spec.IO["wg0"]
+	if !ok || tunSpec.Type != "tun" {
+		t.Fatalf("unexpected wg0 spec: %+v", tunSpec)
+	}
+	if tunSpec.Config["iface"] != "wg0" || tunSpec.Config["mtu"] != 1420 {
+		t.Fatalf("unexpected wg0 config: %+v", tunSpec.Config)
+	}
+
+	wgSpec, ok := spec.IO["wg"]
+	if !ok || wgSpec.Type != "wireguard" {
+		t.Fatalf("unexpected wg spec: %+v", wgSpec)
+	}
+	if wgSpec.Config["listen_port"] != 51820 || wgSpec.Config["uapi"] != "wg0" {
+		t.Fatalf("unexpected wg config: %+v", wgSpec.Config)
+	}
+}

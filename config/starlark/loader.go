@@ -213,6 +213,8 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinTypedIO("udp_client")),
 			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinTypedIO("afpacket")),
 			"pcap":       starlark.NewBuiltin("io.pcap", e.builtinTypedIO("pcap")),
+			"tun":        starlark.NewBuiltin("io.tun", e.builtinTypedIO("tun")),
+			"wireguard":  starlark.NewBuiltin("io.wireguard", e.builtinTypedIO("wireguard")),
 			"module":     starlark.NewBuiltin("io.module", e.builtinGenericIO),
 		},
 	}
@@ -244,6 +246,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		"transform": txMod,
 		"hook":      hookMod,
 		"rule":      starlark.NewBuiltin("rule", builtinRule),
+		"peer":      starlark.NewBuiltin("peer", builtinRule),
 		"route":     starlark.NewBuiltin("route", builtinRoute),
 		"fanout":    starlark.NewBuiltin("fanout", e.builtinFanOut),
 		"chain":     starlark.NewBuiltin("chain", e.builtinChain),

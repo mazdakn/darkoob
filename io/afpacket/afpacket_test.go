@@ -78,6 +78,14 @@ func (m *mockSource) Close() error {
 	return nil
 }
 
+const (
+	ipv4MinHeaderLen = 20
+	ipv6HeaderLen    = 40
+	udpHeaderLen     = 8
+	tcpMinHeaderLen  = 20
+	ipv6ExtHopByHop  = 0
+)
+
 func buildIPv4UDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload []byte) []byte {
 	udpLen := udpHeaderLen + len(payload)
 	totLen := ipv4MinHeaderLen + udpLen
