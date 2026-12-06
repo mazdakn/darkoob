@@ -11,9 +11,10 @@ import (
 type Proto uint8
 
 const (
-	ICMP Proto = 1
-	TCP  Proto = 6
-	UDP  Proto = 17
+	ICMP   Proto = 1
+	TCP    Proto = 6
+	UDP    Proto = 17
+	ICMPv6 Proto = 58
 )
 
 // String returns the protocol name for well-known protocols, or its numeric value.
@@ -25,13 +26,15 @@ func (p Proto) String() string {
 		return "tcp"
 	case UDP:
 		return "udp"
+	case ICMPv6:
+		return "icmpv6"
 	default:
 		return strconv.Itoa(int(p))
 	}
 }
 
-// Parse parses a protocol from a string, accepting names ("tcp", "udp", "icmp")
-// or numeric values in the range 0–255.
+// Parse parses a protocol from a string, accepting names ("tcp", "udp", "icmp",
+// "icmpv6") or numeric values in the range 0–255.
 func Parse(s string) (Proto, error) {
 	switch strings.ToLower(s) {
 	case "tcp":
@@ -40,6 +43,8 @@ func Parse(s string) (Proto, error) {
 		return UDP, nil
 	case "icmp":
 		return ICMP, nil
+	case "icmpv6":
+		return ICMPv6, nil
 	default:
 		n, err := strconv.ParseUint(s, 10, 8)
 		if err != nil {

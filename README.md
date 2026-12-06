@@ -144,6 +144,8 @@ Flags (`darkoob proxy`):
 | [`transform/filter`](transform/filter/README.md) | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark, Wasm, or Go) |
+| `io/afpacket` | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
+| `io/pcap` | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
 | `io/udpserver` | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | `io/udpclient` | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
 | `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `version`) |

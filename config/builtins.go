@@ -12,6 +12,8 @@ import (
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
 	"github.com/mazdakn/darkoob/internal/conv"
+	"github.com/mazdakn/darkoob/io/afpacket"
+	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
@@ -24,6 +26,8 @@ import (
 func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_server", buildUDPServer)
 	_ = r.RegisterIO("udp_client", buildUDPClient)
+	_ = r.RegisterIO("afpacket", buildAFPacket)
+	_ = r.RegisterIO("pcap", buildPCAP)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
 	_ = r.RegisterTransform("passthrough", buildPassthroughTransform)
@@ -141,6 +145,112 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 	}
 
 	return udpclient.New(opts...)
+}
+
+func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, error) {
+	if err := rejectUnsupportedHooks(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkAllowedKeys(cfg, "iface", "snaplen", "max_packets"); err != nil {
+		return nil, err
+	}
+
+	opts := []afpacket.Option{
+		afpacket.WithName(name),
+		afpacket.WithLogger(ctx.Logger),
+	}
+
+	if iface, ok, err := optString(cfg, "iface"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, afpacket.WithInterface(iface))
+	}
+
+	if snapLen, ok, err := optInt(cfg, "snaplen"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, afpacket.WithSnapLen(snapLen))
+	}
+
+	if maxPackets, ok, err := optInt(cfg, "max_packets"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, afpacket.WithMaxPackets(maxPackets))
+	}
+
+	return afpacket.New(opts...)
+}
+
+func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
+	if err := rejectUnsupportedHooks(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkAllowedKeys(cfg, "path", "snaplen", "link_type", "sync", "max_packets"); err != nil {
+		return nil, err
+	}
+
+	path, ok, err := optString(cfg, "path")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || path == "" {
+		return nil, fmt.Errorf("missing required field %q", "path")
+	}
+
+	opts := []pcap.Option{
+		pcap.WithName(name),
+		pcap.WithPath(path),
+		pcap.WithLogger(ctx.Logger),
+	}
+
+	if snapLen, ok, err := optInt(cfg, "snaplen"); err != nil {
+		return nil, err
+	} else if ok {
+		if snapLen <= 0 || uint64(snapLen) > math.MaxUint32 {
+			return nil, fmt.Errorf("snaplen must be in [1, %d], got %d", uint32(math.MaxUint32), snapLen)
+		}
+		opts = append(opts, pcap.WithSnapLen(uint32(snapLen)))
+	}
+
+	if rawLT, exists := cfg["link_type"]; exists && rawLT != nil {
+		lt, err := parsePCAPLinkType(rawLT)
+		if err != nil {
+			return nil, fmt.Errorf("link_type: %w", err)
+		}
+		opts = append(opts, pcap.WithLinkType(lt))
+	}
+
+	if syncWrites, ok, err := optBool(cfg, "sync"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, pcap.WithSync(syncWrites))
+	}
+
+	if maxPackets, ok, err := optInt(cfg, "max_packets"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, pcap.WithMaxPackets(maxPackets))
+	}
+
+	return pcap.New(opts...)
+}
+
+func parsePCAPLinkType(v any) (uint32, error) {
+	switch lt := v.(type) {
+	case string:
+		return pcap.ParseLinkType(lt)
+	case int, int64, uint32, float64:
+		n, err := conv.ToInt(lt)
+		if err != nil {
+			return 0, err
+		}
+		if n < 0 || uint64(n) > math.MaxUint32 {
+			return 0, fmt.Errorf("link_type %d out of range", n)
+		}
+		return uint32(n), nil
+	default:
+		return 0, fmt.Errorf("must be a link type name or integer, got %T", v)
+	}
 }
 
 func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {

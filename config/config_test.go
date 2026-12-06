@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -531,4 +534,96 @@ func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	if unusedBuilt.Load() {
 		t.Fatal("unreachable hook should not have been instantiated")
 	}
+}
+
+func TestBuildPCAPAndAFPacketValidation(t *testing.T) {
+	t.Run("pcap built and wired as output", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "tap.pcap")
+		spec := config.NewSpec()
+		spec.IO["srv"] = config.ModuleSpec{
+			Type:   "udp_server",
+			Config: map[string]any{"listen": "127.0.0.1:0"},
+		}
+		spec.IO["dump"] = config.ModuleSpec{
+			Type: "pcap",
+			Config: map[string]any{
+				"path":        outPath,
+				"snaplen":     1500,
+				"link_type":   "raw",
+				"sync":        true,
+				"max_packets": 10,
+			},
+		}
+		spec.Chains["tap"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "srv"}},
+			To:   &config.EndpointRef{Module: "dump"},
+		}
+
+		res, err := config.Build(spec)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		pw, ok := res.IO["dump"].(*pcap.Writer)
+		if !ok {
+			t.Fatalf("expected *pcap.Writer, got %T", res.IO["dump"])
+		}
+		if pw.SnapLen() != 1500 || pw.LinkType() != pcap.LinkTypeRaw {
+			t.Fatalf("unexpected pcap config: snap=%d lt=%d", pw.SnapLen(), pw.LinkType())
+		}
+		if err := res.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		info, err := os.Stat(outPath)
+		if err != nil || info.Size() != 24 {
+			t.Fatalf("expected 24-byte pcap header file, got info=%v err=%v", info, err)
+		}
+	})
+
+	t.Run("pcap config errors", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cfg  map[string]any
+		}{
+			{"missing path", map[string]any{}},
+			{"unknown key", map[string]any{"path": filepath.Join(t.TempDir(), "x.pcap"), "bogus": true}},
+			{"bad link_type", map[string]any{"path": filepath.Join(t.TempDir(), "x.pcap"), "link_type": "invalid"}},
+			{"bad snaplen", map[string]any{"path": filepath.Join(t.TempDir(), "x.pcap"), "snaplen": 0}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				spec := config.NewSpec()
+				spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+				spec.IO["dump"] = config.ModuleSpec{Type: "pcap", Config: tc.cfg}
+				spec.Chains["c"] = config.ChainSpec{
+					From: []config.EndpointRef{{Module: "srv"}},
+					To:   &config.EndpointRef{Module: "dump"},
+				}
+				if _, err := config.Build(spec); err == nil {
+					t.Fatalf("expected Build error for %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("afpacket config validation errors", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cfg  map[string]any
+		}{
+			{"unknown key", map[string]any{"bogus": 1}},
+			{"empty iface", map[string]any{"iface": ""}},
+			{"bad snaplen", map[string]any{"snaplen": 0}},
+			{"negative max_packets", map[string]any{"max_packets": -1}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				spec := config.NewSpec()
+				spec.IO["cap"] = config.ModuleSpec{Type: "afpacket", Config: tc.cfg}
+				spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "cap"}}}
+				if _, err := config.Build(spec); err == nil {
+					t.Fatalf("expected Build error for %s", tc.name)
+				}
+			})
+		}
+	})
 }

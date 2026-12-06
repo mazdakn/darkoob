@@ -211,6 +211,8 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		Members: starlark.StringDict{
 			"udp_server": starlark.NewBuiltin("io.udp_server", e.builtinTypedIO("udp_server")),
 			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinTypedIO("udp_client")),
+			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinTypedIO("afpacket")),
+			"pcap":       starlark.NewBuiltin("io.pcap", e.builtinTypedIO("pcap")),
 			"module":     starlark.NewBuiltin("io.module", e.builtinGenericIO),
 		},
 	}

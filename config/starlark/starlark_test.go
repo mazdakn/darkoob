@@ -799,3 +799,44 @@ func buildMinimalWasmClientHook() []byte {
 	mod = append(mod, sec(11, dataSec)...)
 	return mod
 }
+
+func TestLoadAFPacketAndPCAPBuiltins(t *testing.T) {
+	script := `
+cap = io.afpacket("wg_cap", iface = "wg0", snaplen = 65535, max_packets = 10)
+flt = transform.filter(
+    "only_wg",
+    default_action = "drop",
+    rules = [
+        rule(proto = "udp", src_port = 51820, action = "accept"),
+        rule(proto = "udp", dst_port = 51820, action = "accept"),
+        rule(proto = "icmpv6", action = "accept"),
+    ],
+)
+out = io.pcap("dump", path = var("out", "/tmp/capture.pcap"), link_type = "raw", sync = True)
+
+chain("capture", input = cap, transforms = [flt], output = out)
+`
+
+	spec, err := darkoobstarlark.Load("capture.star", script, darkoobstarlark.WithVars(map[string]string{
+		"out": "/tmp/custom.pcap",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	capSpec, ok := spec.IO["wg_cap"]
+	if !ok || capSpec.Type != "afpacket" {
+		t.Fatalf("unexpected wg_cap spec: %+v", capSpec)
+	}
+	if capSpec.Config["iface"] != "wg0" {
+		t.Fatalf("wg_cap iface = %v; want wg0", capSpec.Config["iface"])
+	}
+
+	outSpec, ok := spec.IO["dump"]
+	if !ok || outSpec.Type != "pcap" {
+		t.Fatalf("unexpected dump spec: %+v", outSpec)
+	}
+	if outSpec.Config["path"] != "/tmp/custom.pcap" {
+		t.Fatalf("dump path = %v; want /tmp/custom.pcap", outSpec.Config["path"])
+	}
+}

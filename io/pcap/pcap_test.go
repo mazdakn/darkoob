@@ -1,0 +1,292 @@
+package pcap
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
+)
+
+type parsedRecord struct {
+	tsSec   uint32
+	tsUsec  uint32
+	inclLen uint32
+	origLen uint32
+	data    []byte
+}
+
+func parsePcapStream(t *testing.T, data []byte) (snapLen uint32, linkType uint32, records []parsedRecord) {
+	t.Helper()
+	if len(data) < globalHeaderSize {
+		t.Fatalf("pcap shorter than global header: %d bytes", len(data))
+	}
+	if magic := binary.LittleEndian.Uint32(data[0:4]); magic != pcapMagicMicrosec {
+		t.Fatalf("magic = %#x; want %#x", magic, pcapMagicMicrosec)
+	}
+	if maj := binary.LittleEndian.Uint16(data[4:6]); maj != 2 {
+		t.Fatalf("version_major = %d; want 2", maj)
+	}
+	if min := binary.LittleEndian.Uint16(data[6:8]); min != 4 {
+		t.Fatalf("version_minor = %d; want 4", min)
+	}
+	snapLen = binary.LittleEndian.Uint32(data[16:20])
+	linkType = binary.LittleEndian.Uint32(data[20:24])
+
+	off := globalHeaderSize
+	for off < len(data) {
+		if off+packetHeaderSize > len(data) {
+			t.Fatalf("truncated packet header at offset %d", off)
+		}
+		rec := parsedRecord{
+			tsSec:   binary.LittleEndian.Uint32(data[off : off+4]),
+			tsUsec:  binary.LittleEndian.Uint32(data[off+4 : off+8]),
+			inclLen: binary.LittleEndian.Uint32(data[off+8 : off+12]),
+			origLen: binary.LittleEndian.Uint32(data[off+12 : off+16]),
+		}
+		off += packetHeaderSize
+		end := off + int(rec.inclLen)
+		if end > len(data) {
+			t.Fatalf("truncated packet body: need %d bytes, have %d", rec.inclLen, len(data)-off)
+		}
+		rec.data = bytes.Clone(data[off:end])
+		records = append(records, rec)
+		off = end
+	}
+	return snapLen, linkType, records
+}
+
+func TestParseLinkType(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    uint32
+		wantErr bool
+	}{
+		{"raw", LinkTypeRaw, false},
+		{"RAW", LinkTypeRaw, false},
+		{"ethernet", LinkTypeEthernet, false},
+		{"eth", LinkTypeEthernet, false},
+		{"101", LinkTypeRaw, false},
+		{"1", LinkTypeEthernet, false},
+		{"unknown", 0, true},
+		{"-1", 0, true},
+	}
+	for _, tt := range tests {
+		got, err := ParseLinkType(tt.in)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("ParseLinkType(%q): expected error", tt.in)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("ParseLinkType(%q) = (%d, %v); want (%d, nil)", tt.in, got, err, tt.want)
+		}
+	}
+}
+
+func TestWriterOptionsValidation(t *testing.T) {
+	var buf bytes.Buffer
+
+	if _, err := New(nil); err == nil {
+		t.Error("expected error for nil option")
+	}
+	if _, err := New(WithName("")); err == nil {
+		t.Error("expected error for empty name")
+	}
+	if _, err := New(WithPath("")); err == nil {
+		t.Error("expected error for empty path")
+	}
+	if _, err := New(WithWriter(nil)); err == nil {
+		t.Error("expected error for nil writer")
+	}
+	if _, err := New(WithSnapLen(0)); err == nil {
+		t.Error("expected error for zero snaplen")
+	}
+	if _, err := New(WithMaxPackets(-1)); err == nil {
+		t.Error("expected error for negative max_packets")
+	}
+	if _, err := New(); err == nil {
+		t.Error("expected error when neither WithPath nor WithWriter is set")
+	}
+	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.pcap")), WithWriter(&buf)); err == nil {
+		t.Error("expected error when both WithPath and WithWriter are set")
+	}
+}
+
+func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := New(
+		WithName("cap-out"),
+		WithWriter(&buf),
+		WithSnapLen(16),
+		WithLinkType(LinkTypeRaw),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	if w.Name() != "cap-out" || w.SnapLen() != 16 || w.LinkType() != LinkTypeRaw {
+		t.Fatalf("unexpected getters: name=%q snap=%d lt=%d", w.Name(), w.SnapLen(), w.LinkType())
+	}
+
+	ts := time.Unix(1700000123, 456789000)
+	rawBytes := bytes.Repeat([]byte{0xab}, 32)
+	pkt := &packet.Packet{
+		Proto: proto.UDP,
+		Size:  40,
+		Meta: map[string]any{
+			packet.MetaCaptureRaw:       rawBytes,
+			packet.MetaCaptureTimestamp: ts,
+			packet.MetaCaptureOrigLen:   uint32(48),
+		},
+	}
+
+	if err := w.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if w.PacketsWritten() != 1 {
+		t.Fatalf("PacketsWritten = %d; want 1", w.PacketsWritten())
+	}
+
+	snap, lt, recs := parsePcapStream(t, buf.Bytes())
+	if snap != 16 || lt != LinkTypeRaw {
+		t.Fatalf("header snap=%d lt=%d; want 16, 101", snap, lt)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("got %d records; want 1", len(recs))
+	}
+	r := recs[0]
+	if r.tsSec != 1700000123 || r.tsUsec != 456789 {
+		t.Fatalf("timestamp = %d.%06d; want 1700000123.456789", r.tsSec, r.tsUsec)
+	}
+	if r.inclLen != 16 || r.origLen != 48 {
+		t.Fatalf("inclLen=%d origLen=%d; want 16, 48", r.inclLen, r.origLen)
+	}
+	if !bytes.Equal(r.data, rawBytes[:16]) {
+		t.Fatalf("captured bytes mismatch")
+	}
+}
+
+func TestWriterSynthesizesRawUDP(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := New(WithWriter(&buf))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	pkt4 := &packet.Packet{
+		Src:     netip.MustParseAddrPort("127.0.0.1:12345"),
+		Dst:     netip.MustParseAddrPort("127.0.0.1:9000"),
+		Proto:   proto.UDP,
+		Payload: []byte("hello-v4"),
+	}
+	pkt6 := &packet.Packet{
+		Src:     netip.MustParseAddrPort("[::1]:54321"),
+		Dst:     netip.MustParseAddrPort("[::1]:9000"),
+		Proto:   proto.UDP,
+		Payload: []byte("hello-v6"),
+	}
+
+	if err := w.Write(context.Background(), pkt4); err != nil {
+		t.Fatalf("Write v4: %v", err)
+	}
+	if err := w.Write(context.Background(), pkt6); err != nil {
+		t.Fatalf("Write v6: %v", err)
+	}
+
+	_, lt, recs := parsePcapStream(t, buf.Bytes())
+	if lt != LinkTypeRaw || len(recs) != 2 {
+		t.Fatalf("lt=%d len=%d; want 101, 2", lt, len(recs))
+	}
+
+	// Verify synthesized IPv4 + UDP header and checksum.
+	v4 := recs[0].data
+	if v4[0] != 0x45 || v4[9] != byte(proto.UDP) {
+		t.Fatalf("invalid IPv4 header: ver=%#x proto=%d", v4[0], v4[9])
+	}
+	if ipv4Checksum(v4[:20]) != 0 {
+		t.Fatalf("IPv4 header checksum did not verify to 0")
+	}
+	if got := string(v4[28:]); got != "hello-v4" {
+		t.Fatalf("v4 payload = %q; want hello-v4", got)
+	}
+
+	// Verify synthesized IPv6 + UDP header.
+	v6 := recs[1].data
+	if v6[0]>>4 != 6 || v6[6] != byte(proto.UDP) {
+		t.Fatalf("invalid IPv6 header: ver=%d next=%d", v6[0]>>4, v6[6])
+	}
+	if binary.BigEndian.Uint16(v6[46:48]) == 0 {
+		t.Fatalf("expected non-zero IPv6 UDP checksum")
+	}
+	if got := string(v6[48:]); got != "hello-v6" {
+		t.Fatalf("v6 payload = %q; want hello-v6", got)
+	}
+}
+
+func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "test.pcap")
+	w, err := New(
+		WithPath(outPath),
+		WithSync(true),
+		WithMaxPackets(5),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if w.Path() != outPath {
+		t.Fatalf("Path = %q; want %q", w.Path(), outPath)
+	}
+
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			pkt := &packet.Packet{
+				Src:     netip.MustParseAddrPort("10.0.0.1:1000"),
+				Dst:     netip.MustParseAddrPort("10.0.0.2:2000"),
+				Proto:   proto.UDP,
+				Payload: []byte("concurrent"),
+			}
+			if err := w.Write(context.Background(), pkt); err != nil {
+				t.Errorf("concurrent Write: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	// Writing after close must fail.
+	if err := w.Write(context.Background(), &packet.Packet{Payload: []byte("late")}); err == nil {
+		t.Error("expected error writing to closed pcap writer")
+	}
+	if err := w.Write(context.Background(), nil); err == nil {
+		t.Error("expected error for nil packet")
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	_, _, recs := parsePcapStream(t, data)
+	if len(recs) != 5 {
+		t.Fatalf("wrote %d packets; want 5 (max_packets cap)", len(recs))
+	}
+	if w.PacketsWritten() != 5 {
+		t.Fatalf("PacketsWritten = %d; want 5", w.PacketsWritten())
+	}
+}

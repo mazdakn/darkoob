@@ -14,6 +14,9 @@ func TestProtoConstants(t *testing.T) {
 	if got := UDP; got != Proto(17) {
 		t.Errorf("UDP = %d; want 17", got)
 	}
+	if got := ICMPv6; got != Proto(58) {
+		t.Errorf("ICMPv6 = %d; want 58", got)
+	}
 }
 
 func TestProtoString(t *testing.T) {
@@ -24,6 +27,7 @@ func TestProtoString(t *testing.T) {
 		{ICMP, "icmp"},
 		{TCP, "tcp"},
 		{UDP, "udp"},
+		{ICMPv6, "icmpv6"},
 		{Proto(0), "0"},
 		{Proto(7), "7"},
 		{Proto(255), "255"},
@@ -50,9 +54,12 @@ func TestProtoParse(t *testing.T) {
 		{"UDP", UDP, false},
 		{"icmp", ICMP, false},
 		{"ICMP", ICMP, false},
+		{"icmpv6", ICMPv6, false},
+		{"ICMPV6", ICMPv6, false},
 		{"6", TCP, false},
 		{"17", UDP, false},
 		{"1", ICMP, false},
+		{"58", ICMPv6, false},
 		{"0", Proto(0), false},
 		{"255", Proto(255), false},
 		{"256", 0, true},

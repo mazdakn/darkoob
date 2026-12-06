@@ -12,6 +12,8 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
+	"github.com/mazdakn/darkoob/io/afpacket"
+	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpserver"
 )
 
@@ -73,8 +75,13 @@ func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) erro
 			"chains", len(spec.Chains),
 		)
 		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-			if srv, ok := res.IO[name].(*udpserver.Server); ok {
-				logger.Info("udp listener active", "module", name, "listen", srv.Addr().String())
+			switch mod := res.IO[name].(type) {
+			case *udpserver.Server:
+				logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
+			case *afpacket.Capture:
+				logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
+			case *pcap.Writer:
+				logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
 			}
 		}
 	})

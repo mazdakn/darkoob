@@ -10,6 +10,21 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
+// Well-known Packet.Meta keys shared by packet capture inputs (such as
+// io/afpacket) and capture sinks (such as io/pcap).
+const (
+	// MetaCaptureRaw holds the raw captured packet bytes ([]byte).
+	MetaCaptureRaw = "capture.raw"
+	// MetaCaptureTimestamp holds the packet capture time (time.Time).
+	MetaCaptureTimestamp = "capture.timestamp"
+	// MetaCaptureLinkType holds the libpcap LINKTYPE/DLT identifier (uint32),
+	// e.g., 101 for LINKTYPE_RAW (Raw IPv4/IPv6).
+	MetaCaptureLinkType = "capture.link_type"
+	// MetaCaptureOrigLen holds the original on-the-wire packet length before
+	// snaplen truncation (uint32).
+	MetaCaptureOrigLen = "capture.orig_len"
+)
+
 type Option func(*Packet) error
 
 func WithName(name string) Option {
