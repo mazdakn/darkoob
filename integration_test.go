@@ -35,10 +35,13 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 		t.Fatalf("udpclient.New: %v", err)
 	}
 
-	pktFilter := filter.New(
+	pktFilter, err := filter.New(
 		filter.WithFilterName("ingress-filter"),
 		filter.WithDefaultAction(filter.Accept),
 	)
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
 	dropRule, err := filter.NewRule(
 		filter.WithName("drop-secret"),
 		filter.WithProto(proto.UDP),
@@ -148,11 +151,11 @@ func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
 		t.Fatalf("udpclient.New: %v", err)
 	}
 
-	fwdFilter := filter.New()
+	fwdFilter, _ := filter.New()
 	dropFwd, _ := filter.NewRule(filter.WithPayload("DROP_REQ"), filter.WithAction(filter.Drop))
 	_ = fwdFilter.AddRule(dropFwd)
 
-	revFilter := filter.New()
+	revFilter, _ := filter.New()
 	dropRev, _ := filter.NewRule(filter.WithPayload("DROP_RESP"), filter.WithAction(filter.Drop))
 	_ = revFilter.AddRule(dropRev)
 
@@ -320,8 +323,13 @@ func TestEndToEndUDPEcho(t *testing.T) {
 		t.Fatalf("udpserver.New: %v", err)
 	}
 
+	echoTx, err := echo.New()
+	if err != nil {
+		t.Fatalf("echo.New: %v", err)
+	}
+
 	ch, err := engine.NewChain("echo",
-		engine.WithTransformers(echo.New()),
+		engine.WithTransformers(echoTx),
 		engine.WithOutput(srv.ReplyOutput()),
 	)
 	if err != nil {

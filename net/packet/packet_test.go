@@ -626,3 +626,70 @@ func TestPacketMetaAndClone(t *testing.T) {
 		t.Error("adding meta to clone affected original")
 	}
 }
+
+func TestPacketCloneDeepCopiesNestedMeta(t *testing.T) {
+	orig := mustNewPacket(t,
+		WithMeta("bytes", []byte("abc")),
+		WithMeta("tags", []string{"a", "b"}),
+		WithMeta("list", []any{"x", map[string]any{"k": "v"}}),
+		WithMeta("nested", map[string]any{"inner": "orig"}),
+	)
+
+	cp := orig.Clone()
+	cp.Meta["bytes"].([]byte)[0] = 'Z'
+	cp.Meta["tags"].([]string)[0] = "Z"
+	cp.Meta["list"].([]any)[1].(map[string]any)["k"] = "mutated"
+	cp.Meta["nested"].(map[string]any)["inner"] = "mutated"
+
+	if got := string(orig.Meta["bytes"].([]byte)); got != "abc" {
+		t.Errorf("orig bytes mutated: %q", got)
+	}
+	if got := orig.Meta["tags"].([]string)[0]; got != "a" {
+		t.Errorf("orig tags mutated: %q", got)
+	}
+	if got := orig.Meta["list"].([]any)[1].(map[string]any)["k"]; got != "v" {
+		t.Errorf("orig nested list map mutated: %v", got)
+	}
+	if got := orig.Meta["nested"].(map[string]any)["inner"]; got != "orig" {
+		t.Errorf("orig nested map mutated: %v", got)
+	}
+}
+
+func TestPacketSetPayload(t *testing.T) {
+	// Zero initial size adopts new payload length.
+	p1 := mustNewPacket(t, WithPayload([]byte("hi")))
+	p1.SetPayload([]byte("hello"))
+	if string(p1.Payload) != "hello" || p1.Size != 5 {
+		t.Fatalf("p1 = (%q, %d); want (hello, 5)", p1.Payload, p1.Size)
+	}
+
+	// Non-zero size preserves header overhead across growth and shrink.
+	p2 := mustNewPacket(t, WithPayload([]byte("hello")), WithSize(25))
+	p2.SetPayload([]byte("hello world"))
+	if p2.Size != 31 {
+		t.Fatalf("p2 grown Size = %d; want 31", p2.Size)
+	}
+	p2.SetPayload([]byte("hi"))
+	if p2.Size != 22 {
+		t.Fatalf("p2 shrunk Size = %d; want 22", p2.Size)
+	}
+
+	// Size never drops below new payload length.
+	p3 := mustNewPacket(t, WithPayload([]byte("1234567890")), WithSize(5))
+	p3.SetPayload([]byte("abcd"))
+	if p3.Size != 4 {
+		t.Fatalf("p3 clamped Size = %d; want 4", p3.Size)
+	}
+
+	// Caller slice mutation does not alias packet payload.
+	src := []byte("safe")
+	p1.SetPayload(src)
+	src[0] = 'X'
+	if string(p1.Payload) != "safe" {
+		t.Fatalf("p1.Payload aliased caller buffer: %q", p1.Payload)
+	}
+
+	// Nil receiver is a no-op.
+	var nilPkt *Packet
+	nilPkt.SetPayload([]byte("ignored"))
+}

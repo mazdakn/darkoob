@@ -190,6 +190,61 @@ def hook(ctx):
 	wg.Wait()
 }
 
+func TestPassthroughUnknownFieldAndEmptyEndpoints(t *testing.T) {
+	// Unknown field write must fail loudly rather than being silently ignored.
+	badHook, err := starlarkhook.New(
+		starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.paylaod = "typo"
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+	txBad, err := passthrough.New(passthrough.WithOnPacket(badHook))
+	if err != nil {
+		t.Fatalf("passthrough.New: %v", err)
+	}
+	defer func() { _ = txBad.Close() }()
+
+	pkt, _ := packet.New(packet.WithPayload([]byte("hi")))
+	if _, act, err := txBad.Process(context.Background(), pkt); err == nil || act != module.Drop {
+		t.Fatalf("unknown field = (%v, %v); want (Drop, error)", act, err)
+	}
+
+	// Clearing or swapping empty src/dst endpoints must succeed.
+	swapHook, err := starlarkhook.New(
+		starlarkhook.WithCode(`
+def hook(ctx):
+    src, dst = ctx.src, ctx.dst
+    ctx.src = dst
+    ctx.dst = src
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New swap: %v", err)
+	}
+	txSwap, err := passthrough.New(passthrough.WithOnPacket(swapHook))
+	if err != nil {
+		t.Fatalf("passthrough.New swap: %v", err)
+	}
+	defer func() { _ = txSwap.Close() }()
+
+	oneSided, _ := packet.New(packet.WithSrcAddrPort("10.0.0.1:1234"))
+	out, act, err := txSwap.Process(context.Background(), oneSided)
+	if err != nil || act != module.Continue {
+		t.Fatalf("swap with empty dst = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if out.Src.IsValid() {
+		t.Errorf("out.Src = %v; want invalid (empty)", out.Src)
+	}
+	if out.Dst.String() != "10.0.0.1:1234" {
+		t.Errorf("out.Dst = %v; want 10.0.0.1:1234", out.Dst)
+	}
+}
+
 // buildMutatePacketWasmHook builds a Wasm hook that:
 //   - reads field "payload" into mem[256..512]
 //   - if n > 0 && mem[256] == '!' -> return -1 (Deny)

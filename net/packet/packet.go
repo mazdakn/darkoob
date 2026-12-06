@@ -3,8 +3,9 @@ package packet
 import (
 	"bytes"
 	"fmt"
-	"maps"
+	"math"
 	"net/netip"
+	"slices"
 
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -177,16 +178,74 @@ func (p *Packet) GetMeta(key string) (any, bool) {
 	return val, ok
 }
 
-// Clone returns a copy of p with an independent Payload slice and Meta map so
-// concurrent fan-out branches cannot race on shared buffers or metadata maps.
+// SetPayload replaces p.Payload with a copy of payload and adjusts p.Size to
+// reflect the length change while preserving header overhead when p.Size > 0.
+func (p *Packet) SetPayload(payload []byte) {
+	if p == nil {
+		return
+	}
+	oldLen := len(p.Payload)
+	p.Payload = bytes.Clone(payload)
+	newLen := len(p.Payload)
+	if p.Size == 0 {
+		if uint64(newLen) > math.MaxUint32 {
+			p.Size = math.MaxUint32
+		} else {
+			p.Size = uint32(newLen)
+		}
+		return
+	}
+	adjusted := int64(p.Size) + int64(newLen-oldLen)
+	if adjusted < int64(newLen) {
+		adjusted = int64(newLen)
+	}
+	if adjusted > math.MaxUint32 {
+		adjusted = math.MaxUint32
+	}
+	p.Size = uint32(adjusted)
+}
+
+// Clone returns a copy of p with an independent Payload slice and deep-cloned
+// Meta map so concurrent fan-out branches cannot race on shared buffers or
+// nested metadata values.
 func (p *Packet) Clone() *Packet {
 	if p == nil {
 		return nil
 	}
 	cp := *p
 	cp.Payload = bytes.Clone(p.Payload)
-	cp.Meta = maps.Clone(p.Meta)
+	cp.Meta = cloneMeta(p.Meta)
 	return &cp
+}
+
+func cloneMeta(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneMetaValue(v)
+	}
+	return dst
+}
+
+func cloneMetaValue(v any) any {
+	switch x := v.(type) {
+	case []byte:
+		return bytes.Clone(x)
+	case []string:
+		return slices.Clone(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneMetaValue(item)
+		}
+		return out
+	case map[string]any:
+		return cloneMeta(x)
+	default:
+		return v
+	}
 }
 
 func (p *Packet) String() string {

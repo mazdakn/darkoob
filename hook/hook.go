@@ -249,6 +249,14 @@ func (f *Func) Run(ctx context.Context, hctx *Context) (Action, error) {
 	return f.fn(ctx, hctx)
 }
 
+// Registration pairs a hook event name with a Hook before attaching to a
+// Runner. Modules that accept hooks via functional options can store
+// []Registration and pass them to NewRunnerWith.
+type Registration struct {
+	Event string
+	Hook  Hook
+}
+
 // Runner manages hooks registered per event name on a module and executes them
 // sequentially in registration order. It is safe for concurrent use and
 // implements io.Closer to release any closable hooks.
@@ -273,6 +281,18 @@ func NewRunner(allowedEvents ...string) *Runner {
 		}
 	}
 	return r
+}
+
+// NewRunnerWith creates a Runner for allowedEvents and adds all registrations
+// in order, returning the first registration error encountered.
+func NewRunnerWith(allowedEvents []string, regs []Registration) (*Runner, error) {
+	r := NewRunner(allowedEvents...)
+	for _, reg := range regs {
+		if err := r.Add(reg.Event, reg.Hook); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 // Add appends h to the hook chain for event.

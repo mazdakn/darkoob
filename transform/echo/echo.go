@@ -7,28 +7,32 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // Option configures an Echo transformer.
-type Option func(*Echo)
+type Option func(*Echo) error
 
 // WithName sets the module name returned by Echo.Name.
 func WithName(name string) Option {
-	return func(e *Echo) {
-		if name != "" {
-			e.name = name
+	return func(e *Echo) error {
+		if name == "" {
+			return fmt.Errorf("echo name must not be empty")
 		}
+		e.name = name
+		return nil
 	}
 }
 
 // WithPrefix configures an optional byte prefix prepended to every echoed
 // packet's payload.
 func WithPrefix(prefix []byte) Option {
-	return func(e *Echo) {
+	return func(e *Echo) error {
 		e.prefix = bytes.Clone(prefix)
+		return nil
 	}
 }
 
@@ -43,14 +47,17 @@ type Echo struct {
 var _ module.Transformer = (*Echo)(nil)
 
 // New creates an Echo transformer with the supplied options.
-func New(opts ...Option) *Echo {
+func New(opts ...Option) (*Echo, error) {
 	e := &Echo{name: "echo"}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(e)
+		if opt == nil {
+			return nil, fmt.Errorf("echo option must not be nil")
+		}
+		if err := opt(e); err != nil {
+			return nil, err
 		}
 	}
-	return e
+	return e, nil
 }
 
 // Name returns the transformer's module name.
@@ -69,15 +76,7 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 	pkt.IngressIface, pkt.EgressIface = pkt.EgressIface, pkt.IngressIface
 
 	if len(e.prefix) > 0 {
-		out := make([]byte, len(e.prefix)+len(pkt.Payload))
-		copy(out, e.prefix)
-		copy(out[len(e.prefix):], pkt.Payload)
-		pkt.Payload = out
-		if pkt.Size == 0 {
-			pkt.Size = uint32(len(out))
-		} else {
-			pkt.Size += uint32(len(e.prefix))
-		}
+		pkt.SetPayload(slices.Concat(e.prefix, pkt.Payload))
 	}
 
 	return pkt, module.Continue, nil

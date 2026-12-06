@@ -11,8 +11,17 @@ import (
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
+func mustNewEcho(t *testing.T, opts ...echo.Option) *echo.Echo {
+	t.Helper()
+	e, err := echo.New(opts...)
+	if err != nil {
+		t.Fatalf("echo.New: %v", err)
+	}
+	return e
+}
+
 func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
-	e := echo.New()
+	e := mustNewEcho(t)
 	if e.Name() != "echo" {
 		t.Fatalf("Name() = %q; want echo", e.Name())
 	}
@@ -53,7 +62,7 @@ func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
 
 func TestEchoWithPrefixAndName(t *testing.T) {
 	prefix := []byte("echo:")
-	e := echo.New(
+	e := mustNewEcho(t,
 		echo.WithName("udp-echo"),
 		echo.WithPrefix(prefix),
 	)
@@ -81,14 +90,23 @@ func TestEchoWithPrefixAndName(t *testing.T) {
 }
 
 func TestEchoNilPacket(t *testing.T) {
-	e := echo.New()
+	e := mustNewEcho(t)
 	if _, act, err := e.Process(context.Background(), nil); err == nil || act != module.Drop {
 		t.Fatalf("Process(nil) = (%v, %v); want (Drop, error)", act, err)
 	}
 }
 
+func TestEchoOptionValidation(t *testing.T) {
+	if _, err := echo.New(nil); err == nil {
+		t.Fatal("echo.New(nil) expected error, got nil")
+	}
+	if _, err := echo.New(echo.WithName("")); err == nil {
+		t.Fatal("echo.New(WithName(\"\")) expected error, got nil")
+	}
+}
+
 func TestEchoConcurrent(t *testing.T) {
-	e := echo.New(echo.WithPrefix([]byte("re:")))
+	e := mustNewEcho(t, echo.WithPrefix([]byte("re:")))
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {

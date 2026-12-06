@@ -12,11 +12,14 @@ import (
 )
 
 func TestFilterTransformerProcess(t *testing.T) {
-	f := filter.New(
+	f, err := filter.New(
 		filter.WithFilterName("udp-guard"),
 		filter.WithDefaultAction(filter.Accept),
 		filter.WithTrace(true),
 	)
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
 	if f.Name() != "udp-guard" {
 		t.Fatalf("Name() = %q; want udp-guard", f.Name())
 	}
@@ -78,7 +81,10 @@ func TestFilterTransformerProcess(t *testing.T) {
 }
 
 func TestFilterDefaultDrop(t *testing.T) {
-	f := filter.New(filter.WithDefaultAction(filter.Drop))
+	f, err := filter.New(filter.WithDefaultAction(filter.Drop))
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
 	allowPort, _ := filter.NewRule(
 		filter.WithDstPort(53),
 		filter.WithAction(filter.Accept),
@@ -97,7 +103,10 @@ func TestFilterDefaultDrop(t *testing.T) {
 }
 
 func TestFilterConcurrentProcess(t *testing.T) {
-	f := filter.New()
+	f, err := filter.New()
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
 	rule, _ := filter.NewRule(
 		filter.WithProto(proto.UDP),
 		filter.WithAction(filter.Accept),

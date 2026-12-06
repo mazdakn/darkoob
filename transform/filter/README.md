@@ -93,7 +93,7 @@ Package `filter` provides a stateless, firewall-style `module.Transformer` that 
 ### Go
 
 ```go
-flt := filter.New(
+flt, err := filter.New(
 	filter.WithFilterName("ingress"),
 	filter.WithDefaultAction(filter.Accept),
 )

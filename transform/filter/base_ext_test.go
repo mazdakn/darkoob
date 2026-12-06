@@ -120,7 +120,10 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := filter.New()
+	engine, err := filter.New()
+	if err != nil {
+		t.Fatalf("filter.New unexpected error: %v", err)
+	}
 	for _, r := range []*filter.Rule{allowAdminWeb, allowDNS, dropAll} {
 		if err := engine.AddRule(r); err != nil {
 			t.Fatalf("AddRule(%s) unexpected error: %v", r.Name, err)
@@ -227,7 +230,10 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := filter.New()
+	engine, err := filter.New()
+	if err != nil {
+		t.Fatalf("filter.New unexpected error: %v", err)
+	}
 	if err := engine.AddRule(dropApp); err != nil {
 		t.Fatalf("AddRule(dropApp) unexpected error: %v", err)
 	}

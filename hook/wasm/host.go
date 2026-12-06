@@ -36,12 +36,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"math"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/conv"
 )
 
 type callStateKey struct{}
@@ -307,39 +307,12 @@ func encodeFieldBytes(v any) ([]byte, error) {
 }
 
 func toInt64(v any) (int64, bool) {
-	switch x := v.(type) {
-	case bool:
-		if x {
+	if b, ok := v.(bool); ok {
+		if b {
 			return 1, true
 		}
 		return 0, true
-	case int:
-		return int64(x), true
-	case int8:
-		return int64(x), true
-	case int16:
-		return int64(x), true
-	case int32:
-		return int64(x), true
-	case int64:
-		return x, true
-	case uint:
-		if uint64(x) > math.MaxInt64 {
-			return 0, false
-		}
-		return int64(x), true
-	case uint8:
-		return int64(x), true
-	case uint16:
-		return int64(x), true
-	case uint32:
-		return int64(x), true
-	case uint64:
-		if x > math.MaxInt64 {
-			return 0, false
-		}
-		return int64(x), true
-	default:
-		return 0, false
 	}
+	n, err := conv.ToInt64(v)
+	return n, err == nil
 }

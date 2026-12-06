@@ -206,11 +206,13 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 		return f.enqueue(ctx, chans[idx], pkt)
 	}
 
-	// Broadcast mode: clone for each branch so parallel goroutines never share
-	// mutable Payload slices or Meta maps.
-	for _, ch := range chans {
+	// Broadcast mode: clone for each branch except the last so parallel
+	// goroutines never share mutable Payload slices or Meta maps while avoiding
+	// an extra allocation on the final branch.
+	last := len(chans) - 1
+	for i, ch := range chans {
 		outPkt := pkt
-		if len(chans) > 1 {
+		if i < last {
 			outPkt = pkt.Clone()
 		}
 		if err := f.enqueue(ctx, ch, outPkt); err != nil {

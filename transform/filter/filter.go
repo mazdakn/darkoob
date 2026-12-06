@@ -26,32 +26,37 @@ type Result struct {
 }
 
 // Option configures a Filter during construction.
-type Option func(*Filter)
+type Option func(*Filter) error
 
 // WithFilterName sets the module name returned by Filter.Name.
 func WithFilterName(name string) Option {
-	return func(f *Filter) {
-		if name != "" {
-			f.name = name
+	return func(f *Filter) error {
+		if name == "" {
+			return fmt.Errorf("filter name must not be empty")
 		}
+		f.name = name
+		return nil
 	}
 }
 
 // WithDefaultAction configures the verdict applied by Filter.Process when no
 // rule matches (i.e. Evaluate returns Undecided). Defaults to Accept.
 func WithDefaultAction(action Action) Option {
-	return func(f *Filter) {
-		if action == Accept || action == Drop {
-			f.defaultAction = action
+	return func(f *Filter) error {
+		if err := action.Validate(); err != nil {
+			return fmt.Errorf("invalid default action: %w", err)
 		}
+		f.defaultAction = action
+		return nil
 	}
 }
 
 // WithTrace enables or disables attaching the rule evaluation trace to
 // pkt.Meta[TraceMetaKey] during Filter.Process.
 func WithTrace(enabled bool) Option {
-	return func(f *Filter) {
+	return func(f *Filter) error {
 		f.trace = enabled
+		return nil
 	}
 }
 
@@ -59,7 +64,7 @@ func WithTrace(enabled bool) Option {
 // implements module.Transformer.
 type Filter struct {
 	mu            sync.RWMutex
-	Rules         []*Rule
+	rules         []*Rule
 	name          string
 	defaultAction Action
 	trace         bool
@@ -69,17 +74,20 @@ var _ module.Transformer = (*Filter)(nil)
 
 // New creates a Filter with the given options. With no options it defaults to
 // name "filter" and a default action of Accept for unmatched packets.
-func New(opts ...Option) *Filter {
+func New(opts ...Option) (*Filter, error) {
 	f := &Filter{
 		name:          "filter",
 		defaultAction: Accept,
 	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(f)
+		if opt == nil {
+			return nil, fmt.Errorf("filter option must not be nil")
+		}
+		if err := opt(f); err != nil {
+			return nil, err
 		}
 	}
-	return f
+	return f, nil
 }
 
 // Name returns the transformer's module name.
@@ -87,29 +95,40 @@ func (f *Filter) Name() string {
 	return f.name
 }
 
+// Rules returns a snapshot copy of the filter's ordered rules.
+func (f *Filter) Rules() []*Rule {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return slices.Clone(f.rules)
+}
+
 // AddRule inserts r into the filter, maintaining ascending order by Rule.Order.
 // Unnamed rules (Rule.Name == "") are anonymous and may repeat; a non-empty
-// name must be unique within the filter.
+// name must be unique within the filter. The rule must have a valid Action
+// (Accept or Drop).
 func (f *Filter) AddRule(r *Rule) error {
 	if r == nil {
 		return fmt.Errorf("rule must not be nil")
+	}
+	if err := r.Action.Validate(); err != nil {
+		return fmt.Errorf("rule %q: %w", r.Name, err)
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if r.Name != "" {
-		for _, existing := range f.Rules {
+		for _, existing := range f.rules {
 			if existing.Name == r.Name {
 				return fmt.Errorf("rule %q already exists", r.Name)
 			}
 		}
 	}
 
-	i := sort.Search(len(f.Rules), func(i int) bool {
-		return f.Rules[i].Order > r.Order
+	i := sort.Search(len(f.rules), func(i int) bool {
+		return f.rules[i].Order > r.Order
 	})
-	f.Rules = slices.Insert(f.Rules, i, r)
+	f.rules = slices.Insert(f.rules, i, r)
 	return nil
 }
 
@@ -124,7 +143,7 @@ func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 	defer f.mu.RUnlock()
 
 	result := &Result{}
-	for _, r := range f.Rules {
+	for _, r := range f.rules {
 		result.Trace = append(result.Trace, r)
 		if r.match(pkt) && (r.Action == Accept || r.Action == Drop) {
 			result.Verdict = r.Action

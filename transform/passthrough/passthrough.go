@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -44,14 +45,9 @@ const EventPacket = "packet"
 // Option configures a passthrough Transformer.
 type Option func(*options) error
 
-type hookRegistration struct {
-	event string
-	h     hook.Hook
-}
-
 type options struct {
 	name  string
-	hooks []hookRegistration
+	hooks []hook.Registration
 }
 
 // WithName sets the transformer's module name.
@@ -75,7 +71,7 @@ func WithHook(event string, h hook.Hook) Option {
 		if h == nil {
 			return fmt.Errorf("passthrough hook for event %q must not be nil", event)
 		}
-		o.hooks = append(o.hooks, hookRegistration{event: event, h: h})
+		o.hooks = append(o.hooks, hook.Registration{Event: event, Hook: h})
 		return nil
 	}
 }
@@ -115,11 +111,9 @@ func New(opts ...Option) (*Transformer, error) {
 		}
 	}
 
-	runner := hook.NewRunner(EventPacket)
-	for _, reg := range o.hooks {
-		if err := runner.Add(reg.event, reg.h); err != nil {
-			return nil, fmt.Errorf("passthrough %q: %w", o.name, err)
-		}
+	runner, err := hook.NewRunnerWith([]string{EventPacket}, o.hooks)
+	if err != nil {
+		return nil, fmt.Errorf("passthrough %q: %w", o.name, err)
 	}
 
 	return &Transformer{
@@ -218,6 +212,10 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 		if err != nil {
 			return err
 		}
+		if s == "" {
+			pkt.Src = netip.AddrPort{}
+			return nil
+		}
 		ap, err := netip.ParseAddrPort(s)
 		if err != nil {
 			return fmt.Errorf("field %q: invalid address:port %q: %w", key, s, err)
@@ -228,21 +226,29 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 		if err != nil {
 			return err
 		}
+		if s == "" {
+			pkt.Src = netip.AddrPortFrom(netip.Addr{}, pkt.Src.Port())
+			return nil
+		}
 		ip, err := netip.ParseAddr(s)
 		if err != nil {
 			return fmt.Errorf("field %q: invalid IP %q: %w", key, s, err)
 		}
 		pkt.Src = netip.AddrPortFrom(ip, pkt.Src.Port())
 	case "src_port":
-		port, err := toUint16(key, val)
+		port, err := conv.ToUint16(val)
 		if err != nil {
-			return err
+			return fmt.Errorf("field %q: %w", key, err)
 		}
 		pkt.Src = netip.AddrPortFrom(pkt.Src.Addr(), port)
 	case "dst":
 		s, err := toString(key, val)
 		if err != nil {
 			return err
+		}
+		if s == "" {
+			pkt.Dst = netip.AddrPort{}
+			return nil
 		}
 		ap, err := netip.ParseAddrPort(s)
 		if err != nil {
@@ -254,15 +260,19 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 		if err != nil {
 			return err
 		}
+		if s == "" {
+			pkt.Dst = netip.AddrPortFrom(netip.Addr{}, pkt.Dst.Port())
+			return nil
+		}
 		ip, err := netip.ParseAddr(s)
 		if err != nil {
 			return fmt.Errorf("field %q: invalid IP %q: %w", key, s, err)
 		}
 		pkt.Dst = netip.AddrPortFrom(ip, pkt.Dst.Port())
 	case "dst_port":
-		port, err := toUint16(key, val)
+		port, err := conv.ToUint16(val)
 		if err != nil {
-			return err
+			return fmt.Errorf("field %q: %w", key, err)
 		}
 		pkt.Dst = netip.AddrPortFrom(pkt.Dst.Addr(), port)
 	case "proto":
@@ -280,9 +290,9 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 			}
 			pkt.Proto = pr
 		default:
-			n, err := toInt64(key, val)
+			n, err := conv.ToInt64(val)
 			if err != nil {
-				return err
+				return fmt.Errorf("field %q: %w", key, err)
 			}
 			if n < 0 || n > math.MaxUint8 {
 				return fmt.Errorf("field %q: value %d out of range [0, 255]", key, n)
@@ -294,11 +304,11 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 		if err != nil {
 			return err
 		}
-		updatePayload(pkt, raw)
+		pkt.SetPayload(raw)
 	case "size":
-		n, err := toUint32(key, val)
+		n, err := conv.ToUint32(val)
 		if err != nil {
-			return err
+			return fmt.Errorf("field %q: %w", key, err)
 		}
 		pkt.Size = n
 	case "ingress_iface":
@@ -319,25 +329,10 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 			return err
 		}
 		pkt.Name = s
+	default:
+		return fmt.Errorf("unknown field %q", key)
 	}
 	return nil
-}
-
-func updatePayload(pkt *packet.Packet, newPayload []byte) {
-	oldLen := len(pkt.Payload)
-	pkt.Payload = newPayload
-	if pkt.Size == 0 {
-		pkt.Size = uint32(len(newPayload))
-		return
-	}
-	adjusted := int64(pkt.Size) + int64(len(newPayload)-oldLen)
-	if adjusted < int64(len(newPayload)) {
-		adjusted = int64(len(newPayload))
-	}
-	if adjusted > math.MaxUint32 {
-		adjusted = math.MaxUint32
-	}
-	pkt.Size = uint32(adjusted)
 }
 
 func addrPortString(ap netip.AddrPort) string {
@@ -379,59 +374,4 @@ func toBytes(field string, val any) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("field %q: expected string or bytes, got %T", field, val)
 	}
-}
-
-func toInt64(field string, val any) (int64, error) {
-	switch v := val.(type) {
-	case int:
-		return int64(v), nil
-	case int8:
-		return int64(v), nil
-	case int16:
-		return int64(v), nil
-	case int32:
-		return int64(v), nil
-	case int64:
-		return v, nil
-	case uint:
-		if uint64(v) > math.MaxInt64 {
-			return 0, fmt.Errorf("field %q: value %d overflows int64", field, v)
-		}
-		return int64(v), nil
-	case uint8:
-		return int64(v), nil
-	case uint16:
-		return int64(v), nil
-	case uint32:
-		return int64(v), nil
-	case uint64:
-		if v > math.MaxInt64 {
-			return 0, fmt.Errorf("field %q: value %d overflows int64", field, v)
-		}
-		return int64(v), nil
-	default:
-		return 0, fmt.Errorf("field %q: expected integer, got %T", field, val)
-	}
-}
-
-func toUint16(field string, val any) (uint16, error) {
-	n, err := toInt64(field, val)
-	if err != nil {
-		return 0, err
-	}
-	if n < 0 || n > math.MaxUint16 {
-		return 0, fmt.Errorf("field %q: value %d out of range [0, 65535]", field, n)
-	}
-	return uint16(n), nil
-}
-
-func toUint32(field string, val any) (uint32, error) {
-	n, err := toInt64(field, val)
-	if err != nil {
-		return 0, err
-	}
-	if n < 0 || n > math.MaxUint32 {
-		return 0, fmt.Errorf("field %q: value %d out of uint32 range", field, n)
-	}
-	return uint32(n), nil
 }

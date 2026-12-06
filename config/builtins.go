@@ -11,6 +11,7 @@ import (
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
+	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
@@ -157,7 +158,7 @@ func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (modu
 		opts = append(opts, echo.WithPrefix([]byte(prefix)))
 	}
 
-	return echo.New(opts...), nil
+	return echo.New(opts...)
 }
 
 func buildPassthroughTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
@@ -271,7 +272,10 @@ func buildFilterTransform(ctx BuildContext, name string, cfg map[string]any) (mo
 		opts = append(opts, filter.WithTrace(trace))
 	}
 
-	f := filter.New(opts...)
+	f, err := filter.New(opts...)
+	if err != nil {
+		return nil, err
+	}
 
 	if rawRules, exists := cfg["rules"]; exists && rawRules != nil {
 		ruleMaps, err := toMapSlice(rawRules)
@@ -506,41 +510,11 @@ func optInt(cfg map[string]any, key string) (int, bool, error) {
 	if !ok || v == nil {
 		return 0, false, nil
 	}
-	n, err := toInt(v)
+	n, err := conv.ToInt(v)
 	if err != nil {
 		return 0, false, fmt.Errorf("%s: %w", key, err)
 	}
 	return n, true, nil
-}
-
-func toInt(v any) (int, error) {
-	switch n := v.(type) {
-	case int:
-		return n, nil
-	case int64:
-		return int(n), nil
-	case int32:
-		return int(n), nil
-	case uint:
-		if n > math.MaxInt {
-			return 0, fmt.Errorf("integer overflow: %d", n)
-		}
-		return int(n), nil
-	case uint64:
-		if n > math.MaxInt {
-			return 0, fmt.Errorf("integer overflow: %d", n)
-		}
-		return int(n), nil
-	case uint16:
-		return int(n), nil
-	case float64:
-		if math.Trunc(n) != n {
-			return 0, fmt.Errorf("must be an integer, got %v", n)
-		}
-		return int(n), nil
-	default:
-		return 0, fmt.Errorf("must be an integer, got %T", v)
-	}
 }
 
 func optDuration(cfg map[string]any, key string) (time.Duration, bool, error) {
@@ -612,7 +586,7 @@ func optPortList(cfg map[string]any, key string) ([]uint16, bool, error) {
 		return nil, false, nil
 	}
 	parseOne := func(elem any) (uint16, error) {
-		n, err := toInt(elem)
+		n, err := conv.ToInt(elem)
 		if err != nil {
 			return 0, err
 		}
@@ -664,7 +638,7 @@ func optProtoList(cfg map[string]any, key string) ([]proto.Proto, bool, error) {
 		case string:
 			return proto.Parse(p)
 		case int, int64, uint16, float64:
-			n, err := toInt(p)
+			n, err := conv.ToInt(p)
 			if err != nil {
 				return 0, err
 			}

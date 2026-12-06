@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -44,11 +45,6 @@ const (
 // Option configures a Server.
 type Option func(*config) error
 
-type hookRegistration struct {
-	event string
-	h     hook.Hook
-}
-
 type config struct {
 	name          string
 	listenAddr    string
@@ -56,7 +52,7 @@ type config struct {
 	readBuf       int
 	workers       int
 	clientTimeout time.Duration
-	hooks         []hookRegistration
+	hooks         []hook.Registration
 	logger        *slog.Logger
 }
 
@@ -142,7 +138,7 @@ func WithHook(event string, h hook.Hook) Option {
 		if h == nil {
 			return fmt.Errorf("udpserver hook for event %q must not be nil", event)
 		}
-		c.hooks = append(c.hooks, hookRegistration{event: event, h: h})
+		c.hooks = append(c.hooks, hook.Registration{Event: event, Hook: h})
 		return nil
 	}
 }
@@ -212,11 +208,9 @@ func New(opts ...Option) (*Server, error) {
 		}
 	}
 
-	runner := hook.NewRunner(EventClientAccept)
-	for _, reg := range cfg.hooks {
-		if err := runner.Add(reg.event, reg.h); err != nil {
-			return nil, fmt.Errorf("udpserver %q: %w", cfg.name, err)
-		}
+	runner, err := hook.NewRunnerWith([]string{EventClientAccept}, cfg.hooks)
+	if err != nil {
+		return nil, fmt.Errorf("udpserver %q: %w", cfg.name, err)
 	}
 
 	var conns []*net.UDPConn
@@ -233,7 +227,7 @@ func New(opts ...Option) (*Server, error) {
 		}
 	}
 
-	localAP := normalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())
+	localAP := netutil.NormalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())
 
 	return &Server{
 		name:          cfg.name,
@@ -343,7 +337,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			return fmt.Errorf("udpserver %q read: %w", s.name, err)
 		}
 
-		src := normalizeAddrPort(clientAddr)
+		src := netutil.NormalizeAddrPort(clientAddr)
 		payload := make([]byte, n)
 		copy(payload, buf[:n])
 
@@ -379,11 +373,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			Proto:   proto.UDP,
 			Payload: payload,
 			Size:    uint32(n),
-		}
-		if len(clientMeta) > 0 {
-			for k, v := range hook.CloneMap(clientMeta) {
-				pkt.SetMeta(k, v)
-			}
+			Meta:    hook.CloneMap(clientMeta),
 		}
 
 		if err := emit(ctx, pkt); err != nil {
@@ -521,10 +511,6 @@ func (r *replyOutput) Write(_ context.Context, pkt *packet.Packet) error {
 		idx := r.server.replyIdx.Add(1) % uint64(len(r.server.conns))
 		conn = r.server.conns[idx]
 	}
-	_, err := conn.WriteToUDPAddrPort(pkt.Payload, normalizeAddrPort(pkt.Dst))
+	_, err := conn.WriteToUDPAddrPort(pkt.Payload, netutil.NormalizeAddrPort(pkt.Dst))
 	return err
-}
-
-func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }

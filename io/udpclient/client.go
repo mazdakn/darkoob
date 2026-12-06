@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -198,7 +199,7 @@ func New(opts ...Option) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.remoteAddr, err)
 		}
-		remoteAP = normalizeAddrPort(addr.AddrPort())
+		remoteAP = netutil.NormalizeAddrPort(addr.AddrPort())
 	} else if !cfg.usePacketDst {
 		return nil, fmt.Errorf("udpclient requires WithRemoteAddr or WithUsePacketDst(true)")
 	}
@@ -253,7 +254,7 @@ func (c *Client) Write(_ context.Context, pkt *packet.Packet) error {
 		return fmt.Errorf("udpclient %q: bidirectional mode requires valid pkt.Src", c.name)
 	}
 
-	sess, err := c.getOrCreateSession(normalizeAddrPort(pkt.Src))
+	sess, err := c.getOrCreateSession(netutil.NormalizeAddrPort(pkt.Src))
 	if err != nil {
 		return err
 	}
@@ -322,7 +323,7 @@ func (c *Client) Close() error {
 
 func (c *Client) resolveTarget(pkt *packet.Packet) (netip.AddrPort, error) {
 	if c.usePacketDst && pkt.Dst.IsValid() {
-		return normalizeAddrPort(pkt.Dst), nil
+		return netutil.NormalizeAddrPort(pkt.Dst), nil
 	}
 	if c.remoteAddr.IsValid() {
 		return c.remoteAddr, nil
@@ -407,7 +408,7 @@ func (c *Client) readUpstreamLoop(sess *udpSession) {
 		copy(payload, buf[:n])
 
 		pkt := &packet.Packet{
-			Src:     normalizeAddrPort(remoteAddr),
+			Src:     netutil.NormalizeAddrPort(remoteAddr),
 			Dst:     sess.clientAddr,
 			Proto:   proto.UDP,
 			Payload: payload,
@@ -487,8 +488,4 @@ func (r *replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
 			}
 		}
 	}
-}
-
-func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }

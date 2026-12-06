@@ -56,7 +56,7 @@ Package `echo` provides a `module.Transformer` that turns incoming packets aroun
 ### Go
 
 ```go
-tx := echo.New(
+tx, err := echo.New(
 	echo.WithName("echo"),
 	echo.WithPrefix([]byte("echo:")),
 )

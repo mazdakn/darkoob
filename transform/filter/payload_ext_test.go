@@ -31,7 +31,10 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := filter.New()
+	engine, err := filter.New()
+	if err != nil {
+		t.Fatalf("filter.New unexpected error: %v", err)
+	}
 	if err := engine.AddRule(allowAPIKey); err != nil {
 		t.Fatalf("AddRule(allowAPIKey) unexpected error: %v", err)
 	}

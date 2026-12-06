@@ -43,7 +43,7 @@ Package `passthrough` provides a no-op `module.Transformer` that forwards packet
 - **Fast path**: If no `"packet"` hooks are registered, `Process` returns `(pkt, module.Continue, nil)` immediately without allocating a hook context.
 - **Hook execution (`EventPacket = "packet"`)**: Registered hooks run sequentially in registration order against a shared `*hook.Context`.
   - Returning `hook.Deny` (or an error) stops hook evaluation immediately and drops the packet (`module.Drop`).
-  - When all hooks return `hook.Allow`, any fields modified via `Context.SetField` are validated and applied back onto `pkt` in write order, and `Context.Meta` is synced back to `pkt.Meta`.
+  - When all hooks return `hook.Allow`, any fields modified via `Context.SetField` are validated and applied back onto `pkt` in write order (unknown field names fail with an error), and `Context.Meta` is synced back to `pkt.Meta`.
 - **Payload & size updates**: Updating `"payload"` automatically adjusts `pkt.Size` by the payload length delta (or sets it to `len(newPayload)` if `pkt.Size == 0`). Setting `"size"` explicitly overrides `pkt.Size`.
 - **Lifecycle & concurrency**: Implements `module.Transformer`, `hook.Hookable`, and `io.Closer` (closing any closable hooks such as Wasm runtimes). Safe for concurrent use.
 

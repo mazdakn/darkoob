@@ -29,18 +29,39 @@ func newRule(opts ...RuleOption) *Rule {
 	return r
 }
 
+func mustNewFilter(t *testing.T, opts ...Option) *Filter {
+	t.Helper()
+	f, err := New(opts...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return f
+}
+
 func TestNew(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	if engine == nil {
 		t.Fatal("New() returned nil engine")
 	}
-	if engine.Rules != nil {
-		t.Errorf("engine.Rules = %v; want nil", engine.Rules)
+	if rules := engine.Rules(); rules != nil {
+		t.Errorf("engine.Rules() = %v; want nil", rules)
+	}
+}
+
+func TestNewOptionValidation(t *testing.T) {
+	if _, err := New(nil); err == nil {
+		t.Fatal("New(nil) expected error, got nil")
+	}
+	if _, err := New(WithFilterName("")); err == nil {
+		t.Fatal("New(WithFilterName(\"\")) expected error, got nil")
+	}
+	if _, err := New(WithDefaultAction(Undecided)); err == nil {
+		t.Fatal("New(WithDefaultAction(Undecided)) expected error, got nil")
 	}
 }
 
 func TestAddRuleSortAscending(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 
 	rule1 := newRule(WithName("rule1"), WithOrder(10), WithAction(Accept))
 	rule2 := newRule(WithName("rule2"), WithOrder(30), WithAction(Accept))
@@ -56,22 +77,29 @@ func TestAddRuleSortAscending(t *testing.T) {
 		t.Fatalf("AddRule(rule3) unexpected error: %v", err)
 	}
 
-	if len(engine.Rules) != 3 {
-		t.Fatalf("len(engine.Rules) = %d; want 3", len(engine.Rules))
+	rules := engine.Rules()
+	if len(rules) != 3 {
+		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
 	}
-	if engine.Rules[0].Order != 10 {
-		t.Errorf("engine.Rules[0].Order = %d; want 10", engine.Rules[0].Order)
+	if rules[0].Order != 10 {
+		t.Errorf("rules[0].Order = %d; want 10", rules[0].Order)
 	}
-	if engine.Rules[1].Order != 20 {
-		t.Errorf("engine.Rules[1].Order = %d; want 20", engine.Rules[1].Order)
+	if rules[1].Order != 20 {
+		t.Errorf("rules[1].Order = %d; want 20", rules[1].Order)
 	}
-	if engine.Rules[2].Order != 30 {
-		t.Errorf("engine.Rules[2].Order = %d; want 30", engine.Rules[2].Order)
+	if rules[2].Order != 30 {
+		t.Errorf("rules[2].Order = %d; want 30", rules[2].Order)
+	}
+
+	// Mutating the returned snapshot must not affect the filter.
+	rules[0] = nil
+	if engine.Rules()[0] == nil {
+		t.Error("mutating Rules() snapshot affected Filter internal slice")
 	}
 }
 
 func TestAddRuleSortStableForEqualOrders(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 
 	rule1 := newRule(WithName("rule1"), WithAction(Accept))
 	rule2 := newRule(WithName("rule2"), WithAction(Drop))
@@ -87,29 +115,38 @@ func TestAddRuleSortStableForEqualOrders(t *testing.T) {
 		t.Fatalf("AddRule(rule3) unexpected error: %v", err)
 	}
 
-	if len(engine.Rules) != 3 {
-		t.Fatalf("len(engine.Rules) = %d; want 3", len(engine.Rules))
+	rules := engine.Rules()
+	if len(rules) != 3 {
+		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
 	}
-	if engine.Rules[0].Name != "rule1" {
-		t.Errorf("engine.Rules[0].Name = %q; want rule1", engine.Rules[0].Name)
+	if rules[0].Name != "rule1" {
+		t.Errorf("rules[0].Name = %q; want rule1", rules[0].Name)
 	}
-	if engine.Rules[1].Name != "rule2" {
-		t.Errorf("engine.Rules[1].Name = %q; want rule2", engine.Rules[1].Name)
+	if rules[1].Name != "rule2" {
+		t.Errorf("rules[1].Name = %q; want rule2", rules[1].Name)
 	}
-	if engine.Rules[2].Name != "rule3" {
-		t.Errorf("engine.Rules[2].Name = %q; want rule3", engine.Rules[2].Name)
+	if rules[2].Name != "rule3" {
+		t.Errorf("rules[2].Name = %q; want rule3", rules[2].Name)
 	}
 }
 
 func TestAddRuleNilFails(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	if err := engine.AddRule(nil); err == nil {
 		t.Fatal("AddRule(nil) expected error, got nil")
 	}
 }
 
+func TestAddRuleUndecidedActionFails(t *testing.T) {
+	engine := mustNewFilter(t)
+	r := newRule(WithName("no-action"), WithProto(proto.UDP))
+	if err := engine.AddRule(r); err == nil {
+		t.Fatal("AddRule with Undecided action expected error, got nil")
+	}
+}
+
 func TestAddRuleDuplicateNameFails(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	rule1 := newRule(WithName("dup"), WithAction(Accept))
 	rule2 := newRule(WithName("dup"), WithAction(Drop))
 
@@ -119,13 +156,13 @@ func TestAddRuleDuplicateNameFails(t *testing.T) {
 	if err := engine.AddRule(rule2); err == nil {
 		t.Fatal("AddRule(rule2) expected error for duplicate name, got nil")
 	}
-	if len(engine.Rules) != 1 {
-		t.Errorf("len(engine.Rules) = %d; want 1", len(engine.Rules))
+	if len(engine.Rules()) != 1 {
+		t.Errorf("len(engine.Rules()) = %d; want 1", len(engine.Rules()))
 	}
 }
 
 func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	rule1 := newRule(WithAction(Accept))
 	rule2 := newRule(WithAction(Drop))
 
@@ -135,13 +172,13 @@ func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
 	if err := engine.AddRule(rule2); err != nil {
 		t.Fatalf("AddRule(rule2) unexpected error: %v", err)
 	}
-	if len(engine.Rules) != 2 {
-		t.Errorf("len(engine.Rules) = %d; want 2", len(engine.Rules))
+	if len(engine.Rules()) != 2 {
+		t.Errorf("len(engine.Rules()) = %d; want 2", len(engine.Rules()))
 	}
 }
 
 func TestEvaluateNilPacketFails(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	result, err := engine.Evaluate(nil)
 	if err == nil {
 		t.Fatal("Evaluate(nil) expected error, got nil")
@@ -152,7 +189,7 @@ func TestEvaluateNilPacketFails(t *testing.T) {
 }
 
 func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 
 	highOrderDrop := newRule(WithName("high-drop"), WithOrder(100), WithAction(Drop),
 		WithProto(proto.TCP), WithDstPort(80))
@@ -184,7 +221,7 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 }
 
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	if err := engine.AddRule(newRule(
 		WithName("allow-https"),
 		WithProto(proto.TCP),
@@ -213,7 +250,7 @@ func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 }
 
 func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
-	engine := New()
+	engine := mustNewFilter(t)
 	pkt := mustNewPacket(t, packet.WithSrcAddr("10.0.0.1"), packet.WithDstAddr("1.1.1.1"))
 	result, err := engine.Evaluate(pkt)
 	if err != nil {
