@@ -325,3 +325,93 @@ func TestRunnerConcurrency(t *testing.T) {
 		t.Fatalf("calls = %d; want 800", calls.Load())
 	}
 }
+
+func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
+	// Nil Event builders must be safe no-ops.
+	var nilEv *hook.Event
+	if nilEv.WithField("k", "v") != nil || nilEv.WithFields(map[string]any{"k": "v"}) != nil || nilEv.WithMeta(map[string]any{"k": "v"}) != nil {
+		t.Fatal("nil Event With* builders must return nil")
+	}
+
+	// WritableFields containing only empty strings must NOT flip to unrestricted.
+	emptyAllow := hook.NewEvent(hook.EventSpec{
+		Name:           "ev",
+		Capabilities:   hook.CapWrite,
+		WritableFields: []string{""},
+	}, "m").Context()
+	if wf := emptyAllow.WritableFields(); wf == nil || len(wf) != 0 {
+		t.Fatalf("WritableFields() = %#v; want non-nil empty slice", wf)
+	}
+	if err := emptyAllow.SetField("payload", "x"); !errors.Is(err, hook.ErrCapabilityDenied) {
+		t.Fatalf("SetField on empty allowlist = %v; want ErrCapabilityDenied", err)
+	}
+
+	// Disjoint WritableFields intersection between Event and Runner yields non-nil empty [].
+	r := hook.NewRunner(hook.EventSpec{
+		Name:           "packet",
+		Capabilities:   hook.CapAll,
+		WritableFields: []string{"payload"},
+	})
+	var seenWF []string
+	var sawNonNil bool
+	_ = r.Add("packet", hook.NewFunc("check-wf", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		seenWF = hctx.WritableFields()
+		sawNonNil = seenWF != nil
+		if err := hctx.SetField("payload", "x"); !errors.Is(err, hook.ErrCapabilityDenied) {
+			return hook.Deny, errors.New("expected ErrCapabilityDenied on disjoint intersection")
+		}
+		return hook.Allow, nil
+	}))
+	disjointEv := hook.NewEvent(hook.EventSpec{
+		Name:           "packet",
+		Capabilities:   hook.CapAll,
+		WritableFields: []string{"src"},
+	}, "tx")
+	if act, err := r.Run(context.Background(), disjointEv); err != nil || act != hook.Allow {
+		t.Fatalf("Run disjoint = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if !sawNonNil || len(seenWF) != 0 {
+		t.Fatalf("disjoint WritableFields() = %#v; want non-nil empty []string{}", seenWF)
+	}
+
+	// hook.Restrict attenuates per-hook capabilities, cannot escalate, and deduplicates Close.
+	shared := &closableHook{name: "shared"}
+	r2 := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll})
+	_ = r2.Add("packet", hook.Restrict(hook.Restrict(hook.NewFunc("audit", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		if hctx.Capabilities() != hook.CapRead {
+			t.Errorf("restricted caps = %v; want read", hctx.Capabilities())
+		}
+		if err := hctx.SetField("payload", "x"); !errors.Is(err, hook.ErrCapabilityDenied) {
+			return hook.Deny, errors.New("expected write denied")
+		}
+		return hook.Allow, nil
+	}), hook.CapRead), hook.CapAll))
+	_ = r2.Add("packet", hook.Restrict(shared, hook.CapRead))
+	_ = r2.Add("packet", hook.Restrict(shared, hook.CapMeta))
+
+	ev, err := r2.NewEvent("packet", "tx")
+	if err != nil {
+		t.Fatalf("Runner.NewEvent: %v", err)
+	}
+	if act, err := r2.Run(context.Background(), ev); err != nil || act != hook.Allow {
+		t.Fatalf("Run restricted = (%v, %v); want (Allow, nil)", act, err)
+	}
+
+	// Restricted hook returning Deny without CapVerdict fails with ErrCapabilityDenied.
+	r3 := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll})
+	_ = r3.Add("packet", hook.Restrict(hook.NewFunc("deny-attempt", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+		return hook.Deny, nil
+	}), hook.CapRead))
+	ev3, _ := r3.NewEvent("packet", "tx")
+	if act, err := r3.Run(context.Background(), ev3); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("restricted deny = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Closing r2 closes shared underlying hook exactly once despite two Restrict wrappers.
+	if err := r2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if shared.closed.Load() != 1 {
+		t.Fatalf("shared.closed = %d; want 1", shared.closed.Load())
+	}
+}

@@ -62,6 +62,17 @@ func (s *callState) recordCapErr(err error) {
 	}
 }
 
+func (s *callState) requireCap(required hook.Capability) bool {
+	if s == nil || s.hctx == nil {
+		return false
+	}
+	if !s.hctx.HasCapability(required) {
+		s.recordCapErr(hook.DeniedError(required, s.hctx.Event()))
+		return false
+	}
+	return true
+}
+
 func withCallState(ctx context.Context, st *callState) context.Context {
 	return context.WithValue(ctx, callStateKey{}, st)
 }
@@ -127,11 +138,7 @@ func hostHasCap(ctx context.Context, mod api.Module, ptr, length uint32) int32 {
 
 func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
-		return -1
-	}
-	if !st.hctx.HasCapability(hook.CapRead) {
-		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
+	if !st.requireCap(hook.CapRead) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -146,11 +153,7 @@ func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 
 
 func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
-		return -1
-	}
-	if !st.hctx.HasCapability(hook.CapRead) {
-		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
+	if !st.requireCap(hook.CapRead) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -170,11 +173,7 @@ func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap ui
 
 func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int64 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
-		return -1
-	}
-	if !st.hctx.HasCapability(hook.CapRead) {
-		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
+	if !st.requireCap(hook.CapRead) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -194,7 +193,7 @@ func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int
 
 func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
+	if !st.requireCap(hook.CapWrite) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -214,7 +213,7 @@ func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen ui
 
 func hostSetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32, val int64) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
+	if !st.requireCap(hook.CapWrite) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -257,11 +256,7 @@ func hostGetContextJSON(ctx context.Context, mod api.Module, ptr, capacity uint3
 
 func hostGetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
-		return -1
-	}
-	if !st.hctx.HasCapability(hook.CapRead) {
-		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
+	if !st.requireCap(hook.CapRead) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -281,7 +276,7 @@ func hostGetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uin
 
 func hostSetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
+	if !st.requireCap(hook.CapMeta) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -301,7 +296,7 @@ func hostSetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uin
 
 func hostDelMeta(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
 	st := getCallState(ctx)
-	if st == nil || st.hctx == nil {
+	if !st.requireCap(hook.CapMeta) {
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)

@@ -4,15 +4,15 @@
 // Any module (I/O, Transformer, etc.) can hold a *Runner configured with
 // EventSpec declarations that define each hookable event point and the exact
 // Capabilities granted to hooks invoked for that event (for example,
-// udpserver's "client_accept" grants read-only field access + metadata
-// read/write + deny + log, whereas passthrough's "packet" additionally grants
-// write access to packet fields).
+// udpserver's "client_accept" grants CapRead | CapMeta | CapVerdict, whereas
+// passthrough's "packet" grants CapAll with an explicit WritableFields
+// allowlist). Individual hooks may be further attenuated with Restrict.
 //
 // Modules build a host-owned *Event with initial fields and metadata, invoke
 // registered hooks (Go functions, Starlark scripts, or WebAssembly modules) via
 // Runner.Run, and inspect the resulting Action, changed fields, and metadata.
 // Hooks only receive a capability-scoped *Context and cannot perform operations
-// or access data outside the event's granted capabilities.
+// or access data outside their granted capabilities.
 package hook
 
 import (
@@ -50,42 +50,55 @@ func (a Action) String() string {
 	}
 }
 
+type compiledSpec struct {
+	spec        EventSpec
+	writableSet map[string]bool
+	writableAll bool
+}
+
+func compileEventSpec(spec EventSpec) *compiledSpec {
+	cloned := spec.Clone()
+	cs := &compiledSpec{
+		spec:        cloned,
+		writableAll: len(cloned.WritableFields) == 0,
+	}
+	if !cs.writableAll {
+		cs.writableSet = make(map[string]bool, len(cloned.WritableFields))
+		for _, k := range cloned.WritableFields {
+			if k != "" {
+				cs.writableSet[k] = true
+			}
+		}
+	}
+	return cs
+}
+
 // Event is the host-owned event invocation built by a module before invoking
 // hooks and inspected afterward to read changed fields and metadata. Hooks
 // never receive *Event directly; instead they receive a capability-restricted
 // *Context view via Event.Context().
 type Event struct {
-	spec        EventSpec
+	compiled    *compiledSpec
 	module      string
 	fields      map[string]any
 	meta        map[string]any
 	changedKeys []string
-	writableSet map[string]bool
 }
 
 // NewEvent constructs a host-owned Event for spec and moduleName.
 func NewEvent(spec EventSpec, moduleName string) *Event {
-	ev := &Event{
-		spec:   spec.Clone(),
-		module: moduleName,
+	return &Event{
+		compiled: compileEventSpec(spec),
+		module:   moduleName,
 	}
-	if len(ev.spec.WritableFields) > 0 {
-		ev.writableSet = make(map[string]bool, len(ev.spec.WritableFields))
-		for _, k := range ev.spec.WritableFields {
-			if k != "" {
-				ev.writableSet[k] = true
-			}
-		}
-	}
-	return ev
 }
 
 // Event returns the event name.
 func (e *Event) Event() string {
-	if e == nil {
+	if e == nil || e.compiled == nil {
 		return ""
 	}
-	return e.spec.Name
+	return e.compiled.spec.Name
 }
 
 // Module returns the originating module name.
@@ -98,15 +111,18 @@ func (e *Event) Module() string {
 
 // Spec returns a copy of the event's capability specification.
 func (e *Event) Spec() EventSpec {
-	if e == nil {
+	if e == nil || e.compiled == nil {
 		return EventSpec{}
 	}
-	return e.spec.Clone()
+	return e.compiled.spec.Clone()
 }
 
 // WithField sets an initial module-provided field and returns e for chaining.
 // Initial fields are not recorded in ChangedKeys.
 func (e *Event) WithField(key string, val any) *Event {
+	if e == nil {
+		return nil
+	}
 	if e.fields == nil {
 		e.fields = make(map[string]any)
 	}
@@ -117,7 +133,7 @@ func (e *Event) WithField(key string, val any) *Event {
 // WithFields copies all entries from fields into the event's initial fields and
 // returns e for chaining. Initial fields are not recorded in ChangedKeys.
 func (e *Event) WithFields(fields map[string]any) *Event {
-	if len(fields) == 0 {
+	if e == nil || len(fields) == 0 {
 		return e
 	}
 	if e.fields == nil {
@@ -130,6 +146,9 @@ func (e *Event) WithFields(fields map[string]any) *Event {
 // WithMeta seeds the event's initial metadata with a deep copy of meta and
 // returns e for chaining.
 func (e *Event) WithMeta(meta map[string]any) *Event {
+	if e == nil {
+		return nil
+	}
 	if len(meta) == 0 {
 		e.meta = nil
 		return e
@@ -195,52 +214,67 @@ func (e *Event) Clone() *Event {
 	if e == nil {
 		return nil
 	}
-	cp := NewEvent(e.spec, e.module)
-	cp.fields = CloneMap(e.fields)
-	cp.meta = CloneMap(e.meta)
-	cp.changedKeys = slices.Clone(e.changedKeys)
-	return cp
+	return &Event{
+		compiled:    e.compiled,
+		module:      e.module,
+		fields:      CloneMap(e.fields),
+		meta:        CloneMap(e.meta),
+		changedKeys: slices.Clone(e.changedKeys),
+	}
 }
 
 // Context returns a capability-scoped *Context view backed by e, suitable for
 // passing to Hook.Run.
 func (e *Event) Context() *Context {
-	if e == nil {
+	if e == nil || e.compiled == nil {
 		return nil
 	}
 	return &Context{
 		ev:          e,
-		caps:        e.spec.Capabilities,
-		writableSet: e.writableSet,
-		writableAll: len(e.writableSet) == 0,
+		caps:        e.compiled.spec.Capabilities,
+		writableSet: e.compiled.writableSet,
+		writableAll: e.compiled.writableAll,
 	}
 }
 
-func (e *Event) restrictedContext(spec EventSpec) *Context {
-	caps := e.spec.Capabilities & spec.Capabilities
+func (e *Event) restrictedContext(cs *compiledSpec) *Context {
+	// Fast path: event was created via Runner.NewEvent using the exact same
+	// pre-compiled spec, avoiding any map allocations.
+	if e.compiled == cs {
+		return &Context{
+			ev:          e,
+			caps:        cs.spec.Capabilities,
+			writableSet: cs.writableSet,
+			writableAll: cs.writableAll,
+		}
+	}
+
+	caps := e.compiled.spec.Capabilities & cs.spec.Capabilities
+
 	var writableSet map[string]bool
-	writableAll := true
+	var writableAll bool
 
 	switch {
-	case len(e.writableSet) > 0 && len(spec.WritableFields) > 0:
+	case e.compiled.writableAll && cs.writableAll:
+		writableAll = true
+	case e.compiled.writableAll:
 		writableAll = false
-		writableSet = make(map[string]bool)
-		for _, k := range spec.WritableFields {
-			if e.writableSet[k] {
-				writableSet[k] = true
+		writableSet = cs.writableSet
+	case cs.writableAll:
+		writableAll = false
+		writableSet = e.compiled.writableSet
+	default:
+		writableAll = false
+		if slices.Equal(e.compiled.spec.WritableFields, cs.spec.WritableFields) {
+			writableSet = cs.writableSet
+		} else {
+			writableSet = make(map[string]bool)
+			for k := range cs.writableSet {
+				if e.compiled.writableSet[k] {
+					writableSet[k] = true
+				}
 			}
 		}
-	case len(spec.WritableFields) > 0:
-		writableAll = false
-		writableSet = make(map[string]bool, len(spec.WritableFields))
-		for _, k := range spec.WritableFields {
-			if k != "" {
-				writableSet[k] = true
-			}
-		}
-	case len(e.writableSet) > 0:
-		writableAll = false
-		writableSet = e.writableSet
 	}
 
 	return &Context{
@@ -272,12 +306,26 @@ type Context struct {
 	writableAll bool
 }
 
+// Restrict returns a narrower Context whose capabilities are intersected with
+// maxCaps. Restrict can only attenuate privileges and never escalate them.
+func (c *Context) Restrict(maxCaps Capability) *Context {
+	if c == nil {
+		return nil
+	}
+	return &Context{
+		ev:          c.ev,
+		caps:        c.caps & maxCaps,
+		writableSet: c.writableSet,
+		writableAll: c.writableAll,
+	}
+}
+
 // Event returns the event name. Always permitted.
 func (c *Context) Event() string {
 	if c == nil || c.ev == nil {
 		return ""
 	}
-	return c.ev.spec.Name
+	return c.ev.Event()
 }
 
 // Module returns the originating module name. Always permitted.
@@ -315,12 +363,16 @@ func (c *Context) CanWriteField(key string) bool {
 	return c.writableSet[key]
 }
 
-// WritableFields returns the sorted list of explicitly writable field keys when
-// a field allowlist is active, or nil when CapWrite is not granted or all
-// fields are writable.
+// WritableFields returns the sorted list of writable field keys when a field
+// allowlist is active (returning a non-nil empty slice when the allowlist
+// permits no fields), or nil when CapWrite is not granted or all fields are
+// writable.
 func (c *Context) WritableFields() []string {
-	if c == nil || !c.caps.Has(CapWrite) || c.writableAll || len(c.writableSet) == 0 {
+	if c == nil || !c.caps.Has(CapWrite) || c.writableAll {
 		return nil
+	}
+	if len(c.writableSet) == 0 {
+		return []string{}
 	}
 	return slices.Sorted(maps.Keys(c.writableSet))
 }
@@ -516,6 +568,59 @@ func (f *Func) Run(ctx context.Context, hctx *Context) (Action, error) {
 	return f.fn(ctx, hctx)
 }
 
+type restrictedHook struct {
+	inner   Hook
+	maxCaps Capability
+}
+
+// Restrict wraps h so that its Context capabilities are attenuated to at most
+// maxCaps (intersected with the event's granted capabilities). Restrict can
+// only narrow privileges, never escalate them. If h implements io.Closer, the
+// returned Hook forwards Close to h.
+func Restrict(h Hook, maxCaps Capability) Hook {
+	if h == nil {
+		return nil
+	}
+	if rh, ok := h.(*restrictedHook); ok {
+		return &restrictedHook{
+			inner:   rh.inner,
+			maxCaps: rh.maxCaps & maxCaps,
+		}
+	}
+	return &restrictedHook{inner: h, maxCaps: maxCaps}
+}
+
+func (r *restrictedHook) Name() string { return r.inner.Name() }
+
+func (r *restrictedHook) Run(ctx context.Context, hctx *Context) (Action, error) {
+	scoped := hctx.Restrict(r.maxCaps)
+	act, err := r.inner.Run(ctx, scoped)
+	if err != nil {
+		return act, err
+	}
+	if act == Deny && !scoped.HasCapability(CapVerdict) {
+		return Deny, DeniedError(CapVerdict, scoped.Event())
+	}
+	return act, nil
+}
+
+func (r *restrictedHook) Close() error {
+	if c, ok := r.inner.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func unwrapHook(h Hook) Hook {
+	for {
+		rh, ok := h.(*restrictedHook)
+		if !ok {
+			return h
+		}
+		h = rh.inner
+	}
+}
+
 // Registration pairs a hook event name with a Hook before attaching to a
 // Runner. Modules that accept hooks via functional options can store
 // []Registration and pass them to NewRunnerWith.
@@ -529,8 +634,8 @@ type Registration struct {
 // for concurrent use and implements io.Closer to release any closable hooks.
 type Runner struct {
 	mu    sync.RWMutex
-	specs map[string]EventSpec
-	hooks map[string][]Hook
+	specs map[string]*compiledSpec // immutable after NewRunner
+	hooks map[string][]Hook        // copy-on-write slices guarded by mu
 }
 
 // NewRunner creates a Runner. When specs is non-empty, Add rejects any event
@@ -541,10 +646,10 @@ func NewRunner(specs ...EventSpec) *Runner {
 		hooks: make(map[string][]Hook),
 	}
 	if len(specs) > 0 {
-		r.specs = make(map[string]EventSpec, len(specs))
+		r.specs = make(map[string]*compiledSpec, len(specs))
 		for _, spec := range specs {
 			if spec.Name != "" {
-				r.specs[spec.Name] = spec.Clone()
+				r.specs[spec.Name] = compileEventSpec(spec)
 			}
 		}
 	}
@@ -563,6 +668,22 @@ func NewRunnerWith(specs []EventSpec, regs []Registration) (*Runner, error) {
 	return r, nil
 }
 
+// NewEvent constructs a host-owned Event for a declared event name on r,
+// reusing r's pre-compiled EventSpec without extra map allocations.
+func (r *Runner) NewEvent(event, moduleName string) (*Event, error) {
+	if r == nil {
+		return nil, fmt.Errorf("hook runner must not be nil")
+	}
+	cs, ok := r.specs[event]
+	if !ok {
+		return nil, fmt.Errorf("unsupported hook event %q", event)
+	}
+	return &Event{
+		compiled: cs,
+		module:   moduleName,
+	}, nil
+}
+
 // Add appends h to the hook chain for event.
 func (r *Runner) Add(event string, h Hook) error {
 	if event == "" {
@@ -572,16 +693,19 @@ func (r *Runner) Add(event string, h Hook) error {
 		return fmt.Errorf("hook for event %q must not be nil", event)
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	if len(r.specs) > 0 {
 		if _, ok := r.specs[event]; !ok {
 			return fmt.Errorf("unsupported hook event %q (supported: %s)", event, strings.Join(slices.Sorted(maps.Keys(r.specs)), ", "))
 		}
 	}
 
-	r.hooks[event] = append(r.hooks[event], h)
+	r.mu.Lock()
+	old := r.hooks[event]
+	next := make([]Hook, len(old)+1)
+	copy(next, old)
+	next[len(old)] = h
+	r.hooks[event] = next
+	r.mu.Unlock()
 	return nil
 }
 
@@ -591,8 +715,9 @@ func (r *Runner) Has(event string) bool {
 		return false
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.hooks[event]) > 0
+	has := len(r.hooks[event]) > 0
+	r.mu.RUnlock()
+	return has
 }
 
 // Hooks returns a snapshot slice of hooks registered for event.
@@ -601,8 +726,9 @@ func (r *Runner) Hooks(event string) []Hook {
 		return nil
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return slices.Clone(r.hooks[event])
+	list := slices.Clone(r.hooks[event])
+	r.mu.RUnlock()
+	return list
 }
 
 // SupportedEvents returns the sorted list of allowed event names configured on
@@ -623,7 +749,7 @@ func (r *Runner) EventSpecs() []EventSpec {
 	names := slices.Sorted(maps.Keys(r.specs))
 	out := make([]EventSpec, len(names))
 	for i, name := range names {
-		out[i] = r.specs[name].Clone()
+		out[i] = r.specs[name].spec.Clone()
 	}
 	return out
 }
@@ -633,11 +759,11 @@ func (r *Runner) EventSpec(event string) (EventSpec, bool) {
 	if r == nil || len(r.specs) == 0 {
 		return EventSpec{}, false
 	}
-	spec, ok := r.specs[event]
+	cs, ok := r.specs[event]
 	if !ok {
 		return EventSpec{}, false
 	}
-	return spec.Clone(), true
+	return cs.spec.Clone(), true
 }
 
 // Run executes all hooks registered for ev.Event() sequentially in registration
@@ -654,23 +780,28 @@ func (r *Runner) Run(ctx context.Context, ev *Event) (Action, error) {
 	}
 
 	evName := ev.Event()
+	var (
+		cs      *compiledSpec
+		hasSpec bool
+	)
+	if len(r.specs) > 0 {
+		cs, hasSpec = r.specs[evName]
+		if !hasSpec {
+			return Deny, fmt.Errorf("unsupported hook event %q", evName)
+		}
+	}
 
 	r.mu.RLock()
-	spec, hasSpec := r.specs[evName]
-	hasSpecTable := len(r.specs) > 0
-	list := slices.Clone(r.hooks[evName])
+	list := r.hooks[evName]
 	r.mu.RUnlock()
 
-	if hasSpecTable && !hasSpec {
-		return Deny, fmt.Errorf("unsupported hook event %q", evName)
-	}
 	if len(list) == 0 {
 		return Allow, nil
 	}
 
 	var hctx *Context
 	if hasSpec {
-		hctx = ev.restrictedContext(spec)
+		hctx = ev.restrictedContext(cs)
 	} else {
 		hctx = ev.Context()
 	}
@@ -714,13 +845,14 @@ func (r *Runner) Close() error {
 		if h == nil {
 			continue
 		}
-		if reflect.TypeOf(h).Comparable() {
-			if seen[h] {
+		target := unwrapHook(h)
+		if reflect.TypeOf(target).Comparable() {
+			if seen[target] {
 				continue
 			}
-			seen[h] = true
+			seen[target] = true
 		}
-		if c, ok := h.(io.Closer); ok {
+		if c, ok := target.(io.Closer); ok {
 			if err := c.Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}

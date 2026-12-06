@@ -173,15 +173,18 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return pkt, module.Continue, nil
 	}
 
-	ev := hook.NewEvent(PacketSpec, t.name).
-		WithField("src", addrPortString(pkt.Src)).
+	ev, err := t.hooks.NewEvent(EventPacket, t.name)
+	if err != nil {
+		return nil, module.Drop, fmt.Errorf("passthrough %q: %w", t.name, err)
+	}
+	ev.WithField("src", addrPortString(pkt.Src)).
 		WithField("src_ip", addrString(pkt.Src.Addr())).
 		WithField("src_port", int(pkt.Src.Port())).
 		WithField("dst", addrPortString(pkt.Dst)).
 		WithField("dst_ip", addrString(pkt.Dst.Addr())).
 		WithField("dst_port", int(pkt.Dst.Port())).
 		WithField("proto", pkt.Proto.String()).
-		WithField("payload", bytes.Clone(pkt.Payload)).
+		WithField("payload", pkt.Payload).
 		WithField("size", int(pkt.Size)).
 		WithField("ingress_iface", pkt.IngressIface).
 		WithField("egress_iface", pkt.EgressIface).

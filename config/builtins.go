@@ -555,6 +555,28 @@ func toFloat64(v any) (float64, error) {
 	}
 }
 
+func parseHookCaps(cfg map[string]any) (hook.Capability, bool, error) {
+	if len(cfg) == 0 {
+		return hook.CapAll, false, nil
+	}
+	names, ok, err := optStringList(cfg, "caps")
+	if err != nil {
+		return hook.CapNone, false, err
+	}
+	if !ok {
+		return hook.CapAll, false, nil
+	}
+	var caps hook.Capability
+	for i, name := range names {
+		c, valid := hook.ParseCapability(name)
+		if !valid {
+			return hook.CapNone, false, fmt.Errorf("caps[%d]: unknown capability %q (supported: read, meta, write, verdict)", i, name)
+		}
+		caps |= c
+	}
+	return caps, true, nil
+}
+
 func optStringList(cfg map[string]any, key string) ([]string, bool, error) {
 	v, ok := cfg[key]
 	if !ok || v == nil {

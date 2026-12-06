@@ -229,6 +229,66 @@ def hook(ctx):
 	if act, err := dirHook.Run(context.Background(), roEv.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("dirHook = (%v, %v); want (Allow, nil)", act, err)
 	}
+
+	// Verify ctx.writable_fields, ctx.capabilities, ctx.meta, ctx.set, hex_decode, and bytes.
+	inspectHook, err := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    if ctx.capabilities != ["meta", "read", "verdict", "write"]:
+        return False
+    if ctx.meta["seed"] != "ok":
+        return False
+    raw = hex_decode("6869")
+    if raw != bytes([0x68, 0x69]):
+        return False
+    ctx.set("payload", raw)
+    if ctx.writable_fields != ["payload"]:
+        return False
+    return ALLOW
+`))
+	if err != nil {
+		t.Fatalf("New inspectHook: %v", err)
+	}
+	wfEv := hook.NewEvent(hook.EventSpec{
+		Name:           "packet",
+		Capabilities:   hook.CapAll,
+		WritableFields: []string{"payload"},
+	}, "tx").WithMeta(map[string]any{"seed": "ok"})
+	if act, err := inspectHook.Run(context.Background(), wfEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("inspectHook = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if v, _ := wfEv.Field("payload"); v != "hi" {
+		t.Fatalf("payload = %v; want hi", v)
+	}
+
+	// Unrestricted writable_fields is None; empty allowlist is [].
+	wfCheckHook, err := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.set_meta("wf_is_none", ctx.writable_fields == None)
+    ctx.set_meta("wf_is_empty", ctx.writable_fields == [])
+    return ALLOW
+`))
+	if err != nil {
+		t.Fatalf("New wfCheckHook: %v", err)
+	}
+	unrestrictedEv := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m")
+	if act, err := wfCheckHook.Run(context.Background(), unrestrictedEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("unrestricted wfCheck = (%v, %v)", act, err)
+	}
+	if v, _ := unrestrictedEv.GetMeta("wf_is_none"); v != true {
+		t.Errorf("unrestricted wf_is_none = %v; want true", v)
+	}
+
+	emptyAllowEv := hook.NewEvent(hook.EventSpec{
+		Name:           "ev",
+		Capabilities:   hook.CapAll,
+		WritableFields: []string{""},
+	}, "m")
+	if act, err := wfCheckHook.Run(context.Background(), emptyAllowEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("emptyAllow wfCheck = (%v, %v)", act, err)
+	}
+	if v, _ := emptyAllowEv.GetMeta("wf_is_empty"); v != true {
+		t.Errorf("emptyAllow wf_is_empty = %v; want true", v)
+	}
 }
 
 func TestHookStepLimitAndErrors(t *testing.T) {

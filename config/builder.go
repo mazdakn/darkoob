@@ -249,11 +249,23 @@ func (b *builder) instantiateHook(name string, ms ModuleSpec) (hook.Hook, error)
 	if !ok {
 		return nil, fmt.Errorf("unknown hook type %q", ms.Type)
 	}
-	h, err := factory(b.ctx, name, ms.Config)
+	caps, hasCaps, err := parseHookCaps(ms.Config)
+	if err != nil {
+		return nil, err
+	}
+	cfg := ms.Config
+	if hasCaps {
+		cfg = maps.Clone(ms.Config)
+		delete(cfg, "caps")
+	}
+	h, err := factory(b.ctx, name, cfg)
 	if err != nil {
 		return nil, err
 	}
 	b.trackCloser(h)
+	if hasCaps {
+		h = hook.Restrict(h, caps)
+	}
 	return h, nil
 }
 

@@ -113,6 +113,9 @@ func (s *Spec) validateNamesAndTypes() error {
 		if len(s.Hooks[name].Hooks) > 0 {
 			return fmt.Errorf("hook %q: nested hooks are not supported", name)
 		}
+		if _, _, err := parseHookCaps(s.Hooks[name].Config); err != nil {
+			return fmt.Errorf("hook %q: %w", name, err)
+		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.FanOuts)) {
@@ -353,6 +356,9 @@ func (s *Spec) validateModuleHooks(owner string, hooks map[string][]HookRef) err
 				}
 				if len(hr.Inline.Hooks) > 0 {
 					return fmt.Errorf("%s: inline hooks[%q][%d] nested hooks are not supported", owner, event, i)
+				}
+				if _, _, err := parseHookCaps(hr.Inline.Config); err != nil {
+					return fmt.Errorf("%s: inline hooks[%q][%d]: %w", owner, event, i, err)
 				}
 			default:
 				return fmt.Errorf("%s: hooks[%q][%d] must reference a hook or define an inline spec", owner, event, i)

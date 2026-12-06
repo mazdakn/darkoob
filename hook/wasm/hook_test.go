@@ -187,6 +187,51 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	if act, err := hasCapHook.Run(context.Background(), withoutWrite.Context()); err != nil || act != hook.Deny {
 		t.Fatalf("has_cap missing = (%v, %v); want (Deny, nil)", act, err)
 	}
+
+	// Test has_field, get_meta, del_meta, set_field_int, and log host functions.
+	fullOpsHook, err := wasmhook.New(
+		wasmhook.WithName("full-ops"),
+		wasmhook.WithBytes(buildMetaAndFieldIntOpsHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New full-ops: %v", err)
+	}
+	defer func() { _ = fullOpsHook.Close() }()
+
+	// Succeeds with CapAll.
+	fullEv := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll}, "tx").
+		WithField("dst_port", 80).
+		WithMeta(map[string]any{"tmp": "val"})
+	if act, err := fullOpsHook.Run(context.Background(), fullEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("full-ops CapAll = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if v, _ := fullEv.Field("dst_port"); v != int64(8080) {
+		t.Errorf("dst_port = %v; want 8080", v)
+	}
+	if _, ok := fullEv.GetMeta("tmp"); ok {
+		t.Errorf("expected meta[tmp] to be deleted by del_meta")
+	}
+
+	// Fails without CapRead (has_field / get_meta).
+	noReadOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapWrite | hook.CapMeta}, "tx").
+		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
+	if act, err := fullOpsHook.Run(context.Background(), noReadOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("full-ops without CapRead = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Fails without CapMeta (del_meta).
+	noMetaOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapWrite}, "tx").
+		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
+	if act, err := fullOpsHook.Run(context.Background(), noMetaOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("full-ops without CapMeta = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Fails without CapWrite (set_field_int).
+	noWriteOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapMeta}, "tx").
+		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
+	if act, err := fullOpsHook.Run(context.Background(), noWriteOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("full-ops without CapWrite = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
 }
 
 func TestWasmHookConcurrencyAndFile(t *testing.T) {
@@ -744,6 +789,95 @@ func buildHasCapHookWasm() []byte {
 	var dataSec []byte
 	dataSec = append(dataSec, 1, 0x00, 0x41, 0x00, 0x0b)
 	dataSec = append(dataSec, wasmStr("write")...)
+	mod = append(mod, wasmSection(11, dataSec)...)
+	return mod
+}
+
+// buildMetaAndFieldIntOpsHookWasm exercises has_field, get_meta, del_meta,
+// set_field_int, and log in a single guest call.
+func buildMetaAndFieldIntOpsHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Types:
+	// 0: (i32, i32) -> i32             (has_field, del_meta)
+	// 1: (i32, i32, i32, i32) -> i32   (get_meta)
+	// 2: (i32, i32, i64) -> i32        (set_field_int)
+	// 3: (i32, i32) -> ()              (log)
+	// 4: () -> i32                     (hook)
+	var typeSec []byte
+	typeSec = append(typeSec, 5)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7e}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, nil)...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 5)
+	addImp := func(name string, typeIdx byte) {
+		impSec = append(impSec, wasmStr("darkoob")...)
+		impSec = append(impSec, wasmStr(name)...)
+		impSec = append(impSec, 0x00, typeIdx)
+	}
+	addImp("has_field", 0)     // func 0
+	addImp("get_meta", 1)      // func 1
+	addImp("del_meta", 0)      // func 2
+	addImp("set_field_int", 2) // func 3
+	addImp("log", 3)           // func 4
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	mod = append(mod, wasmSection(3, []byte{1, 4})...) // func 5 -> type 4
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x05)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Data: 0="dst_port"(8), 16="tmp"(3), 32="ok"(2), 256=scratch
+	var body []byte
+	body = append(body, 0x00) // 0 locals
+	// has_field("dst_port"); drop
+	body = append(body, 0x41, 0, 0x41, 8, 0x10, 0x00, 0x1a)
+	// get_meta("tmp", 256, 64); drop
+	body = append(body, 0x41, 16, 0x41, 3, 0x41)
+	body = append(body, sleb128(256)...)
+	body = append(body, 0x41)
+	body = append(body, sleb128(64)...)
+	body = append(body, 0x10, 0x01, 0x1a)
+	// del_meta("tmp"); drop
+	body = append(body, 0x41, 16, 0x41, 3, 0x10, 0x02, 0x1a)
+	// set_field_int("dst_port", 8080); drop
+	body = append(body, 0x41, 0, 0x41, 8, 0x42)
+	body = append(body, sleb128(8080)...)
+	body = append(body, 0x10, 0x03, 0x1a)
+	// log("ok")
+	body = append(body, 0x41, 32, 0x41, 2, 0x10, 0x04)
+	// return 0
+	body = append(body, 0x41, 0x00, 0x0b)
+
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	addSeg := func(buf *[]byte, offset int32, s string) {
+		*buf = append(*buf, 0x00, 0x41)
+		*buf = append(*buf, sleb128(offset)...)
+		*buf = append(*buf, 0x0b)
+		*buf = append(*buf, wasmStr(s)...)
+	}
+	var dataSec []byte
+	dataSec = append(dataSec, 3)
+	addSeg(&dataSec, 0, "dst_port")
+	addSeg(&dataSec, 16, "tmp")
+	addSeg(&dataSec, 32, "ok")
 	mod = append(mod, wasmSection(11, dataSec)...)
 	return mod
 }

@@ -509,6 +509,91 @@ chain("hooked_passthrough", input = edge, transforms = [pt], output = edge.reply
 	}
 }
 
+func TestStarlarkHookCapsAttenuationAndValidation(t *testing.T) {
+	// Unknown capability name must be rejected statically by Validate.
+	badCaps := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+h = hook.starlark("bad", code = "def hook(ctx): return ALLOW", caps = ["bogus"])
+pt = transform.passthrough("pt", hooks = {"packet": h})
+chain("c", input = edge, transforms = [pt], output = edge.reply)
+`
+	if _, err := darkoobstarlark.Load("bad_caps.star", badCaps); err == nil || !strings.Contains(err.Error(), "unknown capability") {
+		t.Fatalf("expected unknown capability validation error, got %v", err)
+	}
+
+	// A hook restricted to caps=["read"] on passthrough's "packet" event
+	// cannot mutate payload even though the event itself grants CapAll.
+	script := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+audit = hook.starlark(
+    "audit",
+    caps = ["read"],
+    code = """
+def hook(ctx):
+    if ctx.payload == "MUTATE":
+        ctx.payload = "hacked"
+    return ALLOW
+""",
+)
+swap = hook.starlark(
+    "swap",
+    caps = ["read", "write"],
+    code = """
+def hook(ctx):
+    src, dst = ctx.src, ctx.dst
+    ctx.src = dst
+    ctx.dst = src
+    return ALLOW
+""",
+)
+pt = transform.passthrough("pt", hooks = {"packet": [audit, swap]})
+chain("c", input = edge, transforms = [pt], output = edge.reply)
+`
+	spec, err := darkoobstarlark.Load("caps.star", script)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := res.Engine.Start(context.Background()); err != nil {
+		_ = res.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// "MUTATE" triggers audit's unauthorized write -> errored/dropped.
+	_, _ = client.WriteToUDPAddrPort([]byte("MUTATE"), srv.Addr())
+	// "ok" passes read-only audit + read/write swap -> echoed back.
+	_, _ = client.WriteToUDPAddrPort([]byte("ok"), srv.Addr())
+
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, _, err := client.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if string(buf[:n]) != "ok" {
+		t.Fatalf("reply = %q; want ok", buf[:n])
+	}
+	stats := res.Engine.Stats().Chains["c"]
+	if stats.Errors != 1 || stats.PacketsOut != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
 // buildMinimalWasmPayloadAppendHook reads "payload", appends '!', writes it
 // back with darkoob.set_field, and returns 0 (Allow).
 func buildMinimalWasmPayloadAppendHook() []byte {

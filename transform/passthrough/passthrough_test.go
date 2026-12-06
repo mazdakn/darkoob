@@ -249,6 +249,98 @@ def hook(ctx):
 	}
 }
 
+func TestPassthroughAllFieldMutationsAndValidationErrors(t *testing.T) {
+	mutateAll, err := starlarkhook.New(
+		starlarkhook.WithName("mutate-all"),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.src_ip = "192.0.2.1"
+    ctx.src_port = 4000
+    ctx.dst_ip = "198.51.100.2"
+    ctx.dst_port = 5000
+    ctx.proto = "tcp"
+    ctx.ingress_iface = "eth0"
+    ctx.egress_iface = "eth1"
+    ctx.name = "rewritten"
+    ctx.payload = "abcde"
+    ctx.size = 64
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+	tx, err := passthrough.New(passthrough.WithOnPacket(mutateAll))
+	if err != nil {
+		t.Fatalf("passthrough.New: %v", err)
+	}
+	defer func() { _ = tx.Close() }()
+
+	pkt, _ := packet.New(packet.WithProto(proto.UDP))
+	out, act, err := tx.Process(context.Background(), pkt)
+	if err != nil || act != module.Continue {
+		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if out.Src.String() != "192.0.2.1:4000" || out.Dst.String() != "198.51.100.2:5000" {
+		t.Errorf("endpoints = (%s, %s)", out.Src, out.Dst)
+	}
+	if out.Proto != proto.TCP || out.IngressIface != "eth0" || out.EgressIface != "eth1" || out.Name != "rewritten" {
+		t.Errorf("metadata = (proto=%v, in=%q, out=%q, name=%q)", out.Proto, out.IngressIface, out.EgressIface, out.Name)
+	}
+	if string(out.Payload) != "abcde" || out.Size != 64 {
+		t.Errorf("payload=%q size=%d; want abcde, 64", out.Payload, out.Size)
+	}
+
+	// Numeric proto + clearing src_ip/dst_ip.
+	numProto, _ := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.proto = 17
+    ctx.src_ip = ""
+    ctx.dst_ip = ""
+    return ALLOW
+`))
+	txNum, _ := passthrough.New(passthrough.WithOnPacket(numProto))
+	defer func() { _ = txNum.Close() }()
+	out, act, err = txNum.Process(context.Background(), out)
+	if err != nil || act != module.Continue || out.Proto != proto.UDP || out.Src.Addr().IsValid() || out.Dst.Addr().IsValid() {
+		t.Fatalf("numProto/clear IP = (%v, %v, proto=%v, src=%v, dst=%v)", act, err, out.Proto, out.Src, out.Dst)
+	}
+
+	// Invalid field values must return errors and Drop.
+	badCases := []struct {
+		name string
+		code string
+	}{
+		{"bad src", `def hook(ctx): ctx.src = "not-an-addr"`},
+		{"bad src_ip", `def hook(ctx): ctx.src_ip = "not-an-ip"`},
+		{"bad src_port", `def hook(ctx): ctx.src_port = 70000`},
+		{"bad dst", `def hook(ctx): ctx.dst = "bad"`},
+		{"bad dst_ip", `def hook(ctx): ctx.dst_ip = "bad"`},
+		{"bad dst_port", `def hook(ctx): ctx.dst_port = -1`},
+		{"bad proto str", `def hook(ctx): ctx.proto = "nope"`},
+		{"bad proto int", `def hook(ctx): ctx.proto = 999`},
+		{"bad size", `def hook(ctx): ctx.size = -5`},
+		{"bad payload type", `def hook(ctx): ctx.payload = 123`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := starlarkhook.New(starlarkhook.WithCode(tc.code))
+			if err != nil {
+				t.Fatalf("starlarkhook.New: %v", err)
+			}
+			txBad, err := passthrough.New(passthrough.WithOnPacket(h))
+			if err != nil {
+				t.Fatalf("passthrough.New: %v", err)
+			}
+			defer func() { _ = txBad.Close() }()
+			p, _ := packet.New(packet.WithPayload([]byte("x")))
+			if _, act, err := txBad.Process(context.Background(), p); err == nil || act != module.Drop {
+				t.Fatalf("%s = (%v, %v); want (Drop, error)", tc.name, act, err)
+			}
+		})
+	}
+}
+
 // buildMutatePacketWasmHook builds a Wasm hook that:
 //   - reads field "payload" into mem[256..512]
 //   - if n > 0 && mem[256] == '!' -> return -1 (Deny)

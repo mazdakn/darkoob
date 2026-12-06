@@ -415,8 +415,11 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 	}
 	s.clientsMu.Unlock()
 
-	ev := hook.NewEvent(ClientAcceptSpec, s.name).
-		WithField("client_addr", src.String()).
+	ev, err := s.hooks.NewEvent(EventClientAccept, s.name)
+	if err != nil {
+		return false, nil, err
+	}
+	ev.WithField("client_addr", src.String()).
 		WithField("client_ip", src.Addr().String()).
 		WithField("client_port", int(src.Port())).
 		WithField("local_addr", s.localAddr.String()).
