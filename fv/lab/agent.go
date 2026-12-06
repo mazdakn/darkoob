@@ -28,7 +28,7 @@ var darkoobBinary = &agentBuilder{name: "darkoob", moduleRel: "..", pkgPath: "./
 func (b *agentBuilder) build() (string, error) {
 	b.once.Do(func() {
 		_, thisFile, _, _ := runtime.Caller(0)
-		fvRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+		fvRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), ".."))
 		buildDir := filepath.Clean(filepath.Join(fvRoot, b.moduleRel))
 
 		tmpFile, err := os.CreateTemp("", "darkoob-fv-"+b.name+"-*")

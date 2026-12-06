@@ -10,7 +10,7 @@ static-check:
 
 test: static-check
 	go test ./... -vet=all -race -cover -coverprofile=coverage.out
-	cd fv && go test ./pkg/lab/... -vet=all -race
+	cd fv && go test ./lab/... -vet=all -race
 
 fv: static-check
 	cd fv && go test -v ./scenarios/...

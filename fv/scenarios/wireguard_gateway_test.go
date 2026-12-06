@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/mazdakn/darkoob/fv/pkg/lab"
+	"github.com/mazdakn/darkoob/fv/lab"
 )
 
 // TestWireGuardPeersViaSuricata tests two WireGuard peers on separate subnets (net-a and net-b)

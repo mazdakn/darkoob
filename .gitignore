@@ -30,6 +30,9 @@ go.work.sum
 # env file
 .env
 
+# FV captured pcaps and debug artifacts saved on test failure
+fv/**/artifacts/
+
 # Editor/IDE
 # .idea/
 # .vscode/
