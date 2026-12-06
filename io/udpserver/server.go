@@ -42,6 +42,15 @@ const (
 	EventClientAccept = "client_accept"
 )
 
+// ClientAcceptSpec declares the capabilities granted to EventClientAccept hooks.
+// Hooks may inspect client/datagram fields and metadata (CapRead), attach
+// session metadata (CapMeta), and deny client admission (CapVerdict), but
+// cannot mutate event fields.
+var ClientAcceptSpec = hook.EventSpec{
+	Name:         EventClientAccept,
+	Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict,
+}
+
 // Option configures a Server.
 type Option func(*config) error
 
@@ -208,7 +217,7 @@ func New(opts ...Option) (*Server, error) {
 		}
 	}
 
-	runner, err := hook.NewRunnerWith([]string{EventClientAccept}, cfg.hooks)
+	runner, err := hook.NewRunnerWith([]hook.EventSpec{ClientAcceptSpec}, cfg.hooks)
 	if err != nil {
 		return nil, fmt.Errorf("udpserver %q: %w", cfg.name, err)
 	}
@@ -260,6 +269,12 @@ func (s *Server) Workers() int {
 // SupportedHooks returns the list of hook event names supported by Server.
 func (s *Server) SupportedHooks() []string {
 	return s.hooks.SupportedEvents()
+}
+
+// HookSpecs returns the capability specifications of all hook events supported
+// by Server.
+func (s *Server) HookSpecs() []hook.EventSpec {
+	return s.hooks.EventSpecs()
 }
 
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
@@ -400,7 +415,7 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 	}
 	s.clientsMu.Unlock()
 
-	hctx := hook.NewContext(EventClientAccept, s.name).
+	ev := hook.NewEvent(ClientAcceptSpec, s.name).
 		WithField("client_addr", src.String()).
 		WithField("client_ip", src.Addr().String()).
 		WithField("client_port", int(src.Port())).
@@ -411,7 +426,7 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 		WithField("payload", payload).
 		WithField("size", len(payload))
 
-	act, err := s.hooks.Run(ctx, hctx)
+	act, err := s.hooks.Run(ctx, ev)
 	if err != nil {
 		return false, nil, err
 	}
@@ -419,7 +434,7 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 		return false, nil, nil
 	}
 
-	meta := hook.CloneMap(hctx.Meta)
+	meta := ev.Meta()
 	s.clientsMu.Lock()
 	s.clients[src] = &clientSession{
 		lastActive: now,

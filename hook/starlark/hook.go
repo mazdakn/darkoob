@@ -232,23 +232,33 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 
 	sc := &starlarkContext{hctx: hctx}
 	ret, err := starlark.Call(thread, h.entryFn, starlark.Tuple{sc}, nil)
+	if sc.capErr != nil {
+		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, sc.capErr)
+	}
 	if err != nil {
 		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, err)
 	}
 
+	var act hook.Action
 	switch v := ret.(type) {
 	case actionValue:
-		return hook.Action(v), nil
+		act = hook.Action(v)
 	case starlark.NoneType:
-		return hook.Allow, nil
+		act = hook.Allow
 	case starlark.Bool:
 		if !bool(v) {
-			return hook.Deny, nil
+			act = hook.Deny
+		} else {
+			act = hook.Allow
 		}
-		return hook.Allow, nil
 	default:
 		return hook.Deny, fmt.Errorf("starlark hook %q: invalid return type %s (expected ALLOW, DENY, bool, or None)", h.name, ret.Type())
 	}
+
+	if act == hook.Deny && !hctx.HasCapability(hook.CapVerdict) {
+		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, hook.DeniedError(hook.CapVerdict, hctx.Event()))
+	}
+	return act, nil
 }
 
 func hookPredeclared() starlark.StringDict {

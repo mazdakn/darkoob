@@ -1,11 +1,18 @@
-// Package hook defines darkoob's generic module hook abstraction.
+// Package hook defines darkoob's generic, capability-based module hook
+// abstraction.
 //
-// Any module (I/O, Transformer, etc.) can embed or hold a *Runner to expose
-// named lifecycle or event hook points (for example, udpserver's
-// "client_accept" event). Modules populate a *Context with event-specific
-// fields, invoke registered hooks (Go functions, Starlark scripts, or
-// WebAssembly modules), act on the returned Action verdict (Allow or Deny),
-// and optionally read metadata attached by hooks via Context.Meta.
+// Any module (I/O, Transformer, etc.) can hold a *Runner configured with
+// EventSpec declarations that define each hookable event point and the exact
+// Capabilities granted to hooks invoked for that event (for example,
+// udpserver's "client_accept" grants read-only field access + metadata
+// read/write + deny + log, whereas passthrough's "packet" additionally grants
+// write access to packet fields).
+//
+// Modules build a host-owned *Event with initial fields and metadata, invoke
+// registered hooks (Go functions, Starlark scripts, or WebAssembly modules) via
+// Runner.Run, and inspect the resulting Action, changed fields, and metadata.
+// Hooks only receive a capability-scoped *Context and cannot perform operations
+// or access data outside the event's granted capabilities.
 package hook
 
 import (
@@ -43,141 +50,400 @@ func (a Action) String() string {
 	}
 }
 
-// Context carries module-supplied event information into a Hook invocation,
-// along with a mutable Meta map that hooks can read and write to pass data
-// back to the calling module or downstream hooks. Hooks may also mutate or add
-// fields via SetField; modules can inspect ChangedKeys to apply field updates.
-type Context struct {
-	Event  string
-	Module string
-	Fields map[string]any
-	Meta   map[string]any
-
+// Event is the host-owned event invocation built by a module before invoking
+// hooks and inspected afterward to read changed fields and metadata. Hooks
+// never receive *Event directly; instead they receive a capability-restricted
+// *Context view via Event.Context().
+type Event struct {
+	spec        EventSpec
+	module      string
+	fields      map[string]any
+	meta        map[string]any
 	changedKeys []string
+	writableSet map[string]bool
 }
 
-// NewContext constructs a Context for the given event and module name.
-func NewContext(event, moduleName string) *Context {
-	return &Context{
-		Event:  event,
-		Module: moduleName,
+// NewEvent constructs a host-owned Event for spec and moduleName.
+func NewEvent(spec EventSpec, moduleName string) *Event {
+	ev := &Event{
+		spec:   spec.Clone(),
+		module: moduleName,
 	}
-}
-
-// WithField sets a module-provided initial context field and returns c for
-// chaining. Initial fields are not recorded as hook mutations.
-func (c *Context) WithField(key string, val any) *Context {
-	if c.Fields == nil {
-		c.Fields = make(map[string]any)
+	if len(ev.spec.WritableFields) > 0 {
+		ev.writableSet = make(map[string]bool, len(ev.spec.WritableFields))
+		for _, k := range ev.spec.WritableFields {
+			if k != "" {
+				ev.writableSet[k] = true
+			}
+		}
 	}
-	c.Fields[key] = val
-	return c
+	return ev
 }
 
-// WithFields copies all entries from fields into c.Fields and returns c.
-// Initial fields are not recorded as hook mutations.
-func (c *Context) WithFields(fields map[string]any) *Context {
+// Event returns the event name.
+func (e *Event) Event() string {
+	if e == nil {
+		return ""
+	}
+	return e.spec.Name
+}
+
+// Module returns the originating module name.
+func (e *Event) Module() string {
+	if e == nil {
+		return ""
+	}
+	return e.module
+}
+
+// Spec returns a copy of the event's capability specification.
+func (e *Event) Spec() EventSpec {
+	if e == nil {
+		return EventSpec{}
+	}
+	return e.spec.Clone()
+}
+
+// WithField sets an initial module-provided field and returns e for chaining.
+// Initial fields are not recorded in ChangedKeys.
+func (e *Event) WithField(key string, val any) *Event {
+	if e.fields == nil {
+		e.fields = make(map[string]any)
+	}
+	e.fields[key] = val
+	return e
+}
+
+// WithFields copies all entries from fields into the event's initial fields and
+// returns e for chaining. Initial fields are not recorded in ChangedKeys.
+func (e *Event) WithFields(fields map[string]any) *Event {
 	if len(fields) == 0 {
-		return c
+		return e
 	}
-	if c.Fields == nil {
-		c.Fields = make(map[string]any, len(fields))
+	if e.fields == nil {
+		e.fields = make(map[string]any, len(fields))
 	}
-	maps.Copy(c.Fields, fields)
-	return c
+	maps.Copy(e.fields, fields)
+	return e
 }
 
-// SetField sets or updates a field in c.Fields and records key as mutated in
-// write order so the calling module can apply field updates back if desired.
-func (c *Context) SetField(key string, val any) {
-	if c.Fields == nil {
-		c.Fields = make(map[string]any)
+// WithMeta seeds the event's initial metadata with a deep copy of meta and
+// returns e for chaining.
+func (e *Event) WithMeta(meta map[string]any) *Event {
+	if len(meta) == 0 {
+		e.meta = nil
+		return e
 	}
-	c.Fields[key] = val
-	if idx := slices.Index(c.changedKeys, key); idx >= 0 {
-		c.changedKeys = slices.Delete(c.changedKeys, idx, idx+1)
-	}
-	c.changedKeys = append(c.changedKeys, key)
+	e.meta = CloneMap(meta)
+	return e
 }
 
-// ChangedKeys returns the field keys modified via SetField in order of their
-// most recent write.
-func (c *Context) ChangedKeys() []string {
-	if c == nil || len(c.changedKeys) == 0 {
-		return nil
-	}
-	return slices.Clone(c.changedKeys)
-}
-
-// Field returns the value of a module-provided context field.
-func (c *Context) Field(key string) (any, bool) {
-	if c == nil || c.Fields == nil {
+// Field returns the host-visible value of key regardless of hook capabilities.
+func (e *Event) Field(key string) (any, bool) {
+	if e == nil || e.fields == nil {
 		return nil, false
 	}
-	v, ok := c.Fields[key]
+	v, ok := e.fields[key]
 	return v, ok
 }
 
-// HasField reports whether key is present in c.Fields.
+// FieldKeys returns the sorted keys present in the event's fields.
+func (e *Event) FieldKeys() []string {
+	if e == nil || len(e.fields) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(e.fields))
+}
+
+// ChangedKeys returns the field keys mutated by hooks in order of their most
+// recent write.
+func (e *Event) ChangedKeys() []string {
+	if e == nil || len(e.changedKeys) == 0 {
+		return nil
+	}
+	return slices.Clone(e.changedKeys)
+}
+
+// GetMeta returns the host-visible metadata value stored under key.
+func (e *Event) GetMeta(key string) (any, bool) {
+	if e == nil || e.meta == nil {
+		return nil, false
+	}
+	v, ok := e.meta[key]
+	return v, ok
+}
+
+// Meta returns a deep-cloned snapshot of the event's metadata map (or nil when
+// empty).
+func (e *Event) Meta() map[string]any {
+	if e == nil || len(e.meta) == 0 {
+		return nil
+	}
+	return CloneMap(e.meta)
+}
+
+// MetaKeys returns the sorted keys present in the event's metadata.
+func (e *Event) MetaKeys() []string {
+	if e == nil || len(e.meta) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(e.meta))
+}
+
+// Clone returns an independent deep copy of e.
+func (e *Event) Clone() *Event {
+	if e == nil {
+		return nil
+	}
+	cp := NewEvent(e.spec, e.module)
+	cp.fields = CloneMap(e.fields)
+	cp.meta = CloneMap(e.meta)
+	cp.changedKeys = slices.Clone(e.changedKeys)
+	return cp
+}
+
+// Context returns a capability-scoped *Context view backed by e, suitable for
+// passing to Hook.Run.
+func (e *Event) Context() *Context {
+	if e == nil {
+		return nil
+	}
+	return &Context{
+		ev:          e,
+		caps:        e.spec.Capabilities,
+		writableSet: e.writableSet,
+		writableAll: len(e.writableSet) == 0,
+	}
+}
+
+func (e *Event) restrictedContext(spec EventSpec) *Context {
+	caps := e.spec.Capabilities & spec.Capabilities
+	var writableSet map[string]bool
+	writableAll := true
+
+	switch {
+	case len(e.writableSet) > 0 && len(spec.WritableFields) > 0:
+		writableAll = false
+		writableSet = make(map[string]bool)
+		for _, k := range spec.WritableFields {
+			if e.writableSet[k] {
+				writableSet[k] = true
+			}
+		}
+	case len(spec.WritableFields) > 0:
+		writableAll = false
+		writableSet = make(map[string]bool, len(spec.WritableFields))
+		for _, k := range spec.WritableFields {
+			if k != "" {
+				writableSet[k] = true
+			}
+		}
+	case len(e.writableSet) > 0:
+		writableAll = false
+		writableSet = e.writableSet
+	}
+
+	return &Context{
+		ev:          e,
+		caps:        caps,
+		writableSet: writableSet,
+		writableAll: writableAll,
+	}
+}
+
+func (e *Event) setFieldInternal(key string, val any) {
+	if e.fields == nil {
+		e.fields = make(map[string]any)
+	}
+	e.fields[key] = val
+	if idx := slices.Index(e.changedKeys, key); idx >= 0 {
+		e.changedKeys = slices.Delete(e.changedKeys, idx, idx+1)
+	}
+	e.changedKeys = append(e.changedKeys, key)
+}
+
+// Context is the capability-scoped handle passed to Hook.Run. Every operation
+// is checked against the capabilities granted for the invocation, and hooks
+// cannot escalate or mutate their own capabilities.
+type Context struct {
+	ev          *Event
+	caps        Capability
+	writableSet map[string]bool
+	writableAll bool
+}
+
+// Event returns the event name. Always permitted.
+func (c *Context) Event() string {
+	if c == nil || c.ev == nil {
+		return ""
+	}
+	return c.ev.spec.Name
+}
+
+// Module returns the originating module name. Always permitted.
+func (c *Context) Module() string {
+	if c == nil || c.ev == nil {
+		return ""
+	}
+	return c.ev.module
+}
+
+// Capabilities returns the bitmask of capabilities granted to this Context.
+func (c *Context) Capabilities() Capability {
+	if c == nil {
+		return CapNone
+	}
+	return c.caps
+}
+
+// HasCapability reports whether this Context grants every flag in required.
+func (c *Context) HasCapability(required Capability) bool {
+	if c == nil {
+		return false
+	}
+	return c.caps.Has(required)
+}
+
+// CanWriteField reports whether this Context permits writing key.
+func (c *Context) CanWriteField(key string) bool {
+	if c == nil || !c.caps.Has(CapWrite) || key == "" {
+		return false
+	}
+	if c.writableAll {
+		return true
+	}
+	return c.writableSet[key]
+}
+
+// WritableFields returns the sorted list of explicitly writable field keys when
+// a field allowlist is active, or nil when CapWrite is not granted or all
+// fields are writable.
+func (c *Context) WritableFields() []string {
+	if c == nil || !c.caps.Has(CapWrite) || c.writableAll || len(c.writableSet) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(c.writableSet))
+}
+
+// Field returns a cloned copy of the event field under key if CapRead is
+// granted and key exists.
+func (c *Context) Field(key string) (any, bool) {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) || c.ev.fields == nil {
+		return nil, false
+	}
+	v, ok := c.ev.fields[key]
+	if !ok {
+		return nil, false
+	}
+	return cloneValue(v), true
+}
+
+// Fields returns a deep-cloned snapshot of all event fields if CapRead is
+// granted, or nil otherwise.
+func (c *Context) Fields() map[string]any {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
+		return nil
+	}
+	return CloneMap(c.ev.fields)
+}
+
+// HasField reports whether key exists in the event's fields (requires CapRead).
 func (c *Context) HasField(key string) bool {
-	_, ok := c.Field(key)
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) || c.ev.fields == nil {
+		return false
+	}
+	_, ok := c.ev.fields[key]
 	return ok
 }
 
-// FieldKeys returns the sorted keys present in c.Fields.
+// FieldKeys returns the sorted field keys if CapRead is granted.
 func (c *Context) FieldKeys() []string {
-	if c == nil || len(c.Fields) == 0 {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(c.Fields))
+	return c.ev.FieldKeys()
 }
 
-// GetMeta returns the metadata value stored under key.
+// SetField mutates an event field if CapWrite is granted and key is permitted
+// by the event's writable field allowlist.
+func (c *Context) SetField(key string, val any) error {
+	if c == nil || c.ev == nil {
+		return fmt.Errorf("hook context must not be nil")
+	}
+	if !c.caps.Has(CapWrite) {
+		return DeniedError(CapWrite, c.Event())
+	}
+	if key == "" {
+		return fmt.Errorf("field key must not be empty")
+	}
+	if !c.writableAll && !c.writableSet[key] {
+		return FieldNotWritableError(key, c.Event())
+	}
+	c.ev.setFieldInternal(key, cloneValue(val))
+	return nil
+}
+
+// GetMeta returns a cloned copy of the metadata value under key if CapRead is
+// granted and key exists.
 func (c *Context) GetMeta(key string) (any, bool) {
-	if c == nil || c.Meta == nil {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) || c.ev.meta == nil {
 		return nil, false
 	}
-	v, ok := c.Meta[key]
-	return v, ok
-}
-
-// SetMeta stores a metadata value under key, initializing Meta if needed.
-func (c *Context) SetMeta(key string, val any) {
-	if c.Meta == nil {
-		c.Meta = make(map[string]any)
+	v, ok := c.ev.meta[key]
+	if !ok {
+		return nil, false
 	}
-	c.Meta[key] = val
+	return cloneValue(v), true
 }
 
-// DelMeta removes key from Meta.
-func (c *Context) DelMeta(key string) {
-	if c == nil || c.Meta == nil {
-		return
+// Meta returns a deep-cloned snapshot of event metadata if CapRead is granted,
+// or nil otherwise.
+func (c *Context) Meta() map[string]any {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
+		return nil
 	}
-	delete(c.Meta, key)
+	return CloneMap(c.ev.meta)
 }
 
-// MetaKeys returns the sorted keys present in c.Meta.
+// MetaKeys returns the sorted metadata keys if CapRead is granted.
 func (c *Context) MetaKeys() []string {
-	if c == nil || len(c.Meta) == 0 {
+	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(c.Meta))
+	return c.ev.MetaKeys()
 }
 
-// Clone returns a copy of c with cloned Fields and Meta maps. Byte slices,
-// string slices, []any slices, and map[string]any values are deep-copied.
-func (c *Context) Clone() *Context {
-	if c == nil {
+// SetMeta stores a metadata value under key if CapMeta is granted.
+func (c *Context) SetMeta(key string, val any) error {
+	if c == nil || c.ev == nil {
+		return fmt.Errorf("hook context must not be nil")
+	}
+	if !c.caps.Has(CapMeta) {
+		return DeniedError(CapMeta, c.Event())
+	}
+	if key == "" {
+		return fmt.Errorf("meta key must not be empty")
+	}
+	if c.ev.meta == nil {
+		c.ev.meta = make(map[string]any)
+	}
+	c.ev.meta[key] = cloneValue(val)
+	return nil
+}
+
+// DelMeta removes key from metadata if CapMeta is granted.
+func (c *Context) DelMeta(key string) error {
+	if c == nil || c.ev == nil {
+		return fmt.Errorf("hook context must not be nil")
+	}
+	if !c.caps.Has(CapMeta) {
+		return DeniedError(CapMeta, c.Event())
+	}
+	if c.ev.meta == nil {
 		return nil
 	}
-	return &Context{
-		Event:       c.Event,
-		Module:      c.Module,
-		Fields:      CloneMap(c.Fields),
-		Meta:        CloneMap(c.Meta),
-		changedKeys: slices.Clone(c.changedKeys),
-	}
+	delete(c.ev.meta, key)
+	return nil
 }
 
 // CloneMap returns a deep copy of a string-keyed metadata/field map.
@@ -222,9 +488,10 @@ type Hook interface {
 }
 
 // Hookable is an optional interface implemented by modules that expose named
-// hook event points.
+// hook event points and their capability specifications.
 type Hookable interface {
 	SupportedHooks() []string
+	HookSpecs() []EventSpec
 }
 
 // Func adapts a plain Go function to the Hook interface.
@@ -258,35 +525,36 @@ type Registration struct {
 }
 
 // Runner manages hooks registered per event name on a module and executes them
-// sequentially in registration order. It is safe for concurrent use and
-// implements io.Closer to release any closable hooks.
+// sequentially in registration order with capability enforcement. It is safe
+// for concurrent use and implements io.Closer to release any closable hooks.
 type Runner struct {
-	mu      sync.RWMutex
-	allowed map[string]bool
-	hooks   map[string][]Hook
+	mu    sync.RWMutex
+	specs map[string]EventSpec
+	hooks map[string][]Hook
 }
 
-// NewRunner creates a Runner. When allowedEvents is non-empty, Add rejects any
-// event name not in allowedEvents.
-func NewRunner(allowedEvents ...string) *Runner {
+// NewRunner creates a Runner. When specs is non-empty, Add rejects any event
+// name not declared in specs, and Run enforces each event's declared
+// capabilities.
+func NewRunner(specs ...EventSpec) *Runner {
 	r := &Runner{
 		hooks: make(map[string][]Hook),
 	}
-	if len(allowedEvents) > 0 {
-		r.allowed = make(map[string]bool, len(allowedEvents))
-		for _, ev := range allowedEvents {
-			if ev != "" {
-				r.allowed[ev] = true
+	if len(specs) > 0 {
+		r.specs = make(map[string]EventSpec, len(specs))
+		for _, spec := range specs {
+			if spec.Name != "" {
+				r.specs[spec.Name] = spec.Clone()
 			}
 		}
 	}
 	return r
 }
 
-// NewRunnerWith creates a Runner for allowedEvents and adds all registrations
-// in order, returning the first registration error encountered.
-func NewRunnerWith(allowedEvents []string, regs []Registration) (*Runner, error) {
-	r := NewRunner(allowedEvents...)
+// NewRunnerWith creates a Runner for specs and adds all registrations in order,
+// returning the first registration error encountered.
+func NewRunnerWith(specs []EventSpec, regs []Registration) (*Runner, error) {
+	r := NewRunner(specs...)
 	for _, reg := range regs {
 		if err := r.Add(reg.Event, reg.Hook); err != nil {
 			return nil, err
@@ -307,8 +575,10 @@ func (r *Runner) Add(event string, h Hook) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if len(r.allowed) > 0 && !r.allowed[event] {
-		return fmt.Errorf("unsupported hook event %q (supported: %s)", event, strings.Join(slices.Sorted(maps.Keys(r.allowed)), ", "))
+	if len(r.specs) > 0 {
+		if _, ok := r.specs[event]; !ok {
+			return fmt.Errorf("unsupported hook event %q (supported: %s)", event, strings.Join(slices.Sorted(maps.Keys(r.specs)), ", "))
+		}
 	}
 
 	r.hooks[event] = append(r.hooks[event], h)
@@ -335,32 +605,74 @@ func (r *Runner) Hooks(event string) []Hook {
 	return slices.Clone(r.hooks[event])
 }
 
-// SupportedEvents returns the sorted list of allowed event names configured
-// on this Runner, or nil if all event names are allowed.
+// SupportedEvents returns the sorted list of allowed event names configured on
+// this Runner, or nil if all event names are allowed.
 func (r *Runner) SupportedEvents() []string {
-	if r == nil || len(r.allowed) == 0 {
+	if r == nil || len(r.specs) == 0 {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(r.allowed))
+	return slices.Sorted(maps.Keys(r.specs))
 }
 
-// Run executes all hooks registered for hctx.Event sequentially in
-// registration order. If any hook returns Deny or an error, execution stops
-// immediately and that result is returned.
-func (r *Runner) Run(ctx context.Context, hctx *Context) (Action, error) {
-	if hctx == nil {
-		return Deny, fmt.Errorf("hook context must not be nil")
+// EventSpecs returns the sorted list of EventSpec declarations configured on
+// this Runner, or nil if no specs were declared.
+func (r *Runner) EventSpecs() []EventSpec {
+	if r == nil || len(r.specs) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(r.specs))
+	out := make([]EventSpec, len(names))
+	for i, name := range names {
+		out[i] = r.specs[name].Clone()
+	}
+	return out
+}
+
+// EventSpec returns the declared EventSpec for event, if any.
+func (r *Runner) EventSpec(event string) (EventSpec, bool) {
+	if r == nil || len(r.specs) == 0 {
+		return EventSpec{}, false
+	}
+	spec, ok := r.specs[event]
+	if !ok {
+		return EventSpec{}, false
+	}
+	return spec.Clone(), true
+}
+
+// Run executes all hooks registered for ev.Event() sequentially in registration
+// order, passing each hook a capability-scoped *Context derived from ev (and
+// bounded by the Runner's declared EventSpec if present). If any hook returns
+// Deny or an error, execution stops immediately and that result is returned.
+// Returning Deny when CapVerdict is not granted fails with ErrCapabilityDenied.
+func (r *Runner) Run(ctx context.Context, ev *Event) (Action, error) {
+	if ev == nil {
+		return Deny, fmt.Errorf("hook event must not be nil")
 	}
 	if r == nil {
 		return Allow, nil
 	}
 
+	evName := ev.Event()
+
 	r.mu.RLock()
-	list := slices.Clone(r.hooks[hctx.Event])
+	spec, hasSpec := r.specs[evName]
+	hasSpecTable := len(r.specs) > 0
+	list := slices.Clone(r.hooks[evName])
 	r.mu.RUnlock()
 
+	if hasSpecTable && !hasSpec {
+		return Deny, fmt.Errorf("unsupported hook event %q", evName)
+	}
 	if len(list) == 0 {
 		return Allow, nil
+	}
+
+	var hctx *Context
+	if hasSpec {
+		hctx = ev.restrictedContext(spec)
+	} else {
+		hctx = ev.Context()
 	}
 
 	for _, h := range list {
@@ -371,9 +683,12 @@ func (r *Runner) Run(ctx context.Context, hctx *Context) (Action, error) {
 		}
 		act, err := h.Run(ctx, hctx)
 		if err != nil {
-			return Deny, fmt.Errorf("hook %q (%s): %w", h.Name(), hctx.Event, err)
+			return Deny, fmt.Errorf("hook %q (%s): %w", h.Name(), evName, err)
 		}
 		if act == Deny {
+			if !hctx.HasCapability(CapVerdict) {
+				return Deny, fmt.Errorf("hook %q (%s): %w", h.Name(), evName, DeniedError(CapVerdict, evName))
+			}
 			return Deny, nil
 		}
 	}

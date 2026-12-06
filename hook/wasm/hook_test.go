@@ -2,6 +2,7 @@ package wasm_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,35 +28,37 @@ func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 		t.Fatalf("Name() = %q; want client-check", h.Name())
 	}
 
+	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
+
 	// Allowed: client_port >= 1024 and payload doesn't start with 'X'.
-	allowCtx := hook.NewContext("client_accept", "edge").
+	allowEv := hook.NewEvent(spec, "edge").
 		WithField("client_port", 40000).
 		WithField("payload", []byte("hello"))
-	act, err := h.Run(context.Background(), allowCtx)
+	act, err := h.Run(context.Background(), allowEv.Context())
 	if err != nil {
 		t.Fatalf("Run allow: %v", err)
 	}
 	if act != hook.Allow {
 		t.Fatalf("act = %v; want Allow", act)
 	}
-	if v, ok := allowCtx.GetMeta("from"); !ok || v != "wasm" {
+	if v, ok := allowEv.GetMeta("from"); !ok || v != "wasm" {
 		t.Fatalf("meta[from] = (%v, %v); want (wasm, true)", v, ok)
 	}
 
 	// Denied: client_port < 1024.
-	lowPortCtx := hook.NewContext("client_accept", "edge").
+	lowPortEv := hook.NewEvent(spec, "edge").
 		WithField("client_port", 80).
 		WithField("payload", []byte("hello"))
-	act, err = h.Run(context.Background(), lowPortCtx)
+	act, err = h.Run(context.Background(), lowPortEv.Context())
 	if err != nil || act != hook.Deny {
 		t.Fatalf("Run low port = (%v, %v); want (Deny, nil)", act, err)
 	}
 
 	// Denied: payload starts with 'X' (0x58).
-	badPayloadCtx := hook.NewContext("client_accept", "edge").
+	badPayloadEv := hook.NewEvent(spec, "edge").
 		WithField("client_port", 40000).
 		WithField("payload", []byte("X-blocked"))
-	act, err = h.Run(context.Background(), badPayloadCtx)
+	act, err = h.Run(context.Background(), badPayloadEv.Context())
 	if err != nil || act != hook.Deny {
 		t.Fatalf("Run bad payload = (%v, %v); want (Deny, nil)", act, err)
 	}
@@ -71,24 +74,118 @@ func TestWasmHookJSONAndEventHostCalls(t *testing.T) {
 	}
 	defer func() { _ = h.Close() }()
 
-	hctx := hook.NewContext("client_accept", "edge-udp").
+	ev := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge-udp").
 		WithField("client_ip", "192.0.2.10")
-	act, err := h.Run(context.Background(), hctx)
+	act, err := h.Run(context.Background(), ev.Context())
 	if err != nil || act != hook.Allow {
 		t.Fatalf("Run = (%v, %v); want (Allow, nil)", act, err)
 	}
 
-	ev, _ := hctx.GetMeta("event")
-	if ev != "client_accept" {
-		t.Errorf("meta[event] = %q; want client_accept", ev)
+	evName, _ := ev.GetMeta("event")
+	if evName != "client_accept" {
+		t.Errorf("meta[event] = %q; want client_accept", evName)
 	}
-	mod, _ := hctx.GetMeta("module")
+	mod, _ := ev.GetMeta("module")
 	if mod != "edge-udp" {
 		t.Errorf("meta[module] = %q; want edge-udp", mod)
 	}
-	rawJSON, _ := hctx.GetMeta("json")
+	rawJSON, _ := ev.GetMeta("json")
 	if s, ok := rawJSON.(string); !ok || !strings.Contains(s, `"client_ip":"192.0.2.10"`) {
 		t.Errorf("meta[json] = %v; expected JSON containing client_ip", rawJSON)
+	}
+
+	// Without CapRead, get_context_json must NOT leak fields.
+	noReadEv := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapMeta}, "edge-udp").
+		WithField("client_ip", "192.0.2.10")
+	if act, err := h.Run(context.Background(), noReadEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("Run noReadFields = (%v, %v); want (Allow, nil)", act, err)
+	}
+	scopedJSON, _ := noReadEv.GetMeta("json")
+	if s, ok := scopedJSON.(string); !ok || strings.Contains(s, "192.0.2.10") {
+		t.Errorf("scoped JSON leaked unreadable field: %v", scopedJSON)
+	}
+}
+
+func TestWasmHookCapabilityEnforcement(t *testing.T) {
+	checkHook, err := wasmhook.New(
+		wasmhook.WithName("client-check"),
+		wasmhook.WithBytes(buildClientCheckHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New client-check: %v", err)
+	}
+	defer func() { _ = checkHook.Close() }()
+
+	// Missing CapRead fails with ErrCapabilityDenied.
+	noRead := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapMeta | hook.CapVerdict}, "m").
+		WithField("client_port", 40000).WithField("payload", []byte("hi"))
+	if act, err := checkHook.Run(context.Background(), noRead.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("missing CapRead = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Missing CapMeta fails with ErrCapabilityDenied when guest calls set_meta.
+	noMeta := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapVerdict}, "m").
+		WithField("client_port", 40000).WithField("payload", []byte("hi"))
+	if act, err := checkHook.Run(context.Background(), noMeta.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("missing CapMeta = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Missing CapVerdict fails with ErrCapabilityDenied when guest returns -1.
+	noVerdict := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapMeta}, "m").
+		WithField("client_port", 80).WithField("payload", []byte("hi"))
+	if act, err := checkHook.Run(context.Background(), noVerdict.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("missing CapVerdict = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+
+	// Guest calling set_field (and ignoring -1 return) must fail closed without CapWrite.
+	setFieldHook, err := wasmhook.New(
+		wasmhook.WithName("set-field"),
+		wasmhook.WithBytes(buildSetFieldHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New set-field: %v", err)
+	}
+	defer func() { _ = setFieldHook.Close() }()
+
+	roEv := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge").
+		WithField("payload", []byte("orig"))
+	if act, err := setFieldHook.Run(context.Background(), roEv.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+		t.Fatalf("set_field without CapWrite = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+	}
+	if v, _ := roEv.Field("payload"); string(v.([]byte)) != "orig" {
+		t.Fatalf("payload mutated despite capability denial: %v", v)
+	}
+
+	// Same guest succeeds when CapWrite allows "payload".
+	rwEv := hook.NewEvent(hook.EventSpec{
+		Name:           "packet",
+		Capabilities:   hook.CapAll,
+		WritableFields: []string{"payload"},
+	}, "tx").WithField("payload", []byte("orig"))
+	if act, err := setFieldHook.Run(context.Background(), rwEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("set_field with CapWrite = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if v, _ := rwEv.Field("payload"); v != "new" {
+		t.Fatalf("payload = %v; want new", v)
+	}
+
+	// Guest checking has_cap("write").
+	hasCapHook, err := wasmhook.New(
+		wasmhook.WithName("has-cap"),
+		wasmhook.WithBytes(buildHasCapHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New has-cap: %v", err)
+	}
+	defer func() { _ = hasCapHook.Close() }()
+
+	withWrite := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapWrite | hook.CapVerdict}, "m")
+	if act, err := hasCapHook.Run(context.Background(), withWrite.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("has_cap granted = (%v, %v); want (Allow, nil)", act, err)
+	}
+	withoutWrite := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapVerdict}, "m")
+	if act, err := hasCapHook.Run(context.Background(), withoutWrite.Context()); err != nil || act != hook.Deny {
+		t.Fatalf("has_cap missing = (%v, %v); want (Deny, nil)", act, err)
 	}
 }
 
@@ -117,10 +214,10 @@ func TestWasmHookConcurrencyAndFile(t *testing.T) {
 				if i%2 == 1 {
 					port = 100
 				}
-				hctx := hook.NewContext("client_accept", "srv").
+				ev := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "srv").
 					WithField("client_port", port).
 					WithField("payload", []byte("ok"))
-				act, err := h.Run(context.Background(), hctx)
+				act, err := h.Run(context.Background(), ev.Context())
 				if err != nil {
 					t.Errorf("Run: %v", err)
 					return
@@ -150,7 +247,7 @@ func TestWasmHookTimeoutOnInfiniteLoop(t *testing.T) {
 	}
 	defer func() { _ = h.Close() }()
 
-	act, err := h.Run(context.Background(), hook.NewContext("ev", "m"))
+	act, err := h.Run(context.Background(), hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
 	if err == nil || !strings.Contains(err.Error(), "timed out") || act != hook.Deny {
 		t.Fatalf("expected timeout error + Deny, got act=%v err=%v", act, err)
 	}
@@ -174,12 +271,13 @@ func TestWasmHookValidationAndClose(t *testing.T) {
 	if _, err := h.Run(context.Background(), nil); err == nil {
 		t.Fatal("expected error for nil context")
 	}
-	act, err := h.Run(context.Background(), hook.NewContext("ev", "m"))
+	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
+	act, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context())
 	if err != nil || act != hook.Allow {
 		t.Fatalf("Run const 0 = (%v, %v); want (Allow, nil)", act, err)
 	}
 	_ = h.Close()
-	if _, err := h.Run(context.Background(), hook.NewContext("ev", "m")); err == nil {
+	if _, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil {
 		t.Fatal("expected error after Close")
 	}
 }
@@ -538,5 +636,114 @@ func buildInfiniteLoopHookWasm() []byte {
 	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
 	codeSec = append(codeSec, body...)
 	mod = append(mod, wasmSection(10, codeSec)...)
+	return mod
+}
+
+// buildSetFieldHookWasm builds a Wasm module that calls
+// darkoob.set_field("payload", "new"), drops its return value, and returns 0.
+func buildSetFieldHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	var typeSec []byte
+	typeSec = append(typeSec, 2)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 1)
+	impSec = append(impSec, wasmStr("darkoob")...)
+	impSec = append(impSec, wasmStr("set_field")...)
+	impSec = append(impSec, 0x00, 0x00)
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	mod = append(mod, wasmSection(3, []byte{1, 1})...)
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x01)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Data: 0="payload"(7), 16="new"(3)
+	body := []byte{
+		0x00,                                           // 0 locals
+		0x41, 0, 0x41, 7, 0x41, 16, 0x41, 3, 0x10, 0x00, // call set_field("payload", "new")
+		0x1a,       // drop
+		0x41, 0x00, // return 0
+		0x0b,
+	}
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	addSeg := func(buf *[]byte, offset int32, s string) {
+		*buf = append(*buf, 0x00, 0x41)
+		*buf = append(*buf, sleb128(offset)...)
+		*buf = append(*buf, 0x0b)
+		*buf = append(*buf, wasmStr(s)...)
+	}
+	var dataSec []byte
+	dataSec = append(dataSec, 2)
+	addSeg(&dataSec, 0, "payload")
+	addSeg(&dataSec, 16, "new")
+	mod = append(mod, wasmSection(11, dataSec)...)
+	return mod
+}
+
+// buildHasCapHookWasm builds a Wasm module that calls
+// darkoob.has_cap("write") and returns 0 if granted (1) else -1.
+func buildHasCapHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	var typeSec []byte
+	typeSec = append(typeSec, 2)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 1)
+	impSec = append(impSec, wasmStr("darkoob")...)
+	impSec = append(impSec, wasmStr("has_cap")...)
+	impSec = append(impSec, 0x00, 0x00)
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	mod = append(mod, wasmSection(3, []byte{1, 1})...)
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x01)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Data: 0="write"(5)
+	// return has_cap("write") - 1  (1 -> 0 Allow, 0 -> -1 Deny)
+	body := []byte{
+		0x00,
+		0x41, 0, 0x41, 5, 0x10, 0x00,
+		0x41, 1, 0x6b, // i32.sub
+		0x0b,
+	}
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	var dataSec []byte
+	dataSec = append(dataSec, 1, 0x00, 0x41, 0x00, 0x0b)
+	dataSec = append(dataSec, wasmStr("write")...)
+	mod = append(mod, wasmSection(11, dataSec)...)
 	return mod
 }

@@ -268,8 +268,14 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 		}
 		return hook.Deny, fmt.Errorf("wasm hook %q: call %s: %w", h.name, h.entry, err)
 	}
+	if inst.state.capErr != nil {
+		return hook.Deny, fmt.Errorf("wasm hook %q: %w", h.name, inst.state.capErr)
+	}
 
 	if int32(inst.stack[0]) < 0 {
+		if !hctx.HasCapability(hook.CapVerdict) {
+			return hook.Deny, fmt.Errorf("wasm hook %q: %w", h.name, hook.DeniedError(hook.CapVerdict, hctx.Event()))
+		}
 		return hook.Deny, nil
 	}
 	return hook.Allow, nil

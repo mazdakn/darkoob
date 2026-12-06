@@ -220,6 +220,68 @@ def hook(ctx):
 	}
 }
 
+func TestServerClientAcceptCapabilitiesEnforced(t *testing.T) {
+	// Attempting to write an event field inside client_accept must be rejected
+	// because ClientAcceptSpec does not grant hook.CapWrite.
+	mutateHook, err := starlarkhook.New(
+		starlarkhook.WithName("mutate-attempt"),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.payload = "mutated"
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+
+	srv, err := udpserver.New(
+		udpserver.WithName("cap-udp"),
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithOnClientAccept(mutateHook),
+	)
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	specs := srv.HookSpecs()
+	if len(specs) != 1 || specs[0].Name != udpserver.EventClientAccept || specs[0].HasCapability(hook.CapWrite) {
+		t.Fatalf("HookSpecs() = %+v; want ClientAcceptSpec without CapWrite", specs)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotCh := make(chan *packet.Packet, 2)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	_, _ = client.WriteToUDPAddrPort([]byte("hello"), srv.Addr())
+
+	select {
+	case p := <-gotCh:
+		t.Fatalf("unexpectedly admitted packet %q despite capability violation", p.Payload)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+}
+
 func TestServerClientAcceptWasmHook(t *testing.T) {
 	// Minimal Wasm hook: denies if first payload byte == 'X', otherwise sets meta "gate"="wasm" and allows.
 	wh, err := wasmhook.New(

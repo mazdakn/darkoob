@@ -2,6 +2,7 @@ package starlark_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,8 @@ func TestHookInspectAllowDenyAndMeta(t *testing.T) {
 		starlarkhook.WithCode(`
 def hook(ctx):
     if ctx.event != "client_accept" or ctx.module != "edge":
+        return DENY
+    if not ctx.has_cap("read") or ctx.has_cap("write"):
         return DENY
     if not ctx.has("client_ip"):
         return DENY
@@ -41,50 +44,52 @@ def hook(ctx):
 		t.Fatalf("Name() = %q; want client-gate", h.Name())
 	}
 
+	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
+
 	// Allowed case.
-	hctx := hook.NewContext("client_accept", "edge").
+	ev := hook.NewEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.5").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("hi"))
-	act, err := h.Run(context.Background(), hctx)
+	act, err := h.Run(context.Background(), ev.Context())
 	if err != nil {
 		t.Fatalf("Run allow: %v", err)
 	}
 	if act != hook.Allow {
 		t.Fatalf("act = %v; want Allow", act)
 	}
-	if v, _ := hctx.GetMeta("accepted_ip"); v != "10.0.0.5" {
+	if v, _ := ev.GetMeta("accepted_ip"); v != "10.0.0.5" {
 		t.Errorf("meta[accepted_ip] = %v; want 10.0.0.5", v)
 	}
-	if v, _ := hctx.GetMeta("port"); v != 50000 {
+	if v, _ := ev.GetMeta("port"); v != 50000 {
 		t.Errorf("meta[port] = %v; want 50000", v)
 	}
-	if v, _ := hctx.GetMeta("hex"); v != "6869" {
+	if v, _ := ev.GetMeta("hex"); v != "6869" {
 		t.Errorf("meta[hex] = %v; want 6869", v)
 	}
-	if _, ok := hctx.GetMeta("temp"); ok {
+	if _, ok := ev.GetMeta("temp"); ok {
 		t.Errorf("expected temp meta to be deleted")
 	}
-	if v, _ := hctx.GetMeta("field_count"); v != 3 {
+	if v, _ := ev.GetMeta("field_count"); v != 3 {
 		t.Errorf("meta[field_count] = %v; want 3", v)
 	}
 
 	// Denied by IP.
-	denied := hook.NewContext("client_accept", "edge").
+	denied := hook.NewEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.99").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("hi"))
-	act, err = h.Run(context.Background(), denied)
+	act, err = h.Run(context.Background(), denied.Context())
 	if err != nil || act != hook.Deny {
 		t.Fatalf("Run denied IP = (%v, %v); want (Deny, nil)", act, err)
 	}
 
 	// Denied by bool False.
-	deniedPayload := hook.NewContext("client_accept", "edge").
+	deniedPayload := hook.NewEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.5").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("X-bad"))
-	act, err = h.Run(context.Background(), deniedPayload)
+	act, err = h.Run(context.Background(), deniedPayload.Context())
 	if err != nil || act != hook.Deny {
 		t.Fatalf("Run denied payload = (%v, %v); want (Deny, nil)", act, err)
 	}
@@ -111,13 +116,118 @@ def on_client(ctx):
 		t.Fatalf("New: %v", err)
 	}
 
-	hctx := hook.NewContext("custom", "mod").WithField("user", "alice")
-	act, err := h.Run(context.Background(), hctx)
+	ev := hook.NewEvent(hook.EventSpec{Name: "custom", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "mod").
+		WithField("user", "alice")
+	act, err := h.Run(context.Background(), ev.Context())
 	if err != nil || act != hook.Allow {
 		t.Fatalf("Run = (%v, %v); want (Allow, nil)", act, err)
 	}
-	if v, _ := hctx.GetMeta("seen"); v != "none:alice" {
+	if v, _ := ev.GetMeta("seen"); v != "none:alice" {
 		t.Fatalf("meta[seen] = %v; want none:alice", v)
+	}
+}
+
+func TestHookCapabilitiesEnforced(t *testing.T) {
+	cases := []struct {
+		name string
+		spec hook.EventSpec
+		code string
+	}{
+		{
+			name: "write field rejected without CapWrite",
+			spec: hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict},
+			code: `def hook(ctx):
+    ctx.client_ip = "1.2.3.4"
+    return ALLOW`,
+		},
+		{
+			name: "ctx.set rejected without CapWrite",
+			spec: hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict},
+			code: `def hook(ctx):
+    ctx.set("client_ip", "1.2.3.4")
+    return ALLOW`,
+		},
+		{
+			name: "write outside WritableFields allowlist rejected",
+			spec: hook.EventSpec{
+				Name:           "packet",
+				Capabilities:   hook.CapAll,
+				WritableFields: []string{"payload"},
+			},
+			code: `def hook(ctx):
+    ctx.src = "1.2.3.4:1000"
+    return ALLOW`,
+		},
+		{
+			name: "read field rejected without CapRead",
+			spec: hook.EventSpec{Name: "blind", Capabilities: hook.CapMeta},
+			code: `def hook(ctx):
+    _ = ctx.client_ip
+    return ALLOW`,
+		},
+		{
+			name: "read meta rejected without CapRead",
+			spec: hook.EventSpec{Name: "write_only_meta", Capabilities: hook.CapMeta},
+			code: `def hook(ctx):
+    _ = ctx.get_meta("k")
+    return ALLOW`,
+		},
+		{
+			name: "write meta rejected without CapMeta",
+			spec: hook.EventSpec{Name: "ro", Capabilities: hook.CapRead},
+			code: `def hook(ctx):
+    ctx.set_meta("k", "v")
+    return ALLOW`,
+		},
+		{
+			name: "del meta rejected without CapMeta",
+			spec: hook.EventSpec{Name: "ro", Capabilities: hook.CapRead},
+			code: `def hook(ctx):
+    ctx.del_meta("k")
+    return ALLOW`,
+		},
+		{
+			name: "deny verdict rejected without CapVerdict",
+			spec: hook.EventSpec{Name: "observe", Capabilities: hook.CapRead},
+			code: `def hook(ctx):
+    return DENY`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := starlarkhook.New(starlarkhook.WithName("cap-test"), starlarkhook.WithCode(tc.code))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ev := hook.NewEvent(tc.spec, "mod").
+				WithField("client_ip", "10.0.0.1").
+				WithField("src", "10.0.0.1:1000").
+				WithMeta(map[string]any{"k": "v"})
+			act, err := h.Run(context.Background(), ev.Context())
+			if !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
+				t.Fatalf("Run = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
+			}
+		})
+	}
+
+	// Verify dir(ctx) only exposes permitted attributes for CapRead | CapVerdict.
+	dirHook, err := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    attrs = dir(ctx)
+    if "set" in attrs or "set_meta" in attrs or "del_meta" in attrs or "writable_fields" in attrs:
+        return False
+    if "fields" not in attrs or "meta" not in attrs or "capabilities" not in attrs:
+        return False
+    return ALLOW
+`))
+	if err != nil {
+		t.Fatalf("New dirHook: %v", err)
+	}
+	roEv := hook.NewEvent(hook.EventSpec{Name: "observe", Capabilities: hook.CapRead | hook.CapVerdict}, "mod").
+		WithField("a", 1)
+	if act, err := dirHook.Run(context.Background(), roEv.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("dirHook = (%v, %v); want (Allow, nil)", act, err)
 	}
 }
 
@@ -131,6 +241,8 @@ func TestHookStepLimitAndErrors(t *testing.T) {
 	if _, err := starlarkhook.New(starlarkhook.WithCode("x = 1")); err == nil {
 		t.Fatal("expected error when entry function missing")
 	}
+
+	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
 
 	// Step limit exceeded.
 	h, err := starlarkhook.New(
@@ -147,7 +259,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := h.Run(context.Background(), hook.NewContext("ev", "m")); err == nil || !strings.Contains(err.Error(), "too many steps") {
+	if _, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "too many steps") {
 		t.Fatalf("expected step limit error, got %v", err)
 	}
 
@@ -156,7 +268,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New badRet: %v", err)
 	}
-	if _, err := badRet.Run(context.Background(), hook.NewContext("ev", "m")); err == nil || !strings.Contains(err.Error(), "invalid return type") {
+	if _, err := badRet.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "invalid return type") {
 		t.Fatalf("expected invalid return type error, got %v", err)
 	}
 
@@ -179,14 +291,16 @@ def hook(ctx):
 		t.Fatalf("New: %v", err)
 	}
 
+	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
+
 	var wg sync.WaitGroup
 	for g := range 12 {
 		id := g
 		wg.Go(func() {
 			for i := range 50 {
 				n := id*100 + i
-				hctx := hook.NewContext("ev", "m").WithField("n", n)
-				act, err := h.Run(context.Background(), hctx)
+				ev := hook.NewEvent(evSpec, "m").WithField("n", n)
+				act, err := h.Run(context.Background(), ev.Context())
 				if err != nil {
 					t.Errorf("Run: %v", err)
 					return
@@ -199,7 +313,7 @@ def hook(ctx):
 					t.Errorf("n=%d: act=%v; want %v", n, act, want)
 					return
 				}
-				if v, _ := hctx.GetMeta("doubled"); v != n*2 {
+				if v, _ := ev.GetMeta("doubled"); v != n*2 {
 					t.Errorf("n=%d: doubled=%v; want %d", n, v, n*2)
 					return
 				}

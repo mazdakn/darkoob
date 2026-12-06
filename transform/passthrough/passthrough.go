@@ -36,11 +36,25 @@ import (
 //   - egress_iface (string): egress interface name
 //   - name (string): packet name
 //
-// Packet Meta is seeded into Context.Meta before hooks run and synced back on
+// Packet Meta is seeded into the event before hooks run and synced back on
 // Allow. Any packet field modified via Context.SetField is validated and
 // applied back onto the packet in write order. Returning hook.Deny drops the
 // packet.
 const EventPacket = "packet"
+
+// PacketSpec declares the capabilities granted to EventPacket hooks.
+// Hooks may read and mutate known packet fields, read and write packet
+// metadata, emit logs, and drop packets.
+var PacketSpec = hook.EventSpec{
+	Name:         EventPacket,
+	Capabilities: hook.CapAll,
+	WritableFields: []string{
+		"src", "src_ip", "src_port",
+		"dst", "dst_ip", "dst_port",
+		"proto", "payload", "size",
+		"ingress_iface", "egress_iface", "name",
+	},
+}
 
 // Option configures a passthrough Transformer.
 type Option func(*options) error
@@ -111,7 +125,7 @@ func New(opts ...Option) (*Transformer, error) {
 		}
 	}
 
-	runner, err := hook.NewRunnerWith([]string{EventPacket}, o.hooks)
+	runner, err := hook.NewRunnerWith([]hook.EventSpec{PacketSpec}, o.hooks)
 	if err != nil {
 		return nil, fmt.Errorf("passthrough %q: %w", o.name, err)
 	}
@@ -130,6 +144,12 @@ func (t *Transformer) Name() string {
 // SupportedHooks returns the hook event names supported by Transformer.
 func (t *Transformer) SupportedHooks() []string {
 	return t.hooks.SupportedEvents()
+}
+
+// HookSpecs returns the capability specifications of all hook events supported
+// by Transformer.
+func (t *Transformer) HookSpecs() []hook.EventSpec {
+	return t.hooks.EventSpecs()
 }
 
 // Close closes any closable hooks attached to the transformer.
@@ -153,7 +173,7 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return pkt, module.Continue, nil
 	}
 
-	hctx := hook.NewContext(EventPacket, t.name).
+	ev := hook.NewEvent(PacketSpec, t.name).
 		WithField("src", addrPortString(pkt.Src)).
 		WithField("src_ip", addrString(pkt.Src.Addr())).
 		WithField("src_port", int(pkt.Src.Port())).
@@ -165,13 +185,10 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		WithField("size", int(pkt.Size)).
 		WithField("ingress_iface", pkt.IngressIface).
 		WithField("egress_iface", pkt.EgressIface).
-		WithField("name", pkt.Name)
+		WithField("name", pkt.Name).
+		WithMeta(pkt.Meta)
 
-	if len(pkt.Meta) > 0 {
-		hctx.Meta = hook.CloneMap(pkt.Meta)
-	}
-
-	act, err := t.hooks.Run(ctx, hctx)
+	act, err := t.hooks.Run(ctx, ev)
 	if err != nil {
 		return nil, module.Drop, fmt.Errorf("passthrough %q: %w", t.name, err)
 	}
@@ -179,22 +196,18 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, module.Drop, nil
 	}
 
-	if err := applyChangedFields(pkt, hctx); err != nil {
+	if err := applyChangedFields(pkt, ev); err != nil {
 		return nil, module.Drop, fmt.Errorf("passthrough %q: %w", t.name, err)
 	}
 
-	if len(hctx.Meta) == 0 {
-		pkt.Meta = nil
-	} else {
-		pkt.Meta = hook.CloneMap(hctx.Meta)
-	}
+	pkt.Meta = ev.Meta()
 
 	return pkt, module.Continue, nil
 }
 
-func applyChangedFields(pkt *packet.Packet, hctx *hook.Context) error {
-	for _, key := range hctx.ChangedKeys() {
-		val, ok := hctx.Field(key)
+func applyChangedFields(pkt *packet.Packet, ev *hook.Event) error {
+	for _, key := range ev.ChangedKeys() {
+		val, ok := ev.Field(key)
 		if !ok {
 			continue
 		}

@@ -1,8 +1,10 @@
 // Package starlark provides a hook.Hook implementation that runs a
-// pre-compiled, sandboxed Starlark function against any module's hook.Context.
+// pre-compiled, sandboxed Starlark function against any module's capability-
+// scoped hook.Context.
 package starlark
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -11,26 +13,43 @@ import (
 	"github.com/mazdakn/darkoob/hook"
 )
 
-// starlarkContext exposes a *hook.Context to a Starlark hook script during a
-// single Hook.Run invocation.
+// starlarkContext exposes a capability-scoped *hook.Context to a Starlark hook
+// script during a single Hook.Run invocation.
 //
-// Built-in attributes and methods:
+// Always-available attributes and methods:
 //   - ctx.event: string event name
 //   - ctx.module: string module name
+//   - ctx.capabilities: sorted list of granted capability names
+//   - ctx.has_cap(name): bool reporting whether capability name is granted
+//
+// Exposed when hook.CapRead is granted:
 //   - ctx.fields: dict snapshot of module-provided fields
-//   - ctx.meta: dict snapshot of hook metadata
 //   - ctx.get(key, default=None): look up a field by key
 //   - ctx.has(key): bool reporting whether a field exists
 //   - ctx.keys(): sorted list of field keys
+//   - ctx.<field>: ergonomic attribute read for fields
+//   - ctx.meta: dict snapshot of hook metadata
 //   - ctx.get_meta(key, default=None): look up metadata by key
+//
+// Exposed when hook.CapWrite is granted:
+//   - ctx.set(key, value): mutate a field (checked against WritableFields)
+//   - ctx.writable_fields: sorted list of writable field names (or None if unrestricted)
+//   - ctx.<field> = value: ergonomic attribute write
+//
+// Exposed when hook.CapMeta is granted:
 //   - ctx.set_meta(key, value): set a metadata entry
 //   - ctx.del_meta(key): remove a metadata entry
-//
-// Any other attribute lookup falls back to ctx.Fields[name], allowing ergonomic
-// access such as ctx.client_ip or ctx.client_port.
 type starlarkContext struct {
 	hctx   *hook.Context
 	frozen bool
+	capErr error
+}
+
+func (c *starlarkContext) deny(err error) error {
+	if errors.Is(err, hook.ErrCapabilityDenied) && c.capErr == nil {
+		c.capErr = err
+	}
+	return err
 }
 
 var (
@@ -40,7 +59,7 @@ var (
 )
 
 func (c *starlarkContext) String() string {
-	return fmt.Sprintf("hook_context(event=%q, module=%q)", c.hctx.Event, c.hctx.Module)
+	return fmt.Sprintf("hook_context(event=%q, module=%q, caps=%q)", c.hctx.Event(), c.hctx.Module(), c.hctx.Capabilities().String())
 }
 
 func (c *starlarkContext) Type() string          { return "hook_context" }
@@ -48,37 +67,47 @@ func (c *starlarkContext) Freeze()               { c.frozen = true }
 func (c *starlarkContext) Truth() starlark.Bool  { return starlark.True }
 func (c *starlarkContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: hook_context") }
 
-var builtinContextAttrs = []string{
+var reservedContextAttrs = []string{
+	"capabilities",
 	"del_meta",
 	"event",
 	"fields",
 	"get",
 	"get_meta",
 	"has",
+	"has_cap",
 	"keys",
 	"meta",
 	"module",
 	"set",
 	"set_meta",
+	"writable_fields",
 }
 
 func (c *starlarkContext) AttrNames() []string {
-	fieldKeys := c.hctx.FieldKeys()
-	if len(fieldKeys) == 0 {
-		return slices.Clone(builtinContextAttrs)
-	}
-	seen := make(map[string]bool, len(builtinContextAttrs)+len(fieldKeys))
-	out := make([]string, 0, len(builtinContextAttrs)+len(fieldKeys))
-	for _, k := range builtinContextAttrs {
-		seen[k] = true
-		out = append(out, k)
-	}
-	for _, k := range fieldKeys {
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, k)
+	seen := make(map[string]bool)
+	var out []string
+	add := func(names ...string) {
+		for _, k := range names {
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
 		}
 	}
+
+	add("capabilities", "event", "has_cap", "module")
+	if c.hctx.HasCapability(hook.CapRead) {
+		add("fields", "get", "get_meta", "has", "keys", "meta")
+		add(c.hctx.FieldKeys()...)
+	}
+	if c.hctx.HasCapability(hook.CapWrite) {
+		add("set", "writable_fields")
+	}
+	if c.hctx.HasCapability(hook.CapMeta) {
+		add("del_meta", "set_meta")
+	}
+
 	slices.Sort(out)
 	return out
 }
@@ -86,28 +115,84 @@ func (c *starlarkContext) AttrNames() []string {
 func (c *starlarkContext) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "event":
-		return starlark.String(c.hctx.Event), nil
+		return starlark.String(c.hctx.Event()), nil
 	case "module":
-		return starlark.String(c.hctx.Module), nil
+		return starlark.String(c.hctx.Module()), nil
+	case "capabilities":
+		names := c.hctx.Capabilities().Names()
+		elems := make([]starlark.Value, len(names))
+		for i, n := range names {
+			elems[i] = starlark.String(n)
+		}
+		return starlark.NewList(elems), nil
+	case "has_cap":
+		return starlark.NewBuiltin("hook_context.has_cap", c.methodHasCap), nil
+
 	case "fields":
-		return goMapToStarlarkDict(c.hctx.Fields), nil
-	case "meta":
-		return goMapToStarlarkDict(c.hctx.Meta), nil
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
+		return goMapToStarlarkDict(c.hctx.Fields()), nil
 	case "get":
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.get", c.methodGet), nil
-	case "set":
-		return starlark.NewBuiltin("hook_context.set", c.methodSet), nil
 	case "has":
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.has", c.methodHas), nil
 	case "keys":
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.keys", c.methodKeys), nil
+	case "meta":
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
+		return goMapToStarlarkDict(c.hctx.Meta()), nil
 	case "get_meta":
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.get_meta", c.methodGetMeta), nil
+
+	case "set":
+		if !c.hctx.HasCapability(hook.CapWrite) {
+			return nil, c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
+		}
+		return starlark.NewBuiltin("hook_context.set", c.methodSet), nil
+	case "writable_fields":
+		if !c.hctx.HasCapability(hook.CapWrite) {
+			return nil, c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
+		}
+		wf := c.hctx.WritableFields()
+		if wf == nil {
+			return starlark.None, nil
+		}
+		elems := make([]starlark.Value, len(wf))
+		for i, k := range wf {
+			elems[i] = starlark.String(k)
+		}
+		return starlark.NewList(elems), nil
+
 	case "set_meta":
+		if !c.hctx.HasCapability(hook.CapMeta) {
+			return nil, c.deny(hook.DeniedError(hook.CapMeta, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.set_meta", c.methodSetMeta), nil
 	case "del_meta":
+		if !c.hctx.HasCapability(hook.CapMeta) {
+			return nil, c.deny(hook.DeniedError(hook.CapMeta, c.hctx.Event()))
+		}
 		return starlark.NewBuiltin("hook_context.del_meta", c.methodDelMeta), nil
+
 	default:
+		if !c.hctx.HasCapability(hook.CapRead) {
+			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
+		}
 		if v, ok := c.hctx.Field(name); ok {
 			return goToStarlark(v), nil
 		}
@@ -119,15 +204,29 @@ func (c *starlarkContext) SetField(name string, val starlark.Value) error {
 	if c.frozen {
 		return fmt.Errorf("cannot modify frozen hook context")
 	}
-	if slices.Contains(builtinContextAttrs, name) {
+	if slices.Contains(reservedContextAttrs, name) {
 		return fmt.Errorf("hook_context attribute %q is read-only", name)
+	}
+	if !c.hctx.HasCapability(hook.CapWrite) {
+		return c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
 	}
 	goVal, err := starlarkToGo(val)
 	if err != nil {
 		return fmt.Errorf("hook_context.%s: %w", name, err)
 	}
-	c.hctx.SetField(name, goVal)
-	return nil
+	return c.deny(c.hctx.SetField(name, goVal))
+}
+
+func (c *starlarkContext) methodHasCap(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &name); err != nil {
+		return nil, err
+	}
+	capFlag, ok := hook.ParseCapability(name)
+	if !ok {
+		return starlark.False, nil
+	}
+	return starlark.Bool(c.hctx.HasCapability(capFlag)), nil
 }
 
 func (c *starlarkContext) methodSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -139,14 +238,13 @@ func (c *starlarkContext) methodSet(_ *starlark.Thread, fn *starlark.Builtin, ar
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
 		return nil, err
 	}
-	if key == "" {
-		return nil, fmt.Errorf("field key must not be empty")
-	}
 	goVal, err := starlarkToGo(val)
 	if err != nil {
 		return nil, fmt.Errorf("set(%q): %w", key, err)
 	}
-	c.hctx.SetField(key, goVal)
+	if err := c.hctx.SetField(key, goVal); err != nil {
+		return nil, c.deny(err)
+	}
 	return starlark.None, nil
 }
 
@@ -205,14 +303,13 @@ func (c *starlarkContext) methodSetMeta(_ *starlark.Thread, fn *starlark.Builtin
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
 		return nil, err
 	}
-	if key == "" {
-		return nil, fmt.Errorf("meta key must not be empty")
-	}
 	goVal, err := starlarkToGo(val)
 	if err != nil {
 		return nil, fmt.Errorf("set_meta(%q): %w", key, err)
 	}
-	c.hctx.SetMeta(key, goVal)
+	if err := c.hctx.SetMeta(key, goVal); err != nil {
+		return nil, c.deny(err)
+	}
 	return starlark.None, nil
 }
 
@@ -224,7 +321,9 @@ func (c *starlarkContext) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
 		return nil, err
 	}
-	c.hctx.DelMeta(key)
+	if err := c.hctx.DelMeta(key); err != nil {
+		return nil, c.deny(err)
+	}
 	return starlark.None, nil
 }
 

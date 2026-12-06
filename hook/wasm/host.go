@@ -8,7 +8,7 @@
 //     func() -> i32
 //
 // Return value semantics:
-//   - < 0 (e.g. -1): deny the event (hook.Deny).
+//   - < 0 (e.g. -1): deny the event (hook.Deny; requires hook.CapVerdict).
 //   - >= 0 (e.g. 0): allow the event (hook.Allow).
 //
 // Optional guest exports:
@@ -16,24 +16,27 @@
 //     write guest memory).
 //   - "_initialize()": WASI reactor initializer called once per instance.
 //
-// Optional host imports (from module "darkoob"):
-//   - get_event(ptr i32, cap i32) -> i32
-//   - get_module(ptr i32, cap i32) -> i32
-//   - has_field(kptr i32, klen i32) -> i32
-//   - get_field(kptr i32, klen i32, vptr i32, vcap i32) -> i32
-//   - get_field_int(kptr i32, klen i32) -> i64
-//   - set_field(kptr i32, klen i32, vptr i32, vlen i32) -> i32
-//   - set_field_int(kptr i32, klen i32, val i64) -> i32
-//   - get_context_json(ptr i32, cap i32) -> i32
-//   - get_meta(kptr i32, klen i32, vptr i32, vcap i32) -> i32
-//   - set_meta(kptr i32, klen i32, vptr i32, vlen i32) -> i32
-//   - del_meta(kptr i32, klen i32) -> i32
-//   - log(ptr i32, len i32)
+// Optional host imports (from module "darkoob"), capability-checked against
+// the active hook.Context:
+//   - get_event(ptr i32, cap i32) -> i32                       (always permitted)
+//   - get_module(ptr i32, cap i32) -> i32                      (always permitted)
+//   - has_cap(ptr i32, len i32) -> i32                         (always permitted)
+//   - log(ptr i32, len i32)                                    (always permitted)
+//   - has_field(kptr i32, klen i32) -> i32                     (CapRead)
+//   - get_field(kptr i32, klen i32, vptr i32, vcap i32) -> i32 (CapRead)
+//   - get_field_int(kptr i32, klen i32) -> i64                 (CapRead)
+//   - get_meta(kptr i32, klen i32, vptr i32, vcap i32) -> i32  (CapRead)
+//   - get_context_json(ptr i32, cap i32) -> i32                (includes fields/meta when CapRead)
+//   - set_field(kptr i32, klen i32, vptr i32, vlen i32) -> i32 (CapWrite + WritableFields)
+//   - set_field_int(kptr i32, klen i32, val i64) -> i32        (CapWrite + WritableFields)
+//   - set_meta(kptr i32, klen i32, vptr i32, vlen i32) -> i32  (CapMeta)
+//   - del_meta(kptr i32, klen i32) -> i32                      (CapMeta)
 package wasm
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -50,6 +53,13 @@ type callState struct {
 	hctx     *hook.Context
 	logger   *slog.Logger
 	hookName string
+	capErr   error
+}
+
+func (s *callState) recordCapErr(err error) {
+	if s != nil && s.capErr == nil && errors.Is(err, hook.ErrCapabilityDenied) {
+		s.capErr = err
+	}
 }
 
 func withCallState(ctx context.Context, st *callState) context.Context {
@@ -65,6 +75,7 @@ func instantiateHostModule(ctx context.Context, rt wazero.Runtime) error {
 	_, err := rt.NewHostModuleBuilder("darkoob").
 		NewFunctionBuilder().WithFunc(hostGetEvent).Export("get_event").
 		NewFunctionBuilder().WithFunc(hostGetModule).Export("get_module").
+		NewFunctionBuilder().WithFunc(hostHasCap).Export("has_cap").
 		NewFunctionBuilder().WithFunc(hostHasField).Export("has_field").
 		NewFunctionBuilder().WithFunc(hostGetField).Export("get_field").
 		NewFunctionBuilder().WithFunc(hostGetFieldInt).Export("get_field_int").
@@ -84,7 +95,7 @@ func hostGetEvent(ctx context.Context, mod api.Module, ptr, capacity uint32) int
 	if st == nil || st.hctx == nil {
 		return -1
 	}
-	return writeGuestBytes(mod, ptr, capacity, []byte(st.hctx.Event))
+	return writeGuestBytes(mod, ptr, capacity, []byte(st.hctx.Event()))
 }
 
 func hostGetModule(ctx context.Context, mod api.Module, ptr, capacity uint32) int32 {
@@ -92,12 +103,35 @@ func hostGetModule(ctx context.Context, mod api.Module, ptr, capacity uint32) in
 	if st == nil || st.hctx == nil {
 		return -1
 	}
-	return writeGuestBytes(mod, ptr, capacity, []byte(st.hctx.Module))
+	return writeGuestBytes(mod, ptr, capacity, []byte(st.hctx.Module()))
+}
+
+func hostHasCap(ctx context.Context, mod api.Module, ptr, length uint32) int32 {
+	st := getCallState(ctx)
+	if st == nil || st.hctx == nil {
+		return -1
+	}
+	name, ok := readGuestString(mod, ptr, length)
+	if !ok {
+		return -1
+	}
+	capFlag, ok := hook.ParseCapability(name)
+	if !ok {
+		return 0
+	}
+	if st.hctx.HasCapability(capFlag) {
+		return 1
+	}
+	return 0
 }
 
 func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
 	st := getCallState(ctx)
 	if st == nil || st.hctx == nil {
+		return -1
+	}
+	if !st.hctx.HasCapability(hook.CapRead) {
+		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -113,6 +147,10 @@ func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 
 func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
 	st := getCallState(ctx)
 	if st == nil || st.hctx == nil {
+		return -1
+	}
+	if !st.hctx.HasCapability(hook.CapRead) {
+		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -133,6 +171,10 @@ func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap ui
 func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int64 {
 	st := getCallState(ctx)
 	if st == nil || st.hctx == nil {
+		return -1
+	}
+	if !st.hctx.HasCapability(hook.CapRead) {
+		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -163,7 +205,10 @@ func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen ui
 	if !ok {
 		return -1
 	}
-	st.hctx.SetField(key, val)
+	if err := st.hctx.SetField(key, val); err != nil {
+		st.recordCapErr(err)
+		return -1
+	}
 	return 0
 }
 
@@ -176,7 +221,10 @@ func hostSetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32, val
 	if !ok || key == "" {
 		return -1
 	}
-	st.hctx.SetField(key, val)
+	if err := st.hctx.SetField(key, val); err != nil {
+		st.recordCapErr(err)
+		return -1
+	}
 	return 0
 }
 
@@ -186,15 +234,19 @@ func hostGetContextJSON(ctx context.Context, mod api.Module, ptr, capacity uint3
 		return -1
 	}
 	snapshot := struct {
-		Event  string         `json:"event"`
-		Module string         `json:"module"`
-		Fields map[string]any `json:"fields,omitempty"`
-		Meta   map[string]any `json:"meta,omitempty"`
+		Event        string         `json:"event"`
+		Module       string         `json:"module"`
+		Capabilities []string       `json:"capabilities,omitempty"`
+		Fields       map[string]any `json:"fields,omitempty"`
+		Meta         map[string]any `json:"meta,omitempty"`
 	}{
-		Event:  st.hctx.Event,
-		Module: st.hctx.Module,
-		Fields: st.hctx.Fields,
-		Meta:   st.hctx.Meta,
+		Event:        st.hctx.Event(),
+		Module:       st.hctx.Module(),
+		Capabilities: st.hctx.Capabilities().Names(),
+	}
+	if st.hctx.HasCapability(hook.CapRead) {
+		snapshot.Fields = st.hctx.Fields()
+		snapshot.Meta = st.hctx.Meta()
 	}
 	data, err := json.Marshal(snapshot)
 	if err != nil {
@@ -206,6 +258,10 @@ func hostGetContextJSON(ctx context.Context, mod api.Module, ptr, capacity uint3
 func hostGetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
 	st := getCallState(ctx)
 	if st == nil || st.hctx == nil {
+		return -1
+	}
+	if !st.hctx.HasCapability(hook.CapRead) {
+		st.recordCapErr(hook.DeniedError(hook.CapRead, st.hctx.Event()))
 		return -1
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
@@ -236,7 +292,10 @@ func hostSetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uin
 	if !ok {
 		return -1
 	}
-	st.hctx.SetMeta(key, val)
+	if err := st.hctx.SetMeta(key, val); err != nil {
+		st.recordCapErr(err)
+		return -1
+	}
 	return 0
 }
 
@@ -249,7 +308,10 @@ func hostDelMeta(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
 	if !ok {
 		return -1
 	}
-	st.hctx.DelMeta(key)
+	if err := st.hctx.DelMeta(key); err != nil {
+		st.recordCapErr(err)
+		return -1
+	}
 	return 0
 }
 

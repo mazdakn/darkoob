@@ -2,6 +2,7 @@ package passthrough_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -28,6 +29,9 @@ func TestPassthroughNoHooks(t *testing.T) {
 	}
 	if got := tx.SupportedHooks(); !slices.Equal(got, []string{passthrough.EventPacket}) {
 		t.Fatalf("SupportedHooks() = %v; want [packet]", got)
+	}
+	if specs := tx.HookSpecs(); len(specs) != 1 || specs[0].Name != passthrough.EventPacket || specs[0].Capabilities != hook.CapAll {
+		t.Fatalf("HookSpecs() = %+v; want PacketSpec", specs)
 	}
 
 	pkt, _ := packet.New(
@@ -209,8 +213,8 @@ def hook(ctx):
 	defer func() { _ = txBad.Close() }()
 
 	pkt, _ := packet.New(packet.WithPayload([]byte("hi")))
-	if _, act, err := txBad.Process(context.Background(), pkt); err == nil || act != module.Drop {
-		t.Fatalf("unknown field = (%v, %v); want (Drop, error)", act, err)
+	if _, act, err := txBad.Process(context.Background(), pkt); !errors.Is(err, hook.ErrCapabilityDenied) || act != module.Drop {
+		t.Fatalf("unknown field = (%v, %v); want (Drop, ErrCapabilityDenied)", act, err)
 	}
 
 	// Clearing or swapping empty src/dst endpoints must succeed.

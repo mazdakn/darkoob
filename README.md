@@ -135,7 +135,7 @@ Flags (`darkoob proxy`):
 | `config` | Format-agnostic pipeline Graph IR (`Spec`), static DAG validator, `Registry`, DOT exporter, and `Engine` builder |
 | `config/starlark` | Sandboxed Starlark frontend compiling pipeline scripts into `config.Spec` |
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
-| `hook` | Generic module hook abstraction (`Hook`, `Context`, `Action`, `Runner`, `Hookable`) |
+| `hook` | Capability-based module hook abstraction (`Capability`, `EventSpec`, `Event`, `Context`, `Hook`, `Runner`, `Hookable`) |
 | `hook/starlark` | Sandboxed Starlark hook runtime for any module event context |
 | `hook/wasm` | Pure-Go (`CGO_ENABLED=0`) WebAssembly hook runtime powered by `wazero` |
 | `module` | Core `Input`, `Transformer`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
