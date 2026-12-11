@@ -77,13 +77,6 @@ type nodeConfig struct {
 	cmd         []string
 }
 
-// WithImage overrides the container image for a Node.
-func WithImage(image string) NodeOption {
-	return func(c *nodeConfig) {
-		c.image = image
-	}
-}
-
 // WithNetwork attaches the Node to a Network with a static IPv4 address.
 // Call multiple times to create a multi-homed node (such as a router/gateway).
 func WithNetwork(net *Network, ipv4 string) NodeOption {
@@ -92,13 +85,6 @@ func WithNetwork(net *Network, ipv4 string) NodeOption {
 			Network: net,
 			IPv4:    ipv4,
 		})
-	}
-}
-
-// WithSysctl sets a namespace sysctl parameter on the Node.
-func WithSysctl(key, value string) NodeOption {
-	return func(c *nodeConfig) {
-		c.sysctls[key] = value
 	}
 }
 

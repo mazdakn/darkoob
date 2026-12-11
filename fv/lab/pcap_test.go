@@ -14,15 +14,13 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name: "no filter with max packets",
+			name: "no filter",
 			cfg: captureConfig{
-				iface:      "any",
-				snapLen:    65535,
-				maxPackets: 10,
+				iface: "any",
 			},
 			wantAll: []string{
-				`io.afpacket("src", iface = "any", snaplen = 65535, max_packets = 10)`,
-				`io.pcap("out", path = "/tmp/cap.pcap", snaplen = 65535, link_type = "raw", sync = True, max_packets = 10)`,
+				`io.afpacket("src", iface = "any", snaplen = 65535)`,
+				`io.pcap("out", path = "/tmp/cap.pcap", snaplen = 65535, link_type = "raw", sync = True)`,
 				`chain("capture", input = src, output = out)`,
 			},
 			wantNone: []string{"transform.filter"},
@@ -30,14 +28,12 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		{
 			name: "udp port filter",
 			cfg: captureConfig{
-				iface:      "eth0",
-				snapLen:    1500,
-				bpfFilter:  "udp port 51820",
-				maxPackets: 5,
+				iface:     "eth0",
+				bpfFilter: "udp port 51820",
 			},
 			wantAll: []string{
-				`io.afpacket("src", iface = "eth0", snaplen = 1500)`,
-				`io.pcap("out", path = "/tmp/cap.pcap", snaplen = 1500, link_type = "raw", sync = True, max_packets = 5)`,
+				`io.afpacket("src", iface = "eth0", snaplen = 65535)`,
+				`io.pcap("out", path = "/tmp/cap.pcap", snaplen = 65535, link_type = "raw", sync = True)`,
 				`transform.filter("flt", default_action = "drop", rules = [`,
 				`rule(proto = "udp", src_port = 51820, action = "accept")`,
 				`rule(proto = "udp", dst_port = 51820, action = "accept")`,
@@ -48,7 +44,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "icmp filter",
 			cfg: captureConfig{
 				iface:     "wg0",
-				snapLen:   65535,
 				bpfFilter: "icmp",
 			},
 			wantAll: []string{
@@ -59,7 +54,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "port filter",
 			cfg: captureConfig{
 				iface:     "any",
-				snapLen:   65535,
 				bpfFilter: "port 443",
 			},
 			wantAll: []string{
@@ -71,7 +65,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "host filter",
 			cfg: captureConfig{
 				iface:     "any",
-				snapLen:   65535,
 				bpfFilter: "host 10.100.0.1",
 			},
 			wantAll: []string{
@@ -83,7 +76,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "invalid filter",
 			cfg: captureConfig{
 				iface:     "any",
-				snapLen:   65535,
 				bpfFilter: "vlan 100",
 			},
 			wantErr: true,
@@ -92,7 +84,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "invalid port",
 			cfg: captureConfig{
 				iface:     "any",
-				snapLen:   65535,
 				bpfFilter: "udp port 70000",
 			},
 			wantErr: true,
@@ -101,7 +92,6 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 			name: "invalid host",
 			cfg: captureConfig{
 				iface:     "any",
-				snapLen:   65535,
 				bpfFilter: "host not-an-ip",
 			},
 			wantErr: true,

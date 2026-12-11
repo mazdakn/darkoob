@@ -44,20 +44,6 @@ func WithHeadscalePort(port int) HeadscaleOption {
 	}
 }
 
-// WithHeadscaleIPv4Prefix overrides the tailnet IPv4 CGNAT prefix (defaults to "100.64.0.0/10").
-func WithHeadscaleIPv4Prefix(cidr string) HeadscaleOption {
-	return func(c *headscaleConfig) {
-		c.ipv4Prefix = cidr
-	}
-}
-
-// WithHeadscaleIPv6Prefix overrides the tailnet IPv6 ULA prefix (defaults to "fd7a:115c:a1e0::/48").
-func WithHeadscaleIPv6Prefix(cidr string) HeadscaleOption {
-	return func(c *headscaleConfig) {
-		c.ipv6Prefix = cidr
-	}
-}
-
 // WithHeadscaleBaseDomain overrides the MagicDNS base domain (defaults to "tailnet.local").
 func WithHeadscaleBaseDomain(domain string) HeadscaleOption {
 	return func(c *headscaleConfig) {
@@ -325,7 +311,6 @@ type tailscaleConfig struct {
 	iface           string
 	acceptRoutes    bool
 	advertiseRoutes []string
-	extraUpArgs     []string
 }
 
 // WithLoginServer specifies the coordination server URL (e.g. hs.URL()).
@@ -356,13 +341,6 @@ func WithTailscalePort(port int) TailscaleOption {
 	}
 }
 
-// WithTailscaleInterface overrides the TUN interface name created by tailscaled (defaults to "tailscale0").
-func WithTailscaleInterface(iface string) TailscaleOption {
-	return func(c *tailscaleConfig) {
-		c.iface = iface
-	}
-}
-
 // WithAcceptRoutes enables accepting subnet routes advertised by other tailnet nodes.
 func WithAcceptRoutes(accept bool) TailscaleOption {
 	return func(c *tailscaleConfig) {
@@ -374,13 +352,6 @@ func WithAcceptRoutes(accept bool) TailscaleOption {
 func WithAdvertiseRoutes(routes ...string) TailscaleOption {
 	return func(c *tailscaleConfig) {
 		c.advertiseRoutes = append(c.advertiseRoutes, routes...)
-	}
-}
-
-// WithTailscaleExtraUpArgs appends custom CLI flags to `tailscale up`.
-func WithTailscaleExtraUpArgs(args ...string) TailscaleOption {
-	return func(c *tailscaleConfig) {
-		c.extraUpArgs = append(c.extraUpArgs, args...)
 	}
 }
 
@@ -414,8 +385,6 @@ type TailscaleStatus struct {
 // Tailscale represents a running tailscaled instance inside a Node.
 type Tailscale struct {
 	node       *Node
-	iface      string
-	port       int
 	socketPath string
 	pidFile    string
 	IPv4Addr   string
@@ -484,8 +453,6 @@ func (n *Node) StartTailscale(ctx context.Context, opts ...TailscaleOption) (*Ta
 
 	ts := &Tailscale{
 		node:       n,
-		iface:      cfg.iface,
-		port:       cfg.port,
 		socketPath: socketPath,
 		pidFile:    pidFile,
 	}
@@ -501,19 +468,6 @@ func (n *Node) StartTailscale(ctx context.Context, opts ...TailscaleOption) (*Ta
 	}
 
 	return ts, nil
-}
-
-// Up runs `tailscale up` on a running Tailscale instance to authenticate and connect to the tailnet.
-func (t *Tailscale) Up(ctx context.Context, opts ...TailscaleOption) error {
-	cfg := &tailscaleConfig{
-		hostname: t.node.Name,
-		port:     t.port,
-		iface:    t.iface,
-	}
-	for _, opt := range opts {
-		opt(cfg)
-	}
-	return t.upWithConfig(ctx, cfg)
 }
 
 func (t *Tailscale) upWithConfig(ctx context.Context, cfg *tailscaleConfig) error {
@@ -554,7 +508,6 @@ func buildTailscaleUpArgs(socketPath string, cfg *tailscaleConfig) []string {
 	if len(cfg.advertiseRoutes) > 0 {
 		args = append(args, "--advertise-routes="+strings.Join(cfg.advertiseRoutes, ","))
 	}
-	args = append(args, cfg.extraUpArgs...)
 	return args
 }
 

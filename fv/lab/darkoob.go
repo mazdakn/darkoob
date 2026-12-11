@@ -12,7 +12,6 @@ type DarkoobProcess struct {
 	node    *Node
 	name    string
 	pidFile string
-	logFile string
 
 	mu      sync.Mutex
 	stopped bool
@@ -66,7 +65,6 @@ func (n *Node) StartDarkoob(ctx context.Context, name, starlarkCfg, readyPattern
 		node:    n,
 		name:    name,
 		pidFile: pidPath,
-		logFile: logPath,
 	}
 	n.onCleanup(func(cleanupCtx context.Context) {
 		_ = proc.Stop(cleanupCtx)
@@ -120,7 +118,6 @@ func (n *Node) StartDarkoobEcho(ctx context.Context, name, listenAddr, prefix st
 		node:    n,
 		name:    name,
 		pidFile: pidPath,
-		logFile: logPath,
 	}
 	n.onCleanup(func(cleanupCtx context.Context) {
 		_ = proc.Stop(cleanupCtx)
@@ -141,9 +138,4 @@ func (p *DarkoobProcess) Stop(ctx context.Context) error {
 	}
 	p.stopped = true
 	return nil
-}
-
-// Log returns the captured stdout/stderr log of the darkoob process.
-func (p *DarkoobProcess) Log(ctx context.Context) (string, error) {
-	return p.node.Exec(ctx, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", p.logFile)})
 }

@@ -15,7 +15,6 @@ type SuricataOption func(*suricataConfig)
 type suricataConfig struct {
 	interfaces []string
 	rules      []string
-	configPath string
 }
 
 // WithSuricataInterfaces specifies the network interfaces for Suricata to inspect (e.g. "eth0", "eth1").
@@ -31,20 +30,6 @@ func WithSuricataInterfaces(ifaces ...string) SuricataOption {
 func WithSuricataRule(rule string) SuricataOption {
 	return func(c *suricataConfig) {
 		c.rules = append(c.rules, rule)
-	}
-}
-
-// WithSuricataRules adds multiple Suricata signature rules to local.rules.
-func WithSuricataRules(rules ...string) SuricataOption {
-	return func(c *suricataConfig) {
-		c.rules = append(c.rules, rules...)
-	}
-}
-
-// WithSuricataConfig overrides the path to suricata.yaml inside the Node (defaults to "/etc/suricata/suricata.yaml").
-func WithSuricataConfig(configPath string) SuricataOption {
-	return func(c *suricataConfig) {
-		c.configPath = configPath
 	}
 }
 
@@ -103,9 +88,7 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 		return nil, err
 	}
 
-	cfg := &suricataConfig{
-		configPath: "/etc/suricata/suricata.yaml",
-	}
+	cfg := &suricataConfig{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
@@ -126,7 +109,7 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 	var args []string
 	args = append(args,
 		"suricata",
-		"-c", cfg.configPath,
+		"-c", "/etc/suricata/suricata.yaml",
 		"-k", "none",
 		"-l", logDir,
 		"-D",

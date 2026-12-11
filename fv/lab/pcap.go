@@ -20,18 +20,16 @@ import (
 
 var captureCounter uint64
 
+const defaultCaptureSnapLen = 65535
+
 // CaptureOption configures a PacketCapture started on a Node.
 type CaptureOption func(*captureConfig)
 
 type captureConfig struct {
 	iface         string
 	bpfFilter     string
-	packetFilter  func(gopacket.Packet) bool
-	snapLen       int
-	maxPackets    int
 	saveDir       string
 	saveOnFailure bool
-	saveAlways    bool
 }
 
 // WithInterface specifies the network interface to capture on (defaults to "any").
@@ -49,27 +47,6 @@ func WithBPFFilter(filter string) CaptureOption {
 	}
 }
 
-// WithPacketFilter sets a custom Go predicate function to filter decoded gopacket.Packet objects.
-func WithPacketFilter(fn func(gopacket.Packet) bool) CaptureOption {
-	return func(c *captureConfig) {
-		c.packetFilter = fn
-	}
-}
-
-// WithSnapLen sets the snapshot length in bytes for captured packets.
-func WithSnapLen(bytes int) CaptureOption {
-	return func(c *captureConfig) {
-		c.snapLen = bytes
-	}
-}
-
-// WithMaxPackets stops the capture automatically after capturing count packets.
-func WithMaxPackets(count int) CaptureOption {
-	return func(c *captureConfig) {
-		c.maxPackets = count
-	}
-}
-
 // WithSaveOnFailure automatically writes the .pcap file to dir when the test fails.
 func WithSaveOnFailure(dir string) CaptureOption {
 	return func(c *captureConfig) {
@@ -78,18 +55,9 @@ func WithSaveOnFailure(dir string) CaptureOption {
 	}
 }
 
-// WithSaveAlways automatically writes the .pcap file to dir when the test finishes.
-func WithSaveAlways(dir string) CaptureOption {
-	return func(c *captureConfig) {
-		c.saveDir = dir
-		c.saveAlways = true
-	}
-}
-
 // PacketCapture represents an active or completed darkoob capture on a Node.
 type PacketCapture struct {
 	node          *Node
-	packetFilter  func(gopacket.Packet) bool
 	containerPath string
 	pidFile       string
 
@@ -110,8 +78,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	}
 
 	cfg := &captureConfig{
-		iface:   "any",
-		snapLen: 65535,
+		iface: "any",
 	}
 	for _, opt := range opts {
 		opt(cfg)
@@ -152,7 +119,6 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 
 	cap := &PacketCapture{
 		node:          n,
-		packetFilter:  cfg.packetFilter,
 		containerPath: pcapPath,
 		pidFile:       pidPath,
 	}
@@ -160,7 +126,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	n.onCleanup(func(cleanupCtx context.Context) {
 		_ = cap.Stop(cleanupCtx)
 
-		if cfg.saveAlways || (cfg.saveOnFailure && n.t != nil && n.t.Failed()) {
+		if cfg.saveOnFailure && n.t != nil && n.t.Failed() {
 			testName := "capture"
 			if n.t != nil {
 				testName = n.t.Name()
@@ -188,21 +154,10 @@ func buildCaptureStarlarkConfig(cfg *captureConfig, pcapPath string) (string, er
 	}
 
 	var b strings.Builder
-	if cfg.maxPackets > 0 && len(rules) == 0 {
-		fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d, max_packets = %d)\n",
-			strconv.Quote(cfg.iface), cfg.snapLen, cfg.maxPackets)
-	} else {
-		fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d)\n",
-			strconv.Quote(cfg.iface), cfg.snapLen)
-	}
-
-	if cfg.maxPackets > 0 {
-		fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True, max_packets = %d)\n",
-			strconv.Quote(pcapPath), cfg.snapLen, cfg.maxPackets)
-	} else {
-		fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True)\n",
-			strconv.Quote(pcapPath), cfg.snapLen)
-	}
+	fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d)\n",
+		strconv.Quote(cfg.iface), defaultCaptureSnapLen)
+	fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True)\n",
+		strconv.Quote(pcapPath), defaultCaptureSnapLen)
 
 	if len(rules) > 0 {
 		b.WriteString("flt = transform.filter(\"flt\", default_action = \"drop\", rules = [\n")
@@ -303,20 +258,7 @@ func (c *PacketCapture) Stop(ctx context.Context) error {
 // Packets reads the captured .pcap bytes from the container and decodes them natively
 // in Go using pcapgo.NewReader and gopacket.NewPacket.
 func (c *PacketCapture) Packets(ctx context.Context) ([]gopacket.Packet, error) {
-	pkts, err := c.node.ReadPCAPFile(ctx, c.containerPath)
-	if err != nil {
-		return nil, err
-	}
-	if c.packetFilter == nil {
-		return pkts, nil
-	}
-	filtered := make([]gopacket.Packet, 0, len(pkts))
-	for _, pkt := range pkts {
-		if c.packetFilter(pkt) {
-			filtered = append(filtered, pkt)
-		}
-	}
-	return filtered, nil
+	return c.node.ReadPCAPFile(ctx, c.containerPath)
 }
 
 // ReadPCAPFile copies a .pcap file at containerPath from the Node and decodes
@@ -365,15 +307,6 @@ func (n *Node) ReadPCAPFile(ctx context.Context, containerPath string) ([]gopack
 	}
 
 	return packets, nil
-}
-
-// DumpText formats all captured packets into human-readable summary lines using gopacket.
-func (c *PacketCapture) DumpText(ctx context.Context) (string, error) {
-	pkts, err := c.Packets(ctx)
-	if err != nil {
-		return "", err
-	}
-	return FormatPacketsSummary(pkts), nil
 }
 
 // FormatPacketsSummary formats a slice of gopacket.Packet into human-readable summary lines.
