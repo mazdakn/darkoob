@@ -45,10 +45,11 @@ func ToInt64(val any) (int64, error) {
 // ToInt converts an integer or integral float64 value to int.
 func ToInt(val any) (int, error) {
 	if f, ok := val.(float64); ok {
-		if math.Trunc(f) != f {
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
 			return 0, fmt.Errorf("must be an integer, got %v", f)
 		}
-		if f < float64(math.MinInt) || f > float64(math.MaxInt) {
+		const maxIntPlusOne = float64(uint64(math.MaxInt) + 1)
+		if f < float64(math.MinInt) || f >= maxIntPlusOne {
 			return 0, fmt.Errorf("integer overflow: %v", f)
 		}
 		return int(f), nil

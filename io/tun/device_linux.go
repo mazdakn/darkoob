@@ -134,6 +134,10 @@ func (d *linuxTUN) writePacket(buf []byte) error {
 	return err
 }
 
+func (d *linuxTUN) resetDeadline() {
+	_ = d.file.SetReadDeadline(time.Time{})
+}
+
 func (d *linuxTUN) wake() {
 	_ = d.file.SetReadDeadline(time.Now())
 }

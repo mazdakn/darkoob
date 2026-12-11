@@ -113,6 +113,14 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 		t.Fatalf("received = %v; want [hello-1 hello-2]", received)
 	}
 
+	// Stop the engine before asserting final counters so the chain worker has
+	// finished updating PacketsOut after writing the final UDP datagram.
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelStop()
+	if err := eng.Stop(stopCtx); err != nil {
+		t.Fatalf("Engine.Stop: %v", err)
+	}
+
 	if dropRule.PacketCount() != 1 {
 		t.Errorf("dropRule.PacketCount() = %d; want 1", dropRule.PacketCount())
 	}

@@ -151,4 +151,99 @@ func TestClientValidation(t *testing.T) {
 	if _, err := udpclient.New(udpclient.WithName("")); err == nil {
 		t.Error("WithName empty expected error")
 	}
+	if _, err := udpclient.New(udpclient.WithMaxSessions(-1)); err == nil {
+		t.Error("WithMaxSessions(-1) expected error")
+	}
+}
+
+func TestClientMaxSessionsAndReapUnblocksFullReplies(t *testing.T) {
+	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	// Echo 3 replies per request so a reply buffer of 1 fills up and blocks
+	// readUpstreamLoop when the consumer is stalled.
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := upstream.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			for range 3 {
+				_, _ = upstream.WriteToUDPAddrPort(buf[:n], from)
+			}
+		}
+	}()
+
+	client, err := udpclient.New(
+		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
+		udpclient.WithBidirectional(true),
+		udpclient.WithSessionTimeout(60*time.Millisecond),
+		udpclient.WithReplyBufferSize(1),
+		udpclient.WithMaxSessions(2),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Stall emit so the reply channel fills up while the idle reaper still runs.
+	unblockEmit := make(chan struct{})
+	replyDone := make(chan error, 1)
+	go func() {
+		replyDone <- client.ReplyInput().Run(ctx, func(_ context.Context, _ *packet.Packet) error {
+			select {
+			case <-unblockEmit:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}()
+
+	sendFrom := func(ap string) error {
+		return client.Write(ctx, &packet.Packet{
+			Src:     netip.MustParseAddrPort(ap),
+			Proto:   proto.UDP,
+			Payload: []byte("ping"),
+			Size:    4,
+		})
+	}
+
+	if err := sendFrom("127.0.0.1:41001"); err != nil {
+		t.Fatalf("session 1 write: %v", err)
+	}
+	if err := sendFrom("127.0.0.1:41002"); err != nil {
+		t.Fatalf("session 2 write: %v", err)
+	}
+	// Third distinct client must hit max_sessions limit.
+	if err := sendFrom("127.0.0.1:41003"); err == nil {
+		t.Fatal("expected error when max_sessions limit (2) is exceeded")
+	}
+
+	// Wait for idle sessions to be reaped while reply channel is full;
+	// readUpstreamLoop must exit via sess.closed without hanging.
+	deadline := time.Now().Add(2 * time.Second)
+	for client.SessionCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if client.SessionCount() != 0 {
+		t.Fatalf("SessionCount after idle timeout = %d; want 0", client.SessionCount())
+	}
+
+	close(unblockEmit)
+	cancel()
+	select {
+	case err := <-replyDone:
+		if err != nil {
+			t.Fatalf("ReplyInput.Run error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReplyInput.Run")
+	}
 }

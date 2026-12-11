@@ -123,6 +123,7 @@ func withDevice(dev tunDevice) Option {
 type tunDevice interface {
 	readPacket(buf []byte) (int, error)
 	writePacket(buf []byte) error
+	resetDeadline()
 	wake()
 	Close() error
 }
@@ -217,6 +218,8 @@ func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("tun %q: emit function must not be nil", d.name)
 	}
+
+	d.dev.resetDeadline()
 
 	stopWake := context.AfterFunc(ctx, func() {
 		d.dev.wake()

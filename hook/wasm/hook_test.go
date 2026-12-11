@@ -298,6 +298,213 @@ func TestWasmHookTimeoutOnInfiniteLoop(t *testing.T) {
 	}
 }
 
+func TestWasmHookContextCancelWithoutTimeout(t *testing.T) {
+	// Even with timeout == 0, cancelling ctx must interrupt an infinite loop.
+	h, err := wasmhook.New(
+		wasmhook.WithName("looper-cancel"),
+		wasmhook.WithBytes(buildInfiniteLoopHookWasm()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	act, err := h.Run(ctx, hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
+	if !errors.Is(err, context.DeadlineExceeded) || act != hook.Deny {
+		t.Fatalf("expected context.DeadlineExceeded + Deny, got act=%v err=%v", act, err)
+	}
+}
+
+func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
+	h, err := wasmhook.New(
+		wasmhook.WithName("trap-counter"),
+		wasmhook.WithBytes(buildStatefulTrapHookWasm()),
+		wasmhook.WithMaxPoolSize(1),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	spec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
+
+	// Call 1: no trap -> counter becomes 1 (reused instance).
+	ev1 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	if act, err := h.Run(context.Background(), ev1.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("call 1 = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if got, _ := ev1.Field("count"); got != int64(1) {
+		t.Fatalf("call 1 count = %v; want 1", got)
+	}
+
+	// Call 2: no trap -> same pooled instance increments counter to 2.
+	ev2 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	if act, err := h.Run(context.Background(), ev2.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("call 2 = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if got, _ := ev2.Field("count"); got != int64(2) {
+		t.Fatalf("call 2 count = %v; want 2", got)
+	}
+
+	// Call 3: triggers unreachable trap after mutating global state -> must fail and discard instance.
+	ev3 := hook.NewEvent(spec, "m").WithField("trap", 1)
+	if act, err := h.Run(context.Background(), ev3.Context()); err == nil || act != hook.Deny {
+		t.Fatalf("call 3 trap = (%v, %v); want (Deny, error)", act, err)
+	}
+
+	// Call 4: must run on a fresh instance with counter reset back to 1.
+	ev4 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	if act, err := h.Run(context.Background(), ev4.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("call 4 = (%v, %v); want (Allow, nil)", act, err)
+	}
+	if got, _ := ev4.Field("count"); got != int64(1) {
+		t.Fatalf("call 4 count = %v; want 1 (fresh instance after trap)", got)
+	}
+}
+
+func TestWasmHookMemoryLimitAndMaxPoolSize(t *testing.T) {
+	if _, err := wasmhook.New(
+		wasmhook.WithBytes(buildConstReturnHookWasm(0)),
+		wasmhook.WithMaxPoolSize(0),
+	); err == nil {
+		t.Fatal("expected error for non-positive max_pool_size")
+	}
+
+	// Module declares 2 pages of memory; limit of 1 page must reject it.
+	twoPageMod := buildMultiPageMemoryHookWasm(2)
+	if _, err := wasmhook.New(
+		wasmhook.WithBytes(twoPageMod),
+		wasmhook.WithMemoryLimitPages(1),
+	); err == nil {
+		t.Fatal("expected error when module exceeds memory limit pages")
+	}
+
+	// With 2 pages allowed, the same module succeeds.
+	h, err := wasmhook.New(
+		wasmhook.WithBytes(twoPageMod),
+		wasmhook.WithMemoryLimitPages(2),
+		wasmhook.WithMaxPoolSize(2),
+	)
+	if err != nil {
+		t.Fatalf("New with 2 pages allowed: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+	if act, err := h.Run(context.Background(), hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context()); err != nil || act != hook.Allow {
+		t.Fatalf("Run = (%v, %v); want (Allow, nil)", act, err)
+	}
+}
+
+// buildStatefulTrapHookWasm builds a Wasm module with a mutable i64 global
+// counter. On each call it increments the global, writes it via
+// set_field_int("count", global), and executes unreachable if
+// get_field_int("trap") == 1.
+func buildStatefulTrapHookWasm() []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+
+	// Types:
+	// 0: (i32, i32) -> i64          (get_field_int)
+	// 1: (i32, i32, i64) -> i32     (set_field_int)
+	// 2: () -> i32                  (hook)
+	var typeSec []byte
+	typeSec = append(typeSec, 3)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f}, []byte{0x7e})...)
+	typeSec = append(typeSec, wasmFuncType([]byte{0x7f, 0x7f, 0x7e}, []byte{0x7f})...)
+	typeSec = append(typeSec, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+
+	var impSec []byte
+	impSec = append(impSec, 2)
+	impSec = append(impSec, wasmStr("darkoob")...)
+	impSec = append(impSec, wasmStr("get_field_int")...)
+	impSec = append(impSec, 0x00, 0x00)
+	impSec = append(impSec, wasmStr("darkoob")...)
+	impSec = append(impSec, wasmStr("set_field_int")...)
+	impSec = append(impSec, 0x00, 0x01)
+	mod = append(mod, wasmSection(2, impSec)...)
+
+	// Defined func 2 -> type 2
+	mod = append(mod, wasmSection(3, []byte{1, 2})...)
+	// Memory: min=1
+	mod = append(mod, wasmSection(5, []byte{1, 0, 1})...)
+	// Global 0: mut i64 = 0
+	mod = append(mod, wasmSection(6, []byte{1, 0x7e, 0x01, 0x42, 0x00, 0x0b})...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x02)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	// Data: 0="trap"(4), 16="count"(5)
+	body := []byte{
+		0x00,                   // 0 locals
+		0x23, 0x00,             // global.get 0
+		0x42, 0x01,             // i64.const 1
+		0x7c,                   // i64.add
+		0x24, 0x00,             // global.set 0
+		0x41, 16, 0x41, 5,      // "count", 5
+		0x23, 0x00,             // global.get 0
+		0x10, 0x01, 0x1a,       // call set_field_int; drop
+		0x41, 0, 0x41, 4,       // "trap", 4
+		0x10, 0x00,             // call get_field_int
+		0x42, 0x01,             // i64.const 1
+		0x51,                   // i64.eq
+		0x04, 0x40,             // if
+		0x00,                   // unreachable (trap!)
+		0x0b,                   // end if
+		0x41, 0x00,             // return 0
+		0x0b,
+	}
+	var codeSec []byte
+	codeSec = append(codeSec, 1)
+	codeSec = append(codeSec, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+
+	addSeg := func(buf *[]byte, offset int32, s string) {
+		*buf = append(*buf, 0x00, 0x41)
+		*buf = append(*buf, sleb128(offset)...)
+		*buf = append(*buf, 0x0b)
+		*buf = append(*buf, wasmStr(s)...)
+	}
+	var dataSec []byte
+	dataSec = append(dataSec, 2)
+	addSeg(&dataSec, 0, "trap")
+	addSeg(&dataSec, 16, "count")
+	mod = append(mod, wasmSection(11, dataSec)...)
+	return mod
+}
+
+func buildMultiPageMemoryHookWasm(minPages uint32) []byte {
+	var mod []byte
+	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+	typeSec := append([]byte{1}, wasmFuncType(nil, []byte{0x7f})...)
+	mod = append(mod, wasmSection(1, typeSec)...)
+	mod = append(mod, wasmSection(3, []byte{1, 0})...)
+	memSec := append([]byte{1, 0}, uleb128(minPages)...)
+	mod = append(mod, wasmSection(5, memSec)...)
+
+	var expSec []byte
+	expSec = append(expSec, 2)
+	expSec = append(expSec, wasmStr("memory")...)
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = append(expSec, wasmStr("hook")...)
+	expSec = append(expSec, 0x00, 0x00)
+	mod = append(mod, wasmSection(7, expSec)...)
+
+	body := []byte{0x00, 0x41, 0x00, 0x0b}
+	codeSec := append([]byte{1}, uleb128(uint32(len(body)))...)
+	codeSec = append(codeSec, body...)
+	mod = append(mod, wasmSection(10, codeSec)...)
+	return mod
+}
+
 func TestWasmHookValidationAndClose(t *testing.T) {
 	if _, err := wasmhook.New(); err == nil {
 		t.Fatal("expected error when neither bytes nor file is set")

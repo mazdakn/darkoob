@@ -23,6 +23,7 @@ import (
 const (
 	defaultReadBufferSize = 64 * 1024
 	defaultClientTimeout  = 60 * time.Second
+	defaultMaxClients     = 65536
 
 	// EventClientAccept is invoked when a datagram arrives from a previously
 	// unseen (or expired) client address. Context fields provided:
@@ -61,6 +62,7 @@ type config struct {
 	readBuf       int
 	workers       int
 	clientTimeout time.Duration
+	maxClients    int
 	hooks         []hook.Registration
 	logger        *slog.Logger
 }
@@ -137,6 +139,18 @@ func WithClientTimeout(d time.Duration) Option {
 	}
 }
 
+// WithMaxClients caps the number of tracked client sessions when client_accept
+// hooks are registered. Defaults to 65536. Pass 0 to disable the limit.
+func WithMaxClients(n int) Option {
+	return func(c *config) error {
+		if n < 0 {
+			return fmt.Errorf("max clients must be non-negative, got %d", n)
+		}
+		c.maxClients = n
+		return nil
+	}
+}
+
 // WithHook registers a generic hook.Hook for the named event on the server.
 // Supported events: EventClientAccept ("client_accept").
 func WithHook(event string, h hook.Hook) Option {
@@ -183,6 +197,7 @@ type Server struct {
 	readBuf       int
 	workers       int
 	clientTimeout time.Duration
+	maxClients    int
 	hooks         *hook.Runner
 	logger        *slog.Logger
 	closeOnce     sync.Once
@@ -206,6 +221,7 @@ func New(opts ...Option) (*Server, error) {
 		readBuf:       defaultReadBufferSize,
 		workers:       1,
 		clientTimeout: defaultClientTimeout,
+		maxClients:    defaultMaxClients,
 		logger:        slog.Default(),
 	}
 	for _, opt := range opts {
@@ -245,6 +261,7 @@ func New(opts ...Option) (*Server, error) {
 		readBuf:       cfg.readBuf,
 		workers:       cfg.workers,
 		clientTimeout: cfg.clientTimeout,
+		maxClients:    cfg.maxClients,
 		hooks:         runner,
 		logger:        cfg.logger,
 		clients:       make(map[netip.AddrPort]*clientSession),
@@ -285,6 +302,12 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
+
+	// Clear any prior read deadline so Run can be restarted cleanly after a
+	// previous context cancellation without spinning on timeout errors.
+	for _, c := range s.conns {
+		_ = c.SetReadDeadline(time.Time{})
+	}
 
 	// Wake ReadFromUDPAddrPort immediately upon ctx cancellation without
 	// closing sockets yet so ReplyOutput can still flush in-flight packets.
@@ -413,6 +436,10 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 		}
 		delete(s.clients, src)
 	}
+	if s.maxClients > 0 && len(s.clients) >= s.maxClients {
+		s.clientsMu.Unlock()
+		return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
+	}
 	s.clientsMu.Unlock()
 
 	ev, err := s.hooks.NewEvent(EventClientAccept, s.name)
@@ -439,6 +466,10 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 
 	meta := ev.Meta()
 	s.clientsMu.Lock()
+	if _, exists := s.clients[src]; !exists && s.maxClients > 0 && len(s.clients) >= s.maxClients {
+		s.clientsMu.Unlock()
+		return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
+	}
 	s.clients[src] = &clientSession{
 		lastActive: now,
 		meta:       meta,

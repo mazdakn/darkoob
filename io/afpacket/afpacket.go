@@ -108,6 +108,7 @@ func withSource(src packetSource) Option {
 
 type packetSource interface {
 	readPacket(buf []byte) (capLen int, origLen uint32, ifIndex int, err error)
+	resetDeadline()
 	wake()
 	Close() error
 }
@@ -190,6 +191,8 @@ func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("afpacket %q: emit function must not be nil", c.name)
 	}
+
+	c.src.resetDeadline()
 
 	stopWake := context.AfterFunc(ctx, func() {
 		c.src.wake()

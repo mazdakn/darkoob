@@ -61,6 +61,20 @@ type inputBinding struct {
 	chainName string
 }
 
+type runState struct {
+	cancel       context.CancelFunc
+	done         chan struct{}
+	fatalErrMu   sync.Mutex
+	fatalErr     error
+	fatalErrOnce sync.Once
+}
+
+func (r *runState) fatalError() error {
+	r.fatalErrMu.Lock()
+	defer r.fatalErrMu.Unlock()
+	return r.fatalErr
+}
+
 // Engine encapsulates darkoob's Chains, Input bindings, FanIn/FanOut goroutine
 // boundaries, graceful shutdown, and statistics.
 type Engine struct {
@@ -68,16 +82,12 @@ type Engine struct {
 	onError        ErrorHandler
 	defaultBufSize int
 
-	mu           sync.Mutex
-	chains       map[string]*Chain
-	bindings     []inputBinding
-	fanIns       []fanInBinding
-	running      bool
-	cancel       context.CancelFunc
-	done         chan struct{}
-	fatalErr     error
-	fatalErrOnce sync.Once
-	stopOnce     sync.Once
+	mu       sync.Mutex
+	chains   map[string]*Chain
+	bindings []inputBinding
+	fanIns   []fanInBinding
+	running  bool
+	run      *runState
 }
 
 // New creates a new Engine with the supplied options.
@@ -174,21 +184,17 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 
 	e.mu.Lock()
-	done := e.done
+	rs := e.run
 	e.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
-	case <-done:
+	case <-rs.done:
 	}
 
 	stopErr := e.Stop(context.Background())
 
-	e.mu.Lock()
-	fatal := e.fatalErr
-	e.mu.Unlock()
-
-	if fatal != nil {
+	if fatal := rs.fatalError(); fatal != nil {
 		return fatal
 	}
 	return stopErr
@@ -208,14 +214,13 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
+	rs := &runState{
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
 
 	e.running = true
-	e.cancel = cancel
-	e.done = done
-	e.fatalErr = nil
-	e.fatalErrOnce = sync.Once{}
-	e.stopOnce = sync.Once{}
+	e.run = rs
 
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
@@ -251,7 +256,7 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				return nil
 			})
-			e.recordInputExit(in.Name(), err, runCtx, cancel)
+			e.recordInputExit(rs, in.Name(), err, runCtx)
 		})
 	}
 
@@ -282,6 +287,9 @@ func (e *Engine) Start(ctx context.Context) error {
 			in := input
 			fiInputWG.Go(func() {
 				err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
+					if emitCtx == nil {
+						emitCtx = runCtx
+					}
 					select {
 					case ch <- pkt:
 						return nil
@@ -291,7 +299,7 @@ func (e *Engine) Start(ctx context.Context) error {
 						return runCtx.Err()
 					}
 				})
-				e.recordInputExit(in.Name(), err, runCtx, cancel)
+				e.recordInputExit(rs, in.Name(), err, runCtx)
 			})
 		}
 
@@ -325,7 +333,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Lock()
 		e.running = false
 		e.mu.Unlock()
-		close(done)
+		close(rs.done)
 	}()
 
 	return nil
@@ -335,20 +343,17 @@ func (e *Engine) Start(ctx context.Context) error {
 // have shut down, or until ctx expires. Stop is safe to call multiple times.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
-	cancel := e.cancel
-	done := e.done
+	rs := e.run
 	e.mu.Unlock()
 
-	if cancel == nil || done == nil {
+	if rs == nil {
 		return nil
 	}
 
-	e.stopOnce.Do(func() {
-		cancel()
-	})
+	rs.cancel()
 
 	select {
-	case <-done:
+	case <-rs.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -376,15 +381,15 @@ func (e *Engine) Stats() Stats {
 	return stats
 }
 
-func (e *Engine) recordInputExit(name string, err error, runCtx context.Context, cancel context.CancelFunc) {
+func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx context.Context) {
 	if err == nil || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
 		return
 	}
-	e.fatalErrOnce.Do(func() {
-		e.mu.Lock()
-		e.fatalErr = fmt.Errorf("input %q: %w", name, err)
-		e.mu.Unlock()
-		cancel()
+	rs.fatalErrOnce.Do(func() {
+		rs.fatalErrMu.Lock()
+		rs.fatalErr = fmt.Errorf("input %q: %w", name, err)
+		rs.fatalErrMu.Unlock()
+		rs.cancel()
 	})
 }
 

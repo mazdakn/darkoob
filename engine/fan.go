@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -149,6 +150,9 @@ func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error))
 		f.wg.Go(func() {
 			for pkt := range ch {
 				if err := b.Write(ctx, pkt); err != nil {
+					if errors.Is(err, context.Canceled) {
+						continue
+					}
 					f.errors.Add(1)
 					if onErr != nil {
 						onErr(fmt.Sprintf("fanout:%s->%s", f.name, b.Name()), err)

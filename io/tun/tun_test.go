@@ -47,6 +47,8 @@ func (f *fakeTUNDevice) writePacket(buf []byte) error {
 	return nil
 }
 
+func (f *fakeTUNDevice) resetDeadline() {}
+
 func (f *fakeTUNDevice) wake() {
 	f.once.Do(func() { close(f.closed) })
 }

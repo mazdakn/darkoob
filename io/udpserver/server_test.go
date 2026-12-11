@@ -578,3 +578,89 @@ func buildRejectXWasmHook() []byte {
 	mod = append(mod, sec(11, dataSec)...)
 	return mod
 }
+
+func TestServerMaxClientsAndRestartableRun(t *testing.T) {
+	if _, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"), udpserver.WithMaxClients(-1)); err == nil {
+		t.Fatal("expected error for negative max clients")
+	}
+
+	var hookCalls atomic.Int32
+	srv, err := udpserver.New(
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithMaxClients(1),
+		udpserver.WithClientTimeout(5*time.Second),
+		udpserver.WithOnClientAccept(hook.NewFunc("allow-all", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+			hookCalls.Add(1)
+			return hook.Allow, nil
+		})),
+	)
+	if err != nil {
+		t.Fatalf("udpserver.New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// Run cycle 1: admit client 1, reject client 2 due to max_clients=1.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	gotCh := make(chan *packet.Packet, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx1, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c1.Close() }()
+	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c2.Close() }()
+
+	_, _ = c1.WriteToUDPAddrPort([]byte("from-c1"), srv.Addr())
+	select {
+	case pkt := <-gotCh:
+		if string(pkt.Payload) != "from-c1" {
+			t.Fatalf("payload = %q; want from-c1", pkt.Payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for c1 packet")
+	}
+
+	_, _ = c2.WriteToUDPAddrPort([]byte("from-c2"), srv.Addr())
+	select {
+	case pkt := <-gotCh:
+		t.Fatalf("unexpectedly admitted c2 despite max_clients=1: %q", pkt.Payload)
+	case <-time.After(60 * time.Millisecond):
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("hookCalls = %d; want 1 (c2 should be rejected before invoking hooks)", hookCalls.Load())
+	}
+
+	cancel1()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run 1 error: %v", err)
+	}
+
+	// Run cycle 2 on the same Server: read deadline from cancel1 must be cleared.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	go func() {
+		errCh <- srv.Run(ctx2, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- pkt
+			return nil
+		})
+	}()
+
+	_, _ = c1.WriteToUDPAddrPort([]byte("after-restart"), srv.Addr())
+	select {
+	case pkt := <-gotCh:
+		if string(pkt.Payload) != "after-restart" {
+			t.Fatalf("payload after restart = %q; want after-restart", pkt.Payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for packet after Server.Run restart")
+	}
+
+	cancel2()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run 2 error: %v", err)
+	}
+}

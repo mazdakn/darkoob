@@ -24,6 +24,7 @@ const (
 	defaultReadBufferSize  = 64 * 1024
 	defaultReplyBufferSize = 256
 	defaultSessionTimeout  = 60 * time.Second
+	defaultMaxSessions     = 4096
 )
 
 // Option configures a Client.
@@ -35,6 +36,7 @@ type config struct {
 	usePacketDst   bool
 	bidirectional  bool
 	sessionTimeout time.Duration
+	maxSessions    int
 	readBuf        int
 	replyBuf       int
 	logger         *slog.Logger
@@ -92,6 +94,19 @@ func WithSessionTimeout(d time.Duration) Option {
 	}
 }
 
+// WithMaxSessions caps the number of concurrent bidirectional UDP sessions
+// (and therefore upstream sockets and reader goroutines). Defaults to 4096.
+// Pass 0 to disable the limit.
+func WithMaxSessions(n int) Option {
+	return func(c *config) error {
+		if n < 0 {
+			return fmt.Errorf("max sessions must be non-negative, got %d", n)
+		}
+		c.maxSessions = n
+		return nil
+	}
+}
+
 // WithReadBufferSize sets the per-read datagram buffer size for upstream reply
 // sockets in bidirectional mode.
 func WithReadBufferSize(n int) Option {
@@ -130,6 +145,7 @@ type udpSession struct {
 	clientAddr   netip.AddrPort
 	upstreamConn *net.UDPConn
 	lastActive   atomic.Int64
+	closed       chan struct{}
 	closeOnce    sync.Once
 }
 
@@ -139,6 +155,7 @@ func (s *udpSession) touch() {
 
 func (s *udpSession) close() {
 	s.closeOnce.Do(func() {
+		close(s.closed)
 		_ = s.upstreamConn.Close()
 	})
 }
@@ -153,6 +170,7 @@ type Client struct {
 	usePacketDst   bool
 	bidirectional  bool
 	sessionTimeout time.Duration
+	maxSessions    int
 	readBuf        int
 	logger         *slog.Logger
 
@@ -180,6 +198,7 @@ func New(opts ...Option) (*Client, error) {
 	cfg := config{
 		name:           "udp-client",
 		sessionTimeout: defaultSessionTimeout,
+		maxSessions:    defaultMaxSessions,
 		readBuf:        defaultReadBufferSize,
 		replyBuf:       defaultReplyBufferSize,
 		logger:         slog.Default(),
@@ -210,6 +229,7 @@ func New(opts ...Option) (*Client, error) {
 		usePacketDst:   cfg.usePacketDst,
 		bidirectional:  cfg.bidirectional,
 		sessionTimeout: cfg.sessionTimeout,
+		maxSessions:    cfg.maxSessions,
 		readBuf:        cfg.readBuf,
 		logger:         cfg.logger,
 		done:           make(chan struct{}),
@@ -342,6 +362,10 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 		sess.touch()
 		return sess, nil
 	}
+	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
+		c.sessionsMu.Unlock()
+		return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+	}
 	c.sessionsMu.Unlock()
 
 	upstreamConn, err := net.ListenUDP("udp", nil)
@@ -352,6 +376,7 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 	sess := &udpSession{
 		clientAddr:   clientAddr,
 		upstreamConn: upstreamConn,
+		closed:       make(chan struct{}),
 	}
 	sess.touch()
 
@@ -366,6 +391,11 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 		sess.close()
 		existing.touch()
 		return existing, nil
+	}
+	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
+		c.sessionsMu.Unlock()
+		sess.close()
+		return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
 	}
 	c.sessions[clientAddr] = sess
 	c.sessionWG.Go(func() {
@@ -417,6 +447,8 @@ func (c *Client) readUpstreamLoop(sess *udpSession) {
 
 		select {
 		case c.replies <- pkt:
+		case <-sess.closed:
+			return
 		case <-c.done:
 			return
 		}

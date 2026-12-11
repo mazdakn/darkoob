@@ -47,7 +47,7 @@ func rejectUnsupportedHooks(ctx BuildContext) error {
 }
 
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := checkAllowedKeys(cfg, "listen", "read_buffer_size", "client_timeout", "workers"); err != nil {
+	if err := checkAllowedKeys(cfg, "listen", "read_buffer_size", "client_timeout", "max_clients", "workers"); err != nil {
 		return nil, err
 	}
 
@@ -83,6 +83,12 @@ func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, err
 		opts = append(opts, udpserver.WithClientTimeout(timeout))
 	}
 
+	if maxClients, hasMaxClients, err := optInt(cfg, "max_clients"); err != nil {
+		return nil, err
+	} else if hasMaxClients {
+		opts = append(opts, udpserver.WithMaxClients(maxClients))
+	}
+
 	for _, event := range slices.Sorted(maps.Keys(ctx.Hooks)) {
 		for _, h := range ctx.Hooks[event] {
 			opts = append(opts, udpserver.WithHook(event, h))
@@ -101,6 +107,7 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 		"use_packet_dst",
 		"bidirectional",
 		"session_timeout",
+		"max_sessions",
 		"read_buffer_size",
 		"reply_buffer_size",
 	); err != nil {
@@ -134,6 +141,12 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 		return nil, err
 	} else if ok {
 		opts = append(opts, udpclient.WithSessionTimeout(timeout))
+	}
+
+	if maxSessions, ok, err := optInt(cfg, "max_sessions"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, udpclient.WithMaxSessions(maxSessions))
 	}
 
 	if readBuf, ok, err := optInt(cfg, "read_buffer_size"); err != nil {
@@ -498,7 +511,7 @@ func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.
 }
 
 func buildWasmHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {
-	if err := checkAllowedKeys(cfg, "file", "entry", "timeout"); err != nil {
+	if err := checkAllowedKeys(cfg, "file", "entry", "timeout", "memory_limit_pages", "max_pool_size"); err != nil {
 		return nil, err
 	}
 
@@ -523,6 +536,21 @@ func buildWasmHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook
 		return nil, err
 	} else if ok {
 		opts = append(opts, wasmhook.WithTimeout(timeout))
+	}
+
+	if pages, ok, err := optInt(cfg, "memory_limit_pages"); err != nil {
+		return nil, err
+	} else if ok {
+		if pages < 0 || uint64(pages) > math.MaxUint32 {
+			return nil, fmt.Errorf("memory_limit_pages must be in [0, %d], got %d", uint32(math.MaxUint32), pages)
+		}
+		opts = append(opts, wasmhook.WithMemoryLimitPages(uint32(pages)))
+	}
+
+	if maxPool, ok, err := optInt(cfg, "max_pool_size"); err != nil {
+		return nil, err
+	} else if ok {
+		opts = append(opts, wasmhook.WithMaxPoolSize(maxPool))
 	}
 
 	return wasmhook.New(opts...)

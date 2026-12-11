@@ -383,3 +383,94 @@ func (b *blockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
 	<-ctx.Done()
 	return nil
 }
+
+type nilCtxInput struct {
+	name string
+	pkt  *packet.Packet
+}
+
+func (n *nilCtxInput) Name() string { return n.name }
+
+func (n *nilCtxInput) Run(_ context.Context, emit module.EmitFunc) error {
+	// Intentionally pass nil emitCtx to verify Engine guards it.
+	return emit(nil, n.pkt) //nolint:staticcheck // testing nil emitCtx guard
+}
+
+func TestFanInNilEmitCtxDoesNotPanic(t *testing.T) {
+	out := &captureOutput{name: "sink"}
+	ch, err := engine.NewChain("c", engine.WithOutput(out))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	if err := eng.BindFanIn("fi", []module.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP(t, "ok")}}, "c", 4); err != nil {
+		t.Fatalf("BindFanIn: %v", err)
+	}
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(out.packets()); got != 1 {
+		t.Fatalf("received %d packets; want 1", got)
+	}
+}
+
+func TestFanOutSuppressesContextCanceledError(t *testing.T) {
+	var handled atomic.Int32
+	cancelBranch := module.NewOutputFunc("cancel-branch", func(_ context.Context, _ *packet.Packet) error {
+		return context.Canceled
+	})
+	fo, err := engine.NewFanOut("fo", engine.WithBranches(cancelBranch))
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, err := engine.NewChain("c", engine.WithOutput(fo))
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	eng := engine.New(engine.WithErrorHandler(func(_ string, _ error) {
+		handled.Add(1)
+	}))
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&sliceInput{name: "in", pkts: []*packet.Packet{makeUDP(t, "x")}}, "c")
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if handled.Load() != 0 {
+		t.Errorf("error handler called %d times for context.Canceled; want 0", handled.Load())
+	}
+	if errs := eng.Stats().FanOuts["fo"].Errors; errs != 0 {
+		t.Errorf("fanout Errors = %d for context.Canceled; want 0", errs)
+	}
+}
+
+func TestEngineRestartAndConcurrentStop(t *testing.T) {
+	ch, _ := engine.NewChain("c")
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&reusableBlockingInput{name: "in"}, "c")
+
+	for range 5 {
+		if err := eng.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				_ = eng.Stop(context.Background())
+			})
+		}
+		wg.Wait()
+	}
+}
+
+type reusableBlockingInput struct {
+	name string
+}
+
+func (r *reusableBlockingInput) Name() string { return r.name }
+func (r *reusableBlockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
+	<-ctx.Done()
+	return nil
+}

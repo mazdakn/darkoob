@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -18,18 +19,23 @@ import (
 	"github.com/mazdakn/darkoob/hook"
 )
 
-const defaultEntry = "hook"
+const (
+	defaultEntry            = "hook"
+	defaultMemoryLimitPages = uint32(256) // 16 MiB (256 * 64 KiB Wasm pages)
+)
 
 // Option configures a Wasm Hook.
 type Option func(*options) error
 
 type options struct {
-	name      string
-	wasmBytes []byte
-	file      string
-	entry     string
-	timeout   time.Duration
-	logger    *slog.Logger
+	name             string
+	wasmBytes        []byte
+	file             string
+	entry            string
+	timeout          time.Duration
+	memoryLimitPages uint32
+	maxPoolSize      int
+	logger           *slog.Logger
 }
 
 // WithName sets the hook name.
@@ -89,6 +95,28 @@ func WithTimeout(d time.Duration) Option {
 	}
 }
 
+// WithMemoryLimitPages sets the maximum number of 64 KiB WebAssembly linear
+// memory pages a single guest instance may allocate or grow to. Defaults to
+// 256 pages (16 MiB). Pass 0 to disable the limit.
+func WithMemoryLimitPages(pages uint32) Option {
+	return func(o *options) error {
+		o.memoryLimitPages = pages
+		return nil
+	}
+}
+
+// WithMaxPoolSize sets the maximum number of idle Wasm instances retained in
+// the instance pool. Defaults to max(runtime.GOMAXPROCS(0)*2, 4).
+func WithMaxPoolSize(n int) Option {
+	return func(o *options) error {
+		if n <= 0 {
+			return fmt.Errorf("wasm hook max_pool_size must be positive, got %d", n)
+		}
+		o.maxPoolSize = n
+		return nil
+	}
+}
+
 // WithLogger sets the structured logger used by the darkoob.log host function.
 func WithLogger(logger *slog.Logger) Option {
 	return func(o *options) error {
@@ -110,10 +138,11 @@ type wasmInstance struct {
 // reusable Wasm instances. It is safe for concurrent use by multiple goroutines
 // and implements io.Closer.
 type Hook struct {
-	name    string
-	entry   string
-	timeout time.Duration
-	logger  *slog.Logger
+	name        string
+	entry       string
+	timeout     time.Duration
+	maxPoolSize int
+	logger      *slog.Logger
 
 	rt       wazero.Runtime
 	compiled wazero.CompiledModule
@@ -133,9 +162,11 @@ var (
 // modules, and pre-warms an initial instance to validate exports eagerly.
 func New(opts ...Option) (*Hook, error) {
 	o := options{
-		name:   "wasm-hook",
-		entry:  defaultEntry,
-		logger: slog.Default(),
+		name:             "wasm-hook",
+		entry:            defaultEntry,
+		memoryLimitPages: defaultMemoryLimitPages,
+		maxPoolSize:      max(runtime.GOMAXPROCS(0)*2, 4),
+		logger:           slog.Default(),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -163,9 +194,9 @@ func New(opts ...Option) (*Hook, error) {
 	}
 
 	initCtx := context.Background()
-	rtCfg := wazero.NewRuntimeConfig()
-	if o.timeout > 0 {
-		rtCfg = rtCfg.WithCloseOnContextDone(true)
+	rtCfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
+	if o.memoryLimitPages > 0 {
+		rtCfg = rtCfg.WithMemoryLimitPages(o.memoryLimitPages)
 	}
 	rt := wazero.NewRuntimeWithConfig(initCtx, rtCfg)
 
@@ -190,12 +221,13 @@ func New(opts ...Option) (*Hook, error) {
 	}
 
 	h := &Hook{
-		name:     o.name,
-		entry:    o.entry,
-		timeout:  o.timeout,
-		logger:   o.logger,
-		rt:       rt,
-		compiled: compiled,
+		name:        o.name,
+		entry:       o.entry,
+		timeout:     o.timeout,
+		maxPoolSize: o.maxPoolSize,
+		logger:      o.logger,
+		rt:          rt,
+		compiled:    compiled,
 	}
 
 	inst, err := h.newInstance(initCtx)
@@ -241,11 +273,19 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 		return hook.Deny, err
 	}
 
-	inst, err := h.acquire()
+	inst, err := h.acquire(ctx)
 	if err != nil {
 		return hook.Deny, err
 	}
-	defer h.release(inst)
+	reusable := false
+	defer func() {
+		inst.state = callState{}
+		if reusable {
+			h.release(inst)
+		} else {
+			_ = inst.mod.Close(context.Background())
+		}
+	}()
 
 	callCtx := ctx
 	var cancel context.CancelFunc
@@ -263,11 +303,15 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 
 	inst.stack[0] = 0
 	if err := inst.hookFn.CallWithStack(callCtx, inst.stack[:]); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		if h.timeout > 0 && (errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded)) {
 			return hook.Deny, fmt.Errorf("wasm hook %q: execution timed out after %v", h.name, h.timeout)
+		}
+		if ctx.Err() != nil {
+			return hook.Deny, ctx.Err()
 		}
 		return hook.Deny, fmt.Errorf("wasm hook %q: call %s: %w", h.name, h.entry, err)
 	}
+	reusable = true
 	if inst.state.capErr != nil {
 		return hook.Deny, fmt.Errorf("wasm hook %q: %w", h.name, inst.state.capErr)
 	}
@@ -281,7 +325,7 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 	return hook.Allow, nil
 }
 
-func (h *Hook) acquire() (*wasmInstance, error) {
+func (h *Hook) acquire(ctx context.Context) (*wasmInstance, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -296,7 +340,7 @@ func (h *Hook) acquire() (*wasmInstance, error) {
 	}
 	h.mu.Unlock()
 
-	return h.newInstance(context.Background())
+	return h.newInstance(ctx)
 }
 
 func (h *Hook) release(inst *wasmInstance) {
@@ -304,7 +348,7 @@ func (h *Hook) release(inst *wasmInstance) {
 		return
 	}
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || len(h.idle) >= h.maxPoolSize {
 		h.mu.Unlock()
 		_ = inst.mod.Close(context.Background())
 		return

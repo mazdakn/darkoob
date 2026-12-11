@@ -100,6 +100,10 @@ func (s *linuxSocket) readPacket(buf []byte) (int, uint32, int, error) {
 	return capLen, uint32(n), ifIndex, nil
 }
 
+func (s *linuxSocket) resetDeadline() {
+	_ = s.file.SetReadDeadline(time.Time{})
+}
+
 func (s *linuxSocket) wake() {
 	_ = s.file.SetReadDeadline(time.Now())
 }
