@@ -116,14 +116,6 @@ func WithPeer(peer PeerConfig) Option {
 	}
 }
 
-// WithPeers appends multiple WireGuard peer configurations.
-func WithPeers(peers ...PeerConfig) Option {
-	return func(c *config) error {
-		c.peers = append(c.peers, peers...)
-		return nil
-	}
-}
-
 // WithUAPI enables a standard WireGuard UAPI Unix control socket at
 // /var/run/wireguard/<iface>.sock for live inspection/reconfiguration.
 func WithUAPI(iface string) Option {

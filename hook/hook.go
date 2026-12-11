@@ -101,22 +101,6 @@ func (e *Event) Event() string {
 	return e.compiled.spec.Name
 }
 
-// Module returns the originating module name.
-func (e *Event) Module() string {
-	if e == nil {
-		return ""
-	}
-	return e.module
-}
-
-// Spec returns a copy of the event's capability specification.
-func (e *Event) Spec() EventSpec {
-	if e == nil || e.compiled == nil {
-		return EventSpec{}
-	}
-	return e.compiled.spec.Clone()
-}
-
 // WithField sets an initial module-provided field and returns e for chaining.
 // Initial fields are not recorded in ChangedKeys.
 func (e *Event) WithField(key string, val any) *Event {
@@ -720,17 +704,6 @@ func (r *Runner) Has(event string) bool {
 	return has
 }
 
-// Hooks returns a snapshot slice of hooks registered for event.
-func (r *Runner) Hooks(event string) []Hook {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	list := slices.Clone(r.hooks[event])
-	r.mu.RUnlock()
-	return list
-}
-
 // SupportedEvents returns the sorted list of allowed event names configured on
 // this Runner, or nil if all event names are allowed.
 func (r *Runner) SupportedEvents() []string {
@@ -752,18 +725,6 @@ func (r *Runner) EventSpecs() []EventSpec {
 		out[i] = r.specs[name].spec.Clone()
 	}
 	return out
-}
-
-// EventSpec returns the declared EventSpec for event, if any.
-func (r *Runner) EventSpec(event string) (EventSpec, bool) {
-	if r == nil || len(r.specs) == 0 {
-		return EventSpec{}, false
-	}
-	cs, ok := r.specs[event]
-	if !ok {
-		return EventSpec{}, false
-	}
-	return cs.spec.Clone(), true
 }
 
 // Run executes all hooks registered for ev.Event() sequentially in registration

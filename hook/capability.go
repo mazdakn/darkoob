@@ -122,14 +122,3 @@ func (s EventSpec) Clone() EventSpec {
 func (s EventSpec) HasCapability(required Capability) bool {
 	return s.Capabilities.Has(required)
 }
-
-// CanWriteField reports whether s permits writing key.
-func (s EventSpec) CanWriteField(key string) bool {
-	if !s.Capabilities.Has(CapWrite) || key == "" {
-		return false
-	}
-	if len(s.WritableFields) == 0 {
-		return true
-	}
-	return slices.Contains(s.WritableFields, key)
-}

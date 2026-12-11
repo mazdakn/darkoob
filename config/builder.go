@@ -20,7 +20,6 @@ type BuildOption func(*buildOptions)
 type buildOptions struct {
 	registry *Registry
 	logger   *slog.Logger
-	onError  engine.ErrorHandler
 }
 
 // WithRegistry sets the module Registry used by Build. Defaults to DefaultRegistry().
@@ -38,13 +37,6 @@ func WithLogger(logger *slog.Logger) BuildOption {
 		if logger != nil {
 			o.logger = logger
 		}
-	}
-}
-
-// WithErrorHandler sets the Engine's non-fatal packet error callback.
-func WithErrorHandler(fn engine.ErrorHandler) BuildOption {
-	return func(o *buildOptions) {
-		o.onError = fn
 	}
 }
 
@@ -197,9 +189,6 @@ func (b *builder) build(bo buildOptions) (*BuildResult, error) {
 	// 4. Construct and wire Engine.
 	var engOpts []engine.Option
 	engOpts = append(engOpts, engine.WithLogger(bo.logger))
-	if bo.onError != nil {
-		engOpts = append(engOpts, engine.WithErrorHandler(bo.onError))
-	}
 	if b.spec.Engine.DefaultBufferSize > 0 {
 		engOpts = append(engOpts, engine.WithBufferSize(b.spec.Engine.DefaultBufferSize))
 	}

@@ -26,7 +26,6 @@ type loadOptions struct {
 	vars     map[string]string
 	loadDir  string
 	printFn  func(string)
-	validate bool
 }
 
 // WithMaxSteps sets the maximum Starlark execution steps before aborting.
@@ -66,14 +65,6 @@ func WithPrint(fn func(msg string)) Option {
 	}
 }
 
-// WithValidate controls whether Load/LoadFile calls spec.Validate() before
-// returning. Defaults to true.
-func WithValidate(enabled bool) Option {
-	return func(o *loadOptions) {
-		o.validate = enabled
-	}
-}
-
 // LoadFile reads and evaluates a Starlark pipeline script from disk, enabling
 // sandboxed load(...) statements relative to the script's directory.
 func LoadFile(path string, opts ...Option) (*config.Spec, error) {
@@ -97,7 +88,6 @@ func LoadFile(path string, opts ...Option) (*config.Spec, error) {
 func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 	lo := loadOptions{
 		maxSteps: defaultMaxSteps,
-		validate: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -130,10 +120,8 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 		return nil, fmt.Errorf("starlark %s: %w", filename, err)
 	}
 
-	if lo.validate {
-		if err := env.spec.Validate(); err != nil {
-			return nil, fmt.Errorf("validate %s: %w", filename, err)
-		}
+	if err := env.spec.Validate(); err != nil {
+		return nil, fmt.Errorf("validate %s: %w", filename, err)
 	}
 
 	return env.spec, nil

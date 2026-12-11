@@ -58,7 +58,6 @@ type Option func(*config) error
 type config struct {
 	name          string
 	listenAddr    string
-	conn          *net.UDPConn
 	readBuf       int
 	workers       int
 	clientTimeout time.Duration
@@ -86,17 +85,6 @@ func WithListenAddr(addr string) Option {
 			return fmt.Errorf("listen address must not be empty")
 		}
 		c.listenAddr = addr
-		return nil
-	}
-}
-
-// WithConn attaches an already-bound *net.UDPConn instead of binding a new one.
-func WithConn(conn *net.UDPConn) Option {
-	return func(c *config) error {
-		if conn == nil {
-			return fmt.Errorf("udp conn must not be nil")
-		}
-		c.conn = conn
 		return nil
 	}
 }
@@ -213,8 +201,7 @@ var (
 	_ hook.Hookable      = (*Server)(nil)
 )
 
-// New binds a UDP listener (or adopts the conn supplied by WithConn) and
-// returns a ready-to-run Server.
+// New binds a UDP listener and returns a ready-to-run Server.
 func New(opts ...Option) (*Server, error) {
 	cfg := config{
 		name:          "udp-server",
@@ -238,18 +225,12 @@ func New(opts ...Option) (*Server, error) {
 		return nil, fmt.Errorf("udpserver %q: %w", cfg.name, err)
 	}
 
-	var conns []*net.UDPConn
-	if cfg.conn != nil {
-		conns = []*net.UDPConn{cfg.conn}
-	} else {
-		if cfg.listenAddr == "" {
-			return nil, fmt.Errorf("udpserver requires WithListenAddr or WithConn")
-		}
-		var err error
-		conns, err = listenUDPConns(cfg.listenAddr, cfg.workers)
-		if err != nil {
-			return nil, err
-		}
+	if cfg.listenAddr == "" {
+		return nil, fmt.Errorf("udpserver requires WithListenAddr")
+	}
+	conns, err := listenUDPConns(cfg.listenAddr, cfg.workers)
+	if err != nil {
+		return nil, err
 	}
 
 	localAP := netutil.NormalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())

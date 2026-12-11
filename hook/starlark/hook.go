@@ -23,14 +23,13 @@ const (
 type Option func(*options) error
 
 type options struct {
-	name            string
-	code            string
-	hasCode         bool
-	file            string
-	entry           string
-	maxSteps        uint64
-	compileMaxSteps uint64
-	logger          *slog.Logger
+	name     string
+	code     string
+	hasCode  bool
+	file     string
+	entry    string
+	maxSteps uint64
+	logger   *slog.Logger
 }
 
 // WithName sets the hook name.
@@ -85,15 +84,6 @@ func WithMaxSteps(steps uint64) Option {
 	}
 }
 
-// WithCompileMaxSteps sets the step budget while evaluating top-level script
-// initialization during New. Defaults to 1,000,000.
-func WithCompileMaxSteps(steps uint64) Option {
-	return func(o *options) error {
-		o.compileMaxSteps = steps
-		return nil
-	}
-}
-
 // WithLogger sets the structured logger used for Starlark print(...) calls.
 func WithLogger(logger *slog.Logger) Option {
 	return func(o *options) error {
@@ -130,11 +120,10 @@ var _ hook.Hook = (*Hook)(nil)
 // a ready-to-use Hook.
 func New(opts ...Option) (*Hook, error) {
 	o := options{
-		name:            "starlark-hook",
-		entry:           defaultEntry,
-		maxSteps:        defaultMaxSteps,
-		compileMaxSteps: defaultCompileMaxSteps,
-		logger:          slog.Default(),
+		name:     "starlark-hook",
+		entry:    defaultEntry,
+		maxSteps: defaultMaxSteps,
+		logger:   slog.Default(),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -169,9 +158,7 @@ func New(opts ...Option) (*Hook, error) {
 			o.logger.Debug("starlark hook print", "hook", o.name, "msg", msg)
 		},
 	}
-	if o.compileMaxSteps > 0 {
-		thread.SetMaxExecutionSteps(o.compileMaxSteps)
-	}
+	thread.SetMaxExecutionSteps(defaultCompileMaxSteps)
 
 	fileOpts := &syntax.FileOptions{
 		Set:             true,

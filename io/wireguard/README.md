@@ -46,7 +46,7 @@ Package `wireguard` provides a pure-Go (`CGO_ENABLED=0`) userspace WireGuard `mo
 | `wireguard.WithPrivateKey(k)` | `private_key` (string, required) | — | 32-byte WireGuard private key (base64 or hex) |
 | `wireguard.WithListenPort(p)` | `listen_port` (int) | `0` (ephemeral) | Local UDP listen port (`0..65535`) |
 | `wireguard.WithMTU(mtu)` | `mtu` (int) | `1420` | Virtual TUN MTU in bytes |
-| `wireguard.WithPeers(...)` | `peers` (list of `peer(...)` / dict) | none | Remote WireGuard peers (see below) |
+| `wireguard.WithPeer(p)` | `peers` (list of `peer(...)` / dict) | none | Remote WireGuard peers (see below) |
 | `wireguard.WithUAPI(iface)` | `uapi` (string) | disabled | Enable UAPI socket at `/var/run/wireguard/<iface>.sock` |
 | `wireguard.WithOutboundBufferSize(n)` | `outbound_buffer_size` (int) | `256` | Outbound packet queue capacity |
 | `wireguard.WithReplyBufferSize(n)` | `reply_buffer_size` (int) | `256` | Inbound decrypted reply queue capacity |

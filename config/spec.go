@@ -115,11 +115,6 @@ func ParseEndpointRef(s string) (EndpointRef, error) {
 	}
 }
 
-// IsZero reports whether the EndpointRef is unset.
-func (r EndpointRef) IsZero() bool {
-	return r.Module == "" && r.Port == ""
-}
-
 // String formats r as "module" or "module.port".
 func (r EndpointRef) String() string {
 	if r.Port == "" {

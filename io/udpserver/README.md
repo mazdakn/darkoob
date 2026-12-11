@@ -51,7 +51,6 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
 | --- | --- | --- | --- |
 | `udpserver.WithName(name)` | 1st argument | `"udp-server"` | Input module name |
 | `udpserver.WithListenAddr(addr)` | `listen` (string, required) | — | Local UDP bind address (e.g. `"0.0.0.0:9000"`) |
-| `udpserver.WithConn(c)` | — | — | Adopt an already-bound `*net.UDPConn` |
 | `udpserver.WithReadBufferSize(n)` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size in bytes |
 | `udpserver.WithWorkers(n)` | `workers` (int) | `1` | Number of concurrent UDP reader workers |
 | `udpserver.WithClientTimeout(d)` | `client_timeout` (duration/sec) | `"60s"` | Idle timeout before `client_accept` re-runs for a client |

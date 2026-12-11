@@ -3,8 +3,6 @@ package config
 import (
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"sync"
 
 	"github.com/mazdakn/darkoob/hook"
@@ -130,25 +128,4 @@ func (r *Registry) LookupHook(typeName string) (HookFactory, bool) {
 	defer r.mu.RUnlock()
 	f, ok := r.hooks[typeName]
 	return f, ok
-}
-
-// IOTypes returns the sorted list of registered I/O module types.
-func (r *Registry) IOTypes() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return slices.Sorted(maps.Keys(r.io))
-}
-
-// TransformTypes returns the sorted list of registered Transformer types.
-func (r *Registry) TransformTypes() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return slices.Sorted(maps.Keys(r.transforms))
-}
-
-// HookTypes returns the sorted list of registered Hook types.
-func (r *Registry) HookTypes() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return slices.Sorted(maps.Keys(r.hooks))
 }
