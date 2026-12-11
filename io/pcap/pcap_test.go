@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -213,7 +214,7 @@ func TestWriterSynthesizesRawUDP(t *testing.T) {
 	if v4[0] != 0x45 || v4[9] != byte(proto.UDP) {
 		t.Fatalf("invalid IPv4 header: ver=%#x proto=%d", v4[0], v4[9])
 	}
-	if ipv4Checksum(v4[:20]) != 0 {
+	if netutil.IPv4Checksum(v4[:20]) != 0 {
 		t.Fatalf("IPv4 header checksum did not verify to 0")
 	}
 	if got := string(v4[28:]); got != "hello-v4" {

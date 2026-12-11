@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -393,7 +394,7 @@ func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
 	}
 
 	if w.linkType == LinkTypeRaw && pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {
-		synth, err := synthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
+		synth, err := netutil.SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
 		if err != nil {
 			return nil, 0, err
 		}

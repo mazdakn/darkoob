@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -15,6 +16,16 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+func withSource(src packetSource) Option {
+	return func(c *config) error {
+		if src == nil {
+			return fmt.Errorf("afpacket source must not be nil")
+		}
+		c.src = src
+		return nil
+	}
+}
 
 type mockPacket struct {
 	data    []byte

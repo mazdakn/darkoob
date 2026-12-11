@@ -154,12 +154,6 @@ func WithHook(event string, h hook.Hook) Option {
 	}
 }
 
-// WithOnClientAccept registers a hook invoked when a new client sends its
-// first datagram (or returns after client timeout expiration).
-func WithOnClientAccept(h hook.Hook) Option {
-	return WithHook(EventClientAccept, h)
-}
-
 // WithLogger sets the structured logger for the Server.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) error {

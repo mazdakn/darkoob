@@ -96,16 +96,6 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-func withSource(src packetSource) Option {
-	return func(c *config) error {
-		if src == nil {
-			return fmt.Errorf("afpacket source must not be nil")
-		}
-		c.src = src
-		return nil
-	}
-}
-
 type packetSource interface {
 	readPacket(buf []byte) (capLen int, origLen uint32, ifIndex int, err error)
 	resetDeadline()

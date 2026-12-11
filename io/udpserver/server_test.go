@@ -139,8 +139,8 @@ def hook(ctx):
 		udpserver.WithName("hooked-udp"),
 		udpserver.WithListenAddr("127.0.0.1:0"),
 		udpserver.WithClientTimeout(120*time.Millisecond),
-		udpserver.WithOnClientAccept(counterHook),
-		udpserver.WithOnClientAccept(starHook),
+		udpserver.WithHook(udpserver.EventClientAccept, counterHook),
+		udpserver.WithHook(udpserver.EventClientAccept, starHook),
 	)
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
@@ -238,7 +238,7 @@ def hook(ctx):
 	srv, err := udpserver.New(
 		udpserver.WithName("cap-udp"),
 		udpserver.WithListenAddr("127.0.0.1:0"),
-		udpserver.WithOnClientAccept(mutateHook),
+		udpserver.WithHook(udpserver.EventClientAccept, mutateHook),
 	)
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
@@ -384,7 +384,7 @@ def hook(ctx):
 		udpserver.WithName("multi-udp"),
 		udpserver.WithListenAddr("127.0.0.1:0"),
 		udpserver.WithWorkers(4),
-		udpserver.WithOnClientAccept(sh),
+		udpserver.WithHook(udpserver.EventClientAccept, sh),
 	)
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
@@ -589,7 +589,7 @@ func TestServerMaxClientsAndRestartableRun(t *testing.T) {
 		udpserver.WithListenAddr("127.0.0.1:0"),
 		udpserver.WithMaxClients(1),
 		udpserver.WithClientTimeout(5*time.Second),
-		udpserver.WithOnClientAccept(hook.NewFunc("allow-all", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+		udpserver.WithHook(udpserver.EventClientAccept, hook.NewFunc("allow-all", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 			hookCalls.Add(1)
 			return hook.Allow, nil
 		})),

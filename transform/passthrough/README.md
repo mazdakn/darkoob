@@ -72,7 +72,7 @@ Package `passthrough` provides a no-op `module.Transformer` that forwards packet
 | Go Option | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
 | `passthrough.WithName(name)` | 1st argument | `"passthrough"` | Transformer module name |
-| `passthrough.WithOnPacket(h)` / `WithHook("packet", h)` | `hooks = {"packet": [...]}` | none | Hook(s) invoked on every packet |
+| `passthrough.WithHook(passthrough.EventPacket, h)` | `hooks = {"packet": [...]}` | none | Hook(s) invoked on every packet |
 
 ## Usage
 
@@ -81,7 +81,7 @@ Package `passthrough` provides a no-op `module.Transformer` that forwards packet
 ```go
 tx, err := passthrough.New(
 	passthrough.WithName("bridge"),
-	passthrough.WithOnPacket(myHook),
+	passthrough.WithHook(passthrough.EventPacket, myHook),
 )
 defer tx.Close()
 ```

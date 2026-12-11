@@ -90,7 +90,7 @@ def hook(ctx):
 
 	tx, err := passthrough.New(
 		passthrough.WithName("bridge"),
-		passthrough.WithOnPacket(starHook),
+		passthrough.WithHook(passthrough.EventPacket, starHook),
 		passthrough.WithHook(passthrough.EventPacket, wasmHook),
 	)
 	if err != nil {
@@ -170,7 +170,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("starlarkhook.New: %v", err)
 	}
-	tx, err := passthrough.New(passthrough.WithOnPacket(sh))
+	tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, sh))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -210,7 +210,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("starlarkhook.New: %v", err)
 	}
-	txBad, err := passthrough.New(passthrough.WithOnPacket(badHook))
+	txBad, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, badHook))
 	if err != nil {
 		t.Fatalf("passthrough.New: %v", err)
 	}
@@ -234,7 +234,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("starlarkhook.New swap: %v", err)
 	}
-	txSwap, err := passthrough.New(passthrough.WithOnPacket(swapHook))
+	txSwap, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, swapHook))
 	if err != nil {
 		t.Fatalf("passthrough.New swap: %v", err)
 	}
@@ -274,7 +274,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("starlarkhook.New: %v", err)
 	}
-	tx, err := passthrough.New(passthrough.WithOnPacket(mutateAll))
+	tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, mutateAll))
 	if err != nil {
 		t.Fatalf("passthrough.New: %v", err)
 	}
@@ -303,7 +303,7 @@ def hook(ctx):
     ctx.dst_ip = ""
     return ALLOW
 `))
-	txNum, _ := passthrough.New(passthrough.WithOnPacket(numProto))
+	txNum, _ := passthrough.New(passthrough.WithHook(passthrough.EventPacket, numProto))
 	defer func() { _ = txNum.Close() }()
 	out, act, err = txNum.Process(context.Background(), out)
 	if err != nil || act != module.Continue || out.Proto != proto.UDP || out.Src.Addr().IsValid() || out.Dst.Addr().IsValid() {
@@ -332,7 +332,7 @@ def hook(ctx):
 			if err != nil {
 				t.Fatalf("starlarkhook.New: %v", err)
 			}
-			txBad, err := passthrough.New(passthrough.WithOnPacket(h))
+			txBad, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, h))
 			if err != nil {
 				t.Fatalf("passthrough.New: %v", err)
 			}
@@ -525,7 +525,7 @@ def hook(ctx):
 		if err != nil {
 			t.Fatalf("starlarkhook.New: %v", err)
 		}
-		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, h))
 		if err != nil {
 			t.Fatalf("passthrough.New: %v", err)
 		}
@@ -569,7 +569,7 @@ def hook(ctx):
 		if err != nil {
 			t.Fatalf("starlarkhook.New: %v", err)
 		}
-		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, h))
 		if err != nil {
 			t.Fatalf("passthrough.New: %v", err)
 		}
@@ -604,7 +604,7 @@ def hook(ctx):
 			}
 			return hook.Allow, nil
 		})
-		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, h))
 		if err != nil {
 			t.Fatalf("passthrough.New: %v", err)
 		}

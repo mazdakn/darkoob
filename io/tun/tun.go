@@ -110,16 +110,6 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-func withDevice(dev tunDevice) Option {
-	return func(c *config) error {
-		if dev == nil {
-			return fmt.Errorf("tun device must not be nil")
-		}
-		c.dev = dev
-		return nil
-	}
-}
-
 type tunDevice interface {
 	readPacket(buf []byte) (int, error)
 	writePacket(buf []byte) error

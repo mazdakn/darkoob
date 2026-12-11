@@ -90,12 +90,6 @@ func WithHook(event string, h hook.Hook) Option {
 	}
 }
 
-// WithOnPacket registers a hook invoked on every packet passing through the
-// transformer.
-func WithOnPacket(h hook.Hook) Option {
-	return WithHook(EventPacket, h)
-}
-
 // Transformer forwards packets unchanged unless attached packet hooks drop or
 // mutate them. It is safe for concurrent use by multiple goroutines and
 // implements io.Closer to release any closable hooks.

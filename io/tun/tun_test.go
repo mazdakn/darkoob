@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/netip"
 	"sync"
@@ -12,6 +13,16 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+func withDevice(dev tunDevice) Option {
+	return func(c *config) error {
+		if dev == nil {
+			return fmt.Errorf("tun device must not be nil")
+		}
+		c.dev = dev
+		return nil
+	}
+}
 
 type fakeTUNDevice struct {
 	mu      sync.Mutex
