@@ -82,24 +82,15 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 	logPath := fmt.Sprintf("/tmp/%s.log", iface)
 	pidPath := fmt.Sprintf("/tmp/%s.pid", iface)
 
-	cmdStr := fmt.Sprintf("%s run -c %s", darkoobPath, configPath)
-	startScript := fmt.Sprintf(
-		"umask 077 && cat <<'EOF' > %s\n%sEOF\n"+
-			"%s > %s 2>&1 & echo $! > %s; "+
-			"for i in $(seq 1 100); do "+
-			"  if grep -q 'wireguard tunnel active' %s 2>/dev/null; then rm -f %s; exit 0; fi; "+
-			"  if ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
-			"  sleep 0.02; "+
-			"done; "+
-			"cat %s >&2; exit 1",
-		configPath, starlarkCfg,
-		cmdStr, logPath, pidPath,
-		logPath, configPath,
-		pidPath, logPath,
-		logPath,
-	)
-
-	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
+	if out, err := n.startDarkoobDaemon(ctx, darkoobDaemonSpec{
+		configPath:   configPath,
+		configBody:   starlarkCfg,
+		removeConfig: true,
+		cmdStr:       fmt.Sprintf("%s run -c %s", darkoobPath, configPath),
+		logPath:      logPath,
+		pidPath:      pidPath,
+		readyPattern: "wireguard tunnel active",
+	}); err != nil {
 		return fmt.Errorf("start darkoob wireguard (%s) on %s: %w (output: %s)", iface, n.Name, err, out)
 	}
 

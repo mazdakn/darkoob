@@ -8,9 +8,9 @@ import (
 	"os"
 
 	"go.starlark.net/starlark"
-	"go.starlark.net/syntax"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/starutil"
 )
 
 const (
@@ -160,15 +160,7 @@ func New(opts ...Option) (*Hook, error) {
 	}
 	thread.SetMaxExecutionSteps(defaultCompileMaxSteps)
 
-	fileOpts := &syntax.FileOptions{
-		Set:             true,
-		TopLevelControl: true,
-		GlobalReassign:  true,
-		While:           false,
-		Recursion:       false,
-	}
-
-	globals, err := starlark.ExecFileOptions(fileOpts, thread, filename, src, hookPredeclared())
+	globals, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, filename, src, hookPredeclared())
 	if err != nil {
 		return nil, fmt.Errorf("starlark hook %q: compile %s: %w", o.name, filename, err)
 	}

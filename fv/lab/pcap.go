@@ -97,23 +97,14 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	}
 
 	cmdStr := fmt.Sprintf("%s run -c %s", darkoobPath, configPath)
-	startScript := fmt.Sprintf(
-		"cat <<'EOF' > %s\n%sEOF\n"+
-			"%s > %s 2>&1 & echo $! > %s; "+
-			"for i in $(seq 1 100); do "+
-			"  if grep -q 'afpacket capture active' %s 2>/dev/null; then exit 0; fi; "+
-			"  if ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
-			"  sleep 0.02; "+
-			"done; "+
-			"cat %s >&2; exit 1",
-		configPath, starlarkCfg,
-		cmdStr, logPath, pidPath,
-		logPath,
-		pidPath, logPath,
-		logPath,
-	)
-
-	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
+	if out, err := n.startDarkoobDaemon(ctx, darkoobDaemonSpec{
+		configPath:   configPath,
+		configBody:   starlarkCfg,
+		cmdStr:       cmdStr,
+		logPath:      logPath,
+		pidPath:      pidPath,
+		readyPattern: "afpacket capture active",
+	}); err != nil {
 		return nil, fmt.Errorf("start darkoob capture (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
 	}
 

@@ -214,6 +214,22 @@ func (l *Lab) Cleanup(ctx context.Context) error {
 	return firstErr
 }
 
+func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f client.Filters) {
+	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: f,
+	})
+	if err != nil {
+		return
+	}
+	for _, c := range ctrs.Items {
+		_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{
+			Force:         true,
+			RemoveVolumes: true,
+		})
+	}
+}
+
 // CleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
 func CleanupStaleResources(ctx context.Context) error {
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
@@ -223,19 +239,7 @@ func CleanupStaleResources(ctx context.Context) error {
 	defer func() { _ = cli.Close() }()
 
 	f := make(client.Filters).Add("label", LabelManagedBy+"=true")
-
-	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: f,
-	})
-	if err == nil {
-		for _, c := range ctrs.Items {
-			_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{
-				Force:         true,
-				RemoveVolumes: true,
-			})
-		}
-	}
+	forceRemoveContainersByFilter(ctx, cli, f)
 
 	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
 		Filters: f,
@@ -258,19 +262,7 @@ func removeContainerIfExists(ctx context.Context, name string) {
 	f := make(client.Filters).
 		Add("label", LabelManagedBy+"=true").
 		Add("name", "^/"+name+"$")
-	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: f,
-	})
-	if err != nil {
-		return
-	}
-	for _, c := range ctrs.Items {
-		_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{
-			Force:         true,
-			RemoveVolumes: true,
-		})
-	}
+	forceRemoveContainersByFilter(ctx, cli, f)
 }
 
 func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {

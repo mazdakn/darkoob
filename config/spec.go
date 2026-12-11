@@ -65,27 +65,18 @@ type HookRef struct {
 // MarshalJSON encodes a named hook reference as a JSON string and an inline
 // hook as a ModuleSpec object.
 func (h HookRef) MarshalJSON() ([]byte, error) {
-	if h.Inline != nil {
-		return json.Marshal(h.Inline)
-	}
-	return json.Marshal(h.Ref)
+	return marshalModuleRef(h.Ref, h.Inline)
 }
 
 // UnmarshalJSON decodes either a JSON string (named reference) or a JSON object
 // (inline ModuleSpec).
 func (h *HookRef) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err == nil {
-		h.Ref = s
-		h.Inline = nil
-		return nil
+	ref, inline, err := unmarshalModuleRef(data, "hook")
+	if err != nil {
+		return err
 	}
-	var m ModuleSpec
-	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("hook ref must be a string or module object: %w", err)
-	}
-	h.Ref = ""
-	h.Inline = &m
+	h.Ref = ref
+	h.Inline = inline
 	return nil
 }
 
@@ -152,28 +143,38 @@ type TransformRef struct {
 // MarshalJSON encodes a named reference as a JSON string and an inline
 // transformer as a ModuleSpec object.
 func (t TransformRef) MarshalJSON() ([]byte, error) {
-	if t.Inline != nil {
-		return json.Marshal(t.Inline)
-	}
-	return json.Marshal(t.Ref)
+	return marshalModuleRef(t.Ref, t.Inline)
 }
 
 // UnmarshalJSON decodes either a JSON string (named reference) or a JSON object
 // (inline ModuleSpec).
 func (t *TransformRef) UnmarshalJSON(data []byte) error {
+	ref, inline, err := unmarshalModuleRef(data, "transform")
+	if err != nil {
+		return err
+	}
+	t.Ref = ref
+	t.Inline = inline
+	return nil
+}
+
+func marshalModuleRef(ref string, inline *ModuleSpec) ([]byte, error) {
+	if inline != nil {
+		return json.Marshal(inline)
+	}
+	return json.Marshal(ref)
+}
+
+func unmarshalModuleRef(data []byte, kind string) (string, *ModuleSpec, error) {
 	var s string
 	if err := json.Unmarshal(data, &s); err == nil {
-		t.Ref = s
-		t.Inline = nil
-		return nil
+		return s, nil, nil
 	}
 	var m ModuleSpec
 	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("transform ref must be a string or module object: %w", err)
+		return "", nil, fmt.Errorf("%s ref must be a string or module object: %w", kind, err)
 	}
-	t.Ref = ""
-	t.Inline = &m
-	return nil
+	return "", &m, nil
 }
 
 // RouteSpec defines a single match-based routing entry in a routed FanOut.

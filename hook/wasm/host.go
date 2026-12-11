@@ -136,31 +136,24 @@ func hostHasCap(ctx context.Context, mod api.Module, ptr, length uint32) int32 {
 	return 0
 }
 
-func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
+func requireCapKey(ctx context.Context, mod api.Module, capFlag hook.Capability, kPtr, kLen uint32, nonEmpty bool) (*callState, string, bool) {
 	st := getCallState(ctx)
-	if !st.requireCap(hook.CapRead) {
-		return -1
+	if !st.requireCap(capFlag) {
+		return nil, "", false
 	}
 	key, ok := readGuestString(mod, kPtr, kLen)
-	if !ok {
-		return -1
+	if !ok || (nonEmpty && key == "") {
+		return nil, "", false
 	}
-	if st.hctx.HasField(key) {
-		return 1
-	}
-	return 0
+	return st, key, true
 }
 
-func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapRead) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
+func writeEncodedLookup(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32, lookup func(*hook.Context, string) (any, bool)) int32 {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapRead, kPtr, kLen, false)
 	if !ok {
 		return -1
 	}
-	val, exists := st.hctx.Field(key)
+	val, exists := lookup(st.hctx, key)
 	if !exists {
 		return -1
 	}
@@ -171,12 +164,23 @@ func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap ui
 	return writeGuestBytes(mod, vPtr, vCap, data)
 }
 
-func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int64 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapRead) {
+func hostHasField(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapRead, kPtr, kLen, false)
+	if !ok {
 		return -1
 	}
-	key, ok := readGuestString(mod, kPtr, kLen)
+	if st.hctx.HasField(key) {
+		return 1
+	}
+	return 0
+}
+
+func hostGetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
+	return writeEncodedLookup(ctx, mod, kPtr, kLen, vPtr, vCap, (*hook.Context).Field)
+}
+
+func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int64 {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapRead, kPtr, kLen, false)
 	if !ok {
 		return -1
 	}
@@ -192,12 +196,8 @@ func hostGetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32) int
 }
 
 func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uint32) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapWrite) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
-	if !ok || key == "" {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapWrite, kPtr, kLen, true)
+	if !ok {
 		return -1
 	}
 	val, ok := readGuestString(mod, vPtr, vLen)
@@ -212,12 +212,8 @@ func hostSetField(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen ui
 }
 
 func hostSetFieldInt(ctx context.Context, mod api.Module, kPtr, kLen uint32, val int64) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapWrite) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
-	if !ok || key == "" {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapWrite, kPtr, kLen, true)
+	if !ok {
 		return -1
 	}
 	if err := st.hctx.SetField(key, val); err != nil {
@@ -255,32 +251,12 @@ func hostGetContextJSON(ctx context.Context, mod api.Module, ptr, capacity uint3
 }
 
 func hostGetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vCap uint32) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapRead) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
-	if !ok {
-		return -1
-	}
-	val, exists := st.hctx.GetMeta(key)
-	if !exists {
-		return -1
-	}
-	data, err := encodeFieldBytes(val)
-	if err != nil {
-		return -1
-	}
-	return writeGuestBytes(mod, vPtr, vCap, data)
+	return writeEncodedLookup(ctx, mod, kPtr, kLen, vPtr, vCap, (*hook.Context).GetMeta)
 }
 
 func hostSetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uint32) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapMeta) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
-	if !ok || key == "" {
+	st, key, ok := requireCapKey(ctx, mod, hook.CapMeta, kPtr, kLen, true)
+	if !ok {
 		return -1
 	}
 	val, ok := readGuestString(mod, vPtr, vLen)
@@ -295,11 +271,7 @@ func hostSetMeta(ctx context.Context, mod api.Module, kPtr, kLen, vPtr, vLen uin
 }
 
 func hostDelMeta(ctx context.Context, mod api.Module, kPtr, kLen uint32) int32 {
-	st := getCallState(ctx)
-	if !st.requireCap(hook.CapMeta) {
-		return -1
-	}
-	key, ok := readGuestString(mod, kPtr, kLen)
+	st, key, ok := requireCapKey(ctx, mod, hook.CapMeta, kPtr, kLen, false)
 	if !ok {
 		return -1
 	}

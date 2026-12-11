@@ -53,19 +53,22 @@ func newRunCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) error {
-	vars, err := parseVars(cfg.vars)
+func loadStarlarkConfig(path string, varEntries []string, logger *slog.Logger) (*config.Spec, error) {
+	vars, err := parseVars(varEntries)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	spec, err := darkoobstarlark.LoadFile(
-		cfg.configPath,
+	return darkoobstarlark.LoadFile(
+		path,
 		darkoobstarlark.WithVars(vars),
 		darkoobstarlark.WithPrint(func(msg string) {
 			logger.Debug("starlark print", "msg", msg)
 		}),
 	)
+}
+
+func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) error {
+	spec, err := loadStarlarkConfig(cfg.configPath, cfg.vars, logger)
 	if err != nil {
 		return err
 	}

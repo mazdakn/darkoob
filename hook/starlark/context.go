@@ -11,6 +11,7 @@ import (
 	"go.starlark.net/starlark"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/starutil"
 )
 
 // starlarkContext exposes a capability-scoped *hook.Context to a Starlark hook
@@ -328,58 +329,7 @@ func (c *starlarkContext) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin
 }
 
 func starlarkToGo(v starlark.Value) (any, error) {
-	switch x := v.(type) {
-	case starlark.NoneType:
-		return nil, nil
-	case starlark.Bool:
-		return bool(x), nil
-	case starlark.Int:
-		i, ok := x.Int64()
-		if !ok {
-			return nil, fmt.Errorf("integer %s out of int64 range", x.String())
-		}
-		return int(i), nil
-	case starlark.Float:
-		return float64(x), nil
-	case starlark.String:
-		return string(x), nil
-	case *starlark.List:
-		out := make([]any, x.Len())
-		for i := range x.Len() {
-			elem, err := starlarkToGo(x.Index(i))
-			if err != nil {
-				return nil, err
-			}
-			out[i] = elem
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]any, len(x))
-		for i, item := range x {
-			elem, err := starlarkToGo(item)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = elem
-		}
-		return out, nil
-	case *starlark.Dict:
-		out := make(map[string]any, x.Len())
-		for _, item := range x.Items() {
-			k, ok := item[0].(starlark.String)
-			if !ok {
-				return nil, fmt.Errorf("dict keys must be strings, got %s", item[0].Type())
-			}
-			val, err := starlarkToGo(item[1])
-			if err != nil {
-				return nil, err
-			}
-			out[string(k)] = val
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("unsupported value type %s", v.Type())
-	}
+	return starutil.ToGo(v, nil)
 }
 
 func goMapToStarlarkDict(m map[string]any) *starlark.Dict {

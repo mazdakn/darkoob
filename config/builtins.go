@@ -912,6 +912,25 @@ func optStringList(cfg map[string]any, key string) ([]string, bool, error) {
 	}
 }
 
+func parseListOrSingle[T any](v any, key string, parseOne func(any) (T, error)) ([]T, error) {
+	if elems, ok := v.([]any); ok {
+		out := make([]T, len(elems))
+		for i, elem := range elems {
+			parsed, err := parseOne(elem)
+			if err != nil {
+				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+			}
+			out[i] = parsed
+		}
+		return out, nil
+	}
+	parsed, err := parseOne(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	return []T{parsed}, nil
+}
+
 func optPortList(cfg map[string]any, key string) ([]uint16, bool, error) {
 	v, ok := cfg[key]
 	if !ok || v == nil {
@@ -941,22 +960,12 @@ func optPortList(cfg map[string]any, key string) ([]uint16, bool, error) {
 			out[i] = p
 		}
 		return out, true, nil
-	case []any:
-		out := make([]uint16, len(val))
-		for i, elem := range val {
-			p, err := parseOne(elem)
-			if err != nil {
-				return nil, false, fmt.Errorf("%s[%d]: %w", key, i, err)
-			}
-			out[i] = p
+	default:
+		out, err := parseListOrSingle(val, key, parseOne)
+		if err != nil {
+			return nil, false, err
 		}
 		return out, true, nil
-	default:
-		p, err := parseOne(val)
-		if err != nil {
-			return nil, false, fmt.Errorf("%s: %w", key, err)
-		}
-		return []uint16{p}, true, nil
 	}
 }
 
@@ -991,22 +1000,12 @@ func optProtoList(cfg map[string]any, key string) ([]proto.Proto, bool, error) {
 			out[i] = p
 		}
 		return out, true, nil
-	case []any:
-		out := make([]proto.Proto, len(val))
-		for i, elem := range val {
-			p, err := parseOne(elem)
-			if err != nil {
-				return nil, false, fmt.Errorf("%s[%d]: %w", key, i, err)
-			}
-			out[i] = p
+	default:
+		out, err := parseListOrSingle(val, key, parseOne)
+		if err != nil {
+			return nil, false, err
 		}
 		return out, true, nil
-	default:
-		p, err := parseOne(val)
-		if err != nil {
-			return nil, false, fmt.Errorf("%s: %w", key, err)
-		}
-		return []proto.Proto{p}, true, nil
 	}
 }
 

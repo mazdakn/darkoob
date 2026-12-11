@@ -16,7 +16,6 @@
 package hook
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -25,6 +24,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/mazdakn/darkoob/internal/clone"
 )
 
 // Action directs how a module proceeds after a Hook executes for an event.
@@ -485,33 +486,11 @@ func (c *Context) DelMeta(key string) error {
 // CloneMap returns a deep copy of a string-keyed metadata/field map.
 // Returns nil when src is empty.
 func CloneMap(src map[string]any) map[string]any {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = cloneValue(v)
-	}
-	return dst
+	return clone.Map(src)
 }
 
 func cloneValue(v any) any {
-	switch x := v.(type) {
-	case []byte:
-		return bytes.Clone(x)
-	case []string:
-		return slices.Clone(x)
-	case []any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = cloneValue(item)
-		}
-		return out
-	case map[string]any:
-		return CloneMap(x)
-	default:
-		return v
-	}
+	return clone.Value(v)
 }
 
 // Hook executes user-defined logic at a module lifecycle or event point.

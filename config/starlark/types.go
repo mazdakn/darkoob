@@ -9,6 +9,7 @@ import (
 	"go.starlark.net/starlark"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/internal/starutil"
 )
 
 type endpointKind string
@@ -162,6 +163,41 @@ func toEndpointRef(v starlark.Value) (config.EndpointRef, error) {
 	}
 }
 
+func dictToInlineModuleSpec(d *starlark.Dict, kind string) (*config.ModuleSpec, error) {
+	goVal, err := starlarkToGo(d)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := goVal.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("inline %s must be a dict", kind)
+	}
+	typ, _ := m["type"].(string)
+	if typ == "" {
+		return nil, fmt.Errorf("inline %s dict must specify string field %q", kind, "type")
+	}
+	cfg := make(map[string]any, len(m))
+	if nested, hasNested := m["config"]; hasNested {
+		nestedMap, ok := nested.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("inline %s %q config must be a dict", kind, typ)
+		}
+		for k, val := range nestedMap {
+			cfg[k] = val
+		}
+	}
+	for k, val := range m {
+		if k == "type" || k == "config" {
+			continue
+		}
+		cfg[k] = val
+	}
+	return &config.ModuleSpec{
+		Type:   typ,
+		Config: cfg,
+	}, nil
+}
+
 func toTransformRef(v starlark.Value) (config.TransformRef, error) {
 	switch x := v.(type) {
 	case *transformHandle:
@@ -172,40 +208,11 @@ func toTransformRef(v starlark.Value) (config.TransformRef, error) {
 		}
 		return config.TransformRef{Ref: string(x)}, nil
 	case *starlark.Dict:
-		goVal, err := starlarkToGo(x)
+		spec, err := dictToInlineModuleSpec(x, "transform")
 		if err != nil {
 			return config.TransformRef{}, err
 		}
-		m, ok := goVal.(map[string]any)
-		if !ok {
-			return config.TransformRef{}, fmt.Errorf("inline transform must be a dict")
-		}
-		typ, _ := m["type"].(string)
-		if typ == "" {
-			return config.TransformRef{}, fmt.Errorf("inline transform dict must specify string field %q", "type")
-		}
-		cfg := make(map[string]any, len(m))
-		if nested, hasNested := m["config"]; hasNested {
-			nestedMap, ok := nested.(map[string]any)
-			if !ok {
-				return config.TransformRef{}, fmt.Errorf("inline transform %q config must be a dict", typ)
-			}
-			for k, val := range nestedMap {
-				cfg[k] = val
-			}
-		}
-		for k, val := range m {
-			if k == "type" || k == "config" {
-				continue
-			}
-			cfg[k] = val
-		}
-		return config.TransformRef{
-			Inline: &config.ModuleSpec{
-				Type:   typ,
-				Config: cfg,
-			},
-		}, nil
+		return config.TransformRef{Inline: spec}, nil
 	default:
 		return config.TransformRef{}, fmt.Errorf("expected transform handle, string, or inline dict, got %s", v.Type())
 	}
@@ -221,100 +228,23 @@ func toHookRef(v starlark.Value) (config.HookRef, error) {
 		}
 		return config.HookRef{Ref: string(x)}, nil
 	case *starlark.Dict:
-		goVal, err := starlarkToGo(x)
+		spec, err := dictToInlineModuleSpec(x, "hook")
 		if err != nil {
 			return config.HookRef{}, err
 		}
-		m, ok := goVal.(map[string]any)
-		if !ok {
-			return config.HookRef{}, fmt.Errorf("inline hook must be a dict")
-		}
-		typ, _ := m["type"].(string)
-		if typ == "" {
-			return config.HookRef{}, fmt.Errorf("inline hook dict must specify string field %q", "type")
-		}
-		cfg := make(map[string]any, len(m))
-		if nested, hasNested := m["config"]; hasNested {
-			nestedMap, ok := nested.(map[string]any)
-			if !ok {
-				return config.HookRef{}, fmt.Errorf("inline hook %q config must be a dict", typ)
-			}
-			for k, val := range nestedMap {
-				cfg[k] = val
-			}
-		}
-		for k, val := range m {
-			if k == "type" || k == "config" {
-				continue
-			}
-			cfg[k] = val
-		}
-		return config.HookRef{
-			Inline: &config.ModuleSpec{
-				Type:   typ,
-				Config: cfg,
-			},
-		}, nil
+		return config.HookRef{Inline: spec}, nil
 	default:
 		return config.HookRef{}, fmt.Errorf("expected hook handle, string, or inline dict, got %s", v.Type())
 	}
 }
 
 func starlarkToGo(v starlark.Value) (any, error) {
-	switch x := v.(type) {
-	case starlark.NoneType:
-		return nil, nil
-	case starlark.Bool:
-		return bool(x), nil
-	case starlark.Int:
-		i, ok := x.Int64()
-		if !ok {
-			return nil, fmt.Errorf("integer %s out of int64 range", x.String())
+	return starutil.ToGo(v, func(val starlark.Value) (any, bool) {
+		if ep, ok := val.(*endpointHandle); ok {
+			return ep.ref.String(), true
 		}
-		return int(i), nil
-	case starlark.Float:
-		return float64(x), nil
-	case starlark.String:
-		return string(x), nil
-	case *endpointHandle:
-		return x.ref.String(), nil
-	case *starlark.List:
-		out := make([]any, x.Len())
-		for i := range x.Len() {
-			elem, err := starlarkToGo(x.Index(i))
-			if err != nil {
-				return nil, fmt.Errorf("list[%d]: %w", i, err)
-			}
-			out[i] = elem
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]any, len(x))
-		for i, item := range x {
-			elem, err := starlarkToGo(item)
-			if err != nil {
-				return nil, fmt.Errorf("tuple[%d]: %w", i, err)
-			}
-			out[i] = elem
-		}
-		return out, nil
-	case *starlark.Dict:
-		out := make(map[string]any, x.Len())
-		for _, item := range x.Items() {
-			k, ok := item[0].(starlark.String)
-			if !ok {
-				return nil, fmt.Errorf("dict keys must be strings, got %s", item[0].Type())
-			}
-			val, err := starlarkToGo(item[1])
-			if err != nil {
-				return nil, fmt.Errorf("dict[%q]: %w", string(k), err)
-			}
-			out[string(k)] = val
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("unsupported starlark value type %s", v.Type())
-	}
+		return nil, false
+	})
 }
 
 func kwargsToMap(kwargs []starlark.Tuple) (map[string]any, error) {

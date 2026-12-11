@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
-	"slices"
 
+	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -243,38 +243,8 @@ func (p *Packet) Clone() *Packet {
 	}
 	cp := *p
 	cp.Payload = bytes.Clone(p.Payload)
-	cp.Meta = cloneMeta(p.Meta)
+	cp.Meta = clone.Map(p.Meta)
 	return &cp
-}
-
-func cloneMeta(src map[string]any) map[string]any {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = cloneMetaValue(v)
-	}
-	return dst
-}
-
-func cloneMetaValue(v any) any {
-	switch x := v.(type) {
-	case []byte:
-		return bytes.Clone(x)
-	case []string:
-		return slices.Clone(x)
-	case []any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = cloneMetaValue(item)
-		}
-		return out
-	case map[string]any:
-		return cloneMeta(x)
-	default:
-		return v
-	}
 }
 
 func (p *Packet) String() string {

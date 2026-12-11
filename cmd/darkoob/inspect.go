@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 )
 
 func newInspectCmd(logLevel *string) *cobra.Command {
@@ -24,19 +22,8 @@ func newInspectCmd(logLevel *string) *cobra.Command {
 			if configPath == "" {
 				return fmt.Errorf("--config is required")
 			}
-			vars, err := parseVars(varEntries)
-			if err != nil {
-				return err
-			}
-
 			logger := newLogger(*logLevel)
-			spec, err := darkoobstarlark.LoadFile(
-				configPath,
-				darkoobstarlark.WithVars(vars),
-				darkoobstarlark.WithPrint(func(msg string) {
-					logger.Debug("starlark print", "msg", msg)
-				}),
-			)
+			spec, err := loadStarlarkConfig(configPath, varEntries, logger)
 			if err != nil {
 				return err
 			}

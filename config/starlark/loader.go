@@ -11,9 +11,9 @@ import (
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
-	"go.starlark.net/syntax"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/internal/starutil"
 )
 
 const defaultMaxSteps uint64 = 1_000_000
@@ -116,7 +116,7 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 	}
 
 	predeclared := env.predeclared()
-	if _, err := starlark.ExecFileOptions(starlarkFileOptions(), thread, filename, src, predeclared); err != nil {
+	if _, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, filename, src, predeclared); err != nil {
 		return nil, fmt.Errorf("starlark %s: %w", filename, err)
 	}
 
@@ -164,19 +164,9 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 		return nil, err
 	}
 
-	globals, err := starlark.ExecFileOptions(starlarkFileOptions(), thread, target, data, e.predeclared())
+	globals, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, target, data, e.predeclared())
 	e.cache[target] = &loadCacheEntry{globals: globals, err: err}
 	return globals, err
-}
-
-func starlarkFileOptions() *syntax.FileOptions {
-	return &syntax.FileOptions{
-		Set:             true,
-		TopLevelControl: true,
-		GlobalReassign:  true,
-		While:           false,
-		Recursion:       false,
-	}
 }
 
 func (e *scriptEnv) predeclared() starlark.StringDict {
@@ -262,19 +252,27 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 	return nil, fmt.Errorf("var %q is not set and has no default", name)
 }
 
+func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, map[string][]config.HookRef, error) {
+	hooks, cfgKwargs, err := e.extractHooksKwarg(kwargs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
+	}
+	cfg, err := kwargsToMap(cfgKwargs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
+	}
+	return cfg, hooks, nil
+}
+
 func (e *scriptEnv) builtinTypedIO(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
 		if err != nil {
 			return nil, err
 		}
-		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
+		cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
 		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-		cfg, err := kwargsToMap(cfgKwargs)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+			return nil, err
 		}
 		return e.registerIO(name, typeName, cfg, hooks)
 	}
@@ -285,13 +283,9 @@ func (e *scriptEnv) builtinGenericIO(_ *starlark.Thread, fn *starlark.Builtin, a
 	if err != nil {
 		return nil, err
 	}
-	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
+	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
 	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-	}
-	cfg, err := kwargsToMap(cfgKwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		return nil, err
 	}
 	return e.registerIO(name, typeName, cfg, hooks)
 }
@@ -418,13 +412,9 @@ func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread
 		if err != nil {
 			return nil, err
 		}
-		hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
+		cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
 		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-		cfg, err := kwargsToMap(cfgKwargs)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+			return nil, err
 		}
 		return e.registerTransform(name, typeName, cfg, hooks)
 	}
@@ -435,13 +425,9 @@ func (e *scriptEnv) builtinGenericTransform(_ *starlark.Thread, fn *starlark.Bui
 	if err != nil {
 		return nil, err
 	}
-	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
+	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
 	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-	}
-	cfg, err := kwargsToMap(cfgKwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		return nil, err
 	}
 	return e.registerTransform(name, typeName, cfg, hooks)
 }
@@ -454,13 +440,9 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	if typeName == "" {
 		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
 	}
-	hooks, cfgKwargs, err := e.extractHooksKwarg(restKwargs)
+	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), typeName, restKwargs)
 	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
-	}
-	cfg, err := kwargsToMap(cfgKwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+		return nil, err
 	}
 	return &transformHandle{
 		ref: config.TransformRef{
@@ -615,7 +597,7 @@ func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]con
 }
 
 func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.HookRef, error) {
-	unpackOne := func(item starlark.Value) (config.HookRef, error) {
+	return unpackSequence(v, true, "hook or list of hooks", func(item starlark.Value) (config.HookRef, error) {
 		ref, err := toHookRef(item)
 		if err != nil {
 			return config.HookRef{}, err
@@ -628,38 +610,7 @@ func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.HookRef, error) {
 			}
 		}
 		return ref, nil
-	}
-
-	switch x := v.(type) {
-	case *hookHandle, starlark.String, *starlark.Dict:
-		ref, err := unpackOne(x)
-		if err != nil {
-			return nil, err
-		}
-		return []config.HookRef{ref}, nil
-	case *starlark.List:
-		out := make([]config.HookRef, x.Len())
-		for i := range x.Len() {
-			ref, err := unpackOne(x.Index(i))
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = ref
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]config.HookRef, len(x))
-		for i, item := range x {
-			ref, err := unpackOne(item)
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = ref
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("expected hook or list of hooks, got %s", v.Type())
-	}
+	})
 }
 
 func builtinRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -984,74 +935,50 @@ func extractNameAndTypeArgs(fnName string, args starlark.Tuple, kwargs []starlar
 	return name, typeName, rest, nil
 }
 
-func unpackEndpointList(v starlark.Value) ([]config.EndpointRef, error) {
+func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) ([]T, error) {
 	switch x := v.(type) {
-	case *endpointHandle, starlark.String:
-		ref, err := toEndpointRef(x)
-		if err != nil {
-			return nil, err
-		}
-		return []config.EndpointRef{ref}, nil
 	case *starlark.List:
-		out := make([]config.EndpointRef, x.Len())
+		out := make([]T, x.Len())
 		for i := range x.Len() {
-			ref, err := toEndpointRef(x.Index(i))
+			elem, err := parse(x.Index(i))
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
-			out[i] = ref
+			out[i] = elem
 		}
 		return out, nil
 	case starlark.Tuple:
-		out := make([]config.EndpointRef, len(x))
+		out := make([]T, len(x))
 		for i, item := range x {
-			ref, err := toEndpointRef(item)
+			elem, err := parse(item)
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
-			out[i] = ref
+			out[i] = elem
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("expected endpoint or list of endpoints, got %s", v.Type())
+		if !allowSingle {
+			return nil, fmt.Errorf("expected %s, got %s", expected, v.Type())
+		}
+		elem, err := parse(v)
+		if err != nil {
+			return nil, err
+		}
+		return []T{elem}, nil
 	}
+}
+
+func unpackEndpointList(v starlark.Value) ([]config.EndpointRef, error) {
+	return unpackSequence(v, true, "endpoint or list of endpoints", toEndpointRef)
 }
 
 func unpackTransformList(v starlark.Value) ([]config.TransformRef, error) {
-	switch x := v.(type) {
-	case *transformHandle, starlark.String, *starlark.Dict:
-		ref, err := toTransformRef(x)
-		if err != nil {
-			return nil, err
-		}
-		return []config.TransformRef{ref}, nil
-	case *starlark.List:
-		out := make([]config.TransformRef, x.Len())
-		for i := range x.Len() {
-			ref, err := toTransformRef(x.Index(i))
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = ref
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]config.TransformRef, len(x))
-		for i, item := range x {
-			ref, err := toTransformRef(item)
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = ref
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("expected transform or list of transforms, got %s", v.Type())
-	}
+	return unpackSequence(v, true, "transform or list of transforms", toTransformRef)
 }
 
 func unpackRouteList(v starlark.Value) ([]config.RouteSpec, error) {
-	parseItem := func(item starlark.Value) (config.RouteSpec, error) {
+	return unpackSequence(v, false, "list of routes", func(item starlark.Value) (config.RouteSpec, error) {
 		switch r := item.(type) {
 		case *routeHandle:
 			return r.spec, nil
@@ -1086,30 +1013,5 @@ func unpackRouteList(v starlark.Value) ([]config.RouteSpec, error) {
 		default:
 			return config.RouteSpec{}, fmt.Errorf("expected route(...) or dict, got %s", item.Type())
 		}
-	}
-
-	switch x := v.(type) {
-	case *starlark.List:
-		out := make([]config.RouteSpec, x.Len())
-		for i := range x.Len() {
-			rt, err := parseItem(x.Index(i))
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = rt
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]config.RouteSpec, len(x))
-		for i, item := range x {
-			rt, err := parseItem(item)
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = rt
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("expected list of routes, got %s", v.Type())
-	}
+	})
 }
