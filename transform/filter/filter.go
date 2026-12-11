@@ -158,16 +158,35 @@ func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 // applies DefaultAction if no rule matched, optionally records the trace in
 // pkt.Meta, and returns module.Drop or module.Continue.
 func (f *Filter) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
-	res, err := f.Evaluate(pkt)
-	if err != nil {
-		return nil, module.Drop, err
-	}
-
 	if f.trace {
+		res, err := f.Evaluate(pkt)
+		if err != nil {
+			return nil, module.Drop, err
+		}
 		pkt.SetMeta(TraceMetaKey, res.Trace)
+		return f.applyVerdict(pkt, res.Verdict)
 	}
 
-	verdict := res.Verdict
+	if pkt == nil {
+		return nil, module.Drop, fmt.Errorf("evaluate: nil packet")
+	}
+
+	return f.applyVerdict(pkt, f.evaluateFast(pkt))
+}
+
+func (f *Filter) evaluateFast(pkt *packet.Packet) Action {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	for _, r := range f.rules {
+		if r.match(pkt) && (r.Action == Accept || r.Action == Drop) {
+			return r.Action
+		}
+	}
+	return Undecided
+}
+
+func (f *Filter) applyVerdict(pkt *packet.Packet, verdict Action) (*packet.Packet, module.Action, error) {
 	if verdict == Undecided {
 		verdict = f.defaultAction
 	}

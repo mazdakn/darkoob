@@ -98,6 +98,7 @@ func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuil
 	if err != nil {
 		return err
 	}
+	defer func() { _ = res.Close() }()
 
 	if onBuilt != nil {
 		onBuilt(res)

@@ -170,8 +170,9 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 }
 
 // ExtractRawIP extracts a raw IPv4 or IPv6 packet from pkt, preferring
-// Packet.Meta[packet.MetaCaptureRaw] and falling back to pkt.Payload when it
-// contains a valid IPv4/IPv6 header.
+// Packet.Meta[packet.MetaCaptureRaw], synthesizing a Raw IPv4/IPv6 + UDP frame
+// when pkt is a decoded UDP packet with valid endpoints, and otherwise falling
+// back to pkt.Payload when it contains a valid IPv4/IPv6 header.
 func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
 	if pkt == nil {
 		return nil, fmt.Errorf("nil packet")
@@ -180,6 +181,9 @@ func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
 		if raw, ok := rawVal.([]byte); ok && isRawIP(raw) {
 			return raw, nil
 		}
+	}
+	if pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {
+		return SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
 	}
 	if isRawIP(pkt.Payload) {
 		return pkt.Payload, nil

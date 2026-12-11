@@ -1,16 +1,20 @@
 package passthrough_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -499,4 +503,121 @@ func buildMutatePacketWasmHook() []byte {
 	}
 	mod = append(mod, sec(11, dataSec)...)
 	return mod
+}
+
+func TestPassthroughInvalidatesStaleCaptureRawOnWireMutation(t *testing.T) {
+	origRaw, err := netutil.SynthesizeRawUDP(
+		netip.MustParseAddrPort("10.1.0.1:1111"),
+		netip.MustParseAddrPort("10.1.0.2:2222"),
+		[]byte("original"),
+	)
+	if err != nil {
+		t.Fatalf("SynthesizeRawUDP: %v", err)
+	}
+
+	t.Run("mutating payload or port invalidates MetaCaptureRaw and ExtractRawIP resynthesizes", func(t *testing.T) {
+		h, err := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.payload = "rewritten"
+    ctx.dst_port = 9999
+    return ALLOW
+`))
+		if err != nil {
+			t.Fatalf("starlarkhook.New: %v", err)
+		}
+		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		if err != nil {
+			t.Fatalf("passthrough.New: %v", err)
+		}
+		defer func() { _ = tx.Close() }()
+
+		pkt, ok := netutil.DecodeRawIP(origRaw, uint32(len(origRaw)), "tun0", time.Now())
+		if !ok {
+			t.Fatal("DecodeRawIP failed")
+		}
+		out, act, err := tx.Process(context.Background(), pkt)
+		if err != nil || act != module.Continue {
+			t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+		}
+		if _, hasRaw := out.GetMeta(packet.MetaCaptureRaw); hasRaw {
+			t.Fatal("expected stale MetaCaptureRaw to be invalidated after wire mutation")
+		}
+		if _, hasOrig := out.GetMeta(packet.MetaCaptureOrigLen); hasOrig {
+			t.Fatal("expected stale MetaCaptureOrigLen to be invalidated after wire mutation")
+		}
+
+		wire, err := netutil.ExtractRawIP(out)
+		if err != nil {
+			t.Fatalf("ExtractRawIP: %v", err)
+		}
+		decoded, ok := netutil.DecodeRawIP(wire, uint32(len(wire)), "tun0", time.Now())
+		if !ok {
+			t.Fatal("DecodeRawIP on resynthesized wire failed")
+		}
+		if string(decoded.Payload) != "rewritten" || decoded.Dst.Port() != 9999 {
+			t.Fatalf("resynthesized packet = (payload=%q, dst=%s); want (rewritten, *:9999)", decoded.Payload, decoded.Dst)
+		}
+	})
+
+	t.Run("non-wire mutation preserves MetaCaptureRaw verbatim", func(t *testing.T) {
+		h, err := starlarkhook.New(starlarkhook.WithCode(`
+def hook(ctx):
+    ctx.name = "tagged"
+    ctx.set_meta("audit", "ok")
+    return ALLOW
+`))
+		if err != nil {
+			t.Fatalf("starlarkhook.New: %v", err)
+		}
+		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		if err != nil {
+			t.Fatalf("passthrough.New: %v", err)
+		}
+		defer func() { _ = tx.Close() }()
+
+		pkt, ok := netutil.DecodeRawIP(origRaw, uint32(len(origRaw)), "tun0", time.Now())
+		if !ok {
+			t.Fatal("DecodeRawIP failed")
+		}
+		out, act, err := tx.Process(context.Background(), pkt)
+		if err != nil || act != module.Continue {
+			t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+		}
+		rawVal, hasRaw := out.GetMeta(packet.MetaCaptureRaw)
+		if !hasRaw || !bytes.Equal(rawVal.([]byte), origRaw) {
+			t.Fatal("expected MetaCaptureRaw to be preserved on non-wire mutation")
+		}
+	})
+
+	t.Run("explicit capture.raw update by hook is preserved", func(t *testing.T) {
+		customRaw, _ := netutil.SynthesizeRawUDP(
+			netip.MustParseAddrPort("10.9.0.1:1234"),
+			netip.MustParseAddrPort("10.9.0.2:5678"),
+			[]byte("custom-raw"),
+		)
+		h := hook.NewFunc("custom-raw", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			if err := hctx.SetField("payload", []byte("custom-raw")); err != nil {
+				return hook.Deny, err
+			}
+			if err := hctx.SetMeta(packet.MetaCaptureRaw, customRaw); err != nil {
+				return hook.Deny, err
+			}
+			return hook.Allow, nil
+		})
+		tx, err := passthrough.New(passthrough.WithOnPacket(h))
+		if err != nil {
+			t.Fatalf("passthrough.New: %v", err)
+		}
+		defer func() { _ = tx.Close() }()
+
+		pkt, _ := netutil.DecodeRawIP(origRaw, uint32(len(origRaw)), "tun0", time.Now())
+		out, act, err := tx.Process(context.Background(), pkt)
+		if err != nil || act != module.Continue {
+			t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+		}
+		rawVal, hasRaw := out.GetMeta(packet.MetaCaptureRaw)
+		if !hasRaw || !bytes.Equal(rawVal.([]byte), customRaw) {
+			t.Fatal("expected hook-supplied MetaCaptureRaw to be preserved")
+		}
+	})
 }

@@ -247,3 +247,146 @@ func TestQueryUAPISocket(t *testing.T) {
 		t.Fatalf("unexpected UAPI socket response:\n%s", status)
 	}
 }
+
+func TestBuildUAPIConfigRejectsInjectionAndInvalidPeerFields(t *testing.T) {
+	privHex := strings.Repeat("ab", 32)
+	pubHex := strings.Repeat("cd", 32)
+
+	t.Run("valid ipv6 endpoint and cidr accepted", func(t *testing.T) {
+		uapi, err := buildUAPIConfig(config{
+			privateKey: privHex,
+			peers: []PeerConfig{
+				{
+					PublicKey:  pubHex,
+					Endpoint:   "[::1]:51820",
+					AllowedIPs: []string{"fd00::/64"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error for valid IPv6 config: %v", err)
+		}
+		if !strings.Contains(uapi, "endpoint=[::1]:51820\n") || !strings.Contains(uapi, "allowed_ip=fd00::/64\n") {
+			t.Fatalf("unexpected UAPI config:\n%s", uapi)
+		}
+	})
+
+	badPeers := []struct {
+		name string
+		peer PeerConfig
+	}{
+		{
+			name: "endpoint newline injection",
+			peer: PeerConfig{
+				PublicKey: pubHex,
+				Endpoint:  "127.0.0.1:51820\nreplace_peers=true\npublic_key=" + privHex,
+			},
+		},
+		{
+			name: "endpoint carriage return",
+			peer: PeerConfig{
+				PublicKey: pubHex,
+				Endpoint:  "127.0.0.1:51820\r\nfwmark=1",
+			},
+		},
+		{
+			name: "endpoint hostname rejected",
+			peer: PeerConfig{
+				PublicKey: pubHex,
+				Endpoint:  "example.com:51820",
+			},
+		},
+		{
+			name: "endpoint zero port rejected",
+			peer: PeerConfig{
+				PublicKey: pubHex,
+				Endpoint:  "127.0.0.1:0",
+			},
+		},
+		{
+			name: "endpoint ipv6 zone rejected",
+			peer: PeerConfig{
+				PublicKey: pubHex,
+				Endpoint:  "[fe80::1%eth0]:51820",
+			},
+		},
+		{
+			name: "allowed_ip newline injection",
+			peer: PeerConfig{
+				PublicKey:  pubHex,
+				AllowedIPs: []string{"10.0.0.2/32\nfwmark=42"},
+			},
+		},
+		{
+			name: "allowed_ip invalid cidr",
+			peer: PeerConfig{
+				PublicKey:  pubHex,
+				AllowedIPs: []string{"10.0.0.2"},
+			},
+		},
+		{
+			name: "negative persistent keepalive",
+			peer: PeerConfig{
+				PublicKey:           pubHex,
+				PersistentKeepalive: -1,
+			},
+		},
+		{
+			name: "overflow persistent keepalive",
+			peer: PeerConfig{
+				PublicKey:           pubHex,
+				PersistentKeepalive: 65536,
+			},
+		},
+	}
+
+	for _, tc := range badPeers {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := buildUAPIConfig(config{
+				privateKey: privHex,
+				peers:      []PeerConfig{tc.peer},
+			}); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestUAPIInterfaceValidation(t *testing.T) {
+	for _, valid := range []string{"wg0", "wg-test_1", "abcdefghijklmno"} {
+		if err := validateUAPIInterface(valid); err != nil {
+			t.Errorf("validateUAPIInterface(%q) unexpected error: %v", valid, err)
+		}
+	}
+
+	badIfaces := []string{
+		"../evil",
+		"../../tmp/sock",
+		"a/b",
+		`a\b`,
+		".",
+		"..",
+		"wg 0",
+		"wg0\n",
+		"wg0\x00",
+		"sixteen-char-if0",
+	}
+
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+
+	for _, bad := range badIfaces {
+		if _, err := New(WithPrivateKey(priv), WithUAPI(bad)); err == nil {
+			t.Errorf("WithUAPI(%q): expected error, got nil", bad)
+		}
+		if _, err := QueryUAPI(bad); err == nil {
+			t.Errorf("QueryUAPI(%q): expected error, got nil", bad)
+		}
+	}
+
+	if _, err := New(WithPrivateKey(priv), WithUAPI("")); err == nil {
+		t.Error("WithUAPI(\"\"): expected error, got nil")
+	}
+}

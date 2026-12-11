@@ -60,6 +60,29 @@ func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
 	}
 }
 
+func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
+	e := mustNewEcho(t)
+	pkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.1:12345"),
+		packet.WithDstAddrPort("10.0.0.2:9000"),
+		packet.WithPayload([]byte("hello")),
+		packet.WithMeta(packet.MetaCaptureRaw, []byte{0x45, 0, 0, 20}),
+		packet.WithMeta(packet.MetaCaptureOrigLen, uint32(33)),
+	)
+
+	out, act, err := e.Process(context.Background(), pkt)
+	if err != nil || act != module.Continue {
+		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if _, ok := out.GetMeta(packet.MetaCaptureRaw); ok {
+		t.Fatal("expected Echo.Process to invalidate stale MetaCaptureRaw")
+	}
+	if _, ok := out.GetMeta(packet.MetaCaptureOrigLen); ok {
+		t.Fatal("expected Echo.Process to invalidate stale MetaCaptureOrigLen")
+	}
+}
+
 func TestEchoWithPrefixAndName(t *testing.T) {
 	prefix := []byte("echo:")
 	e := mustNewEcho(t,

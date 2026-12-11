@@ -19,10 +19,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -126,8 +128,8 @@ func WithPeers(peers ...PeerConfig) Option {
 // /var/run/wireguard/<iface>.sock for live inspection/reconfiguration.
 func WithUAPI(iface string) Option {
 	return func(c *config) error {
-		if strings.TrimSpace(iface) == "" {
-			return fmt.Errorf("wireguard uapi interface name must not be empty")
+		if err := validateUAPIInterface(iface); err != nil {
+			return fmt.Errorf("wireguard uapi interface: %w", err)
 		}
 		c.uapiIface = iface
 		return nil
@@ -417,19 +419,68 @@ func buildUAPIConfig(cfg config) (string, error) {
 			fmt.Fprintf(&b, "preshared_key=%s\n", pskHex)
 		}
 		if peer.Endpoint != "" {
-			fmt.Fprintf(&b, "endpoint=%s\n", peer.Endpoint)
+			ap, err := validateEndpoint(peer.Endpoint)
+			if err != nil {
+				return "", fmt.Errorf("peers[%d] endpoint: %w", i, err)
+			}
+			fmt.Fprintf(&b, "endpoint=%s\n", ap.String())
 		}
 		if len(peer.AllowedIPs) > 0 {
 			fmt.Fprintf(&b, "replace_allowed_ips=true\n")
-			for _, cidr := range peer.AllowedIPs {
-				fmt.Fprintf(&b, "allowed_ip=%s\n", cidr)
+			for j, cidr := range peer.AllowedIPs {
+				prefix, err := netip.ParsePrefix(cidr)
+				if err != nil {
+					return "", fmt.Errorf("peers[%d] allowed_ips[%d] %q: %w", i, j, cidr, err)
+				}
+				fmt.Fprintf(&b, "allowed_ip=%s\n", prefix.String())
 			}
+		}
+		if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
+			return "", fmt.Errorf("peers[%d] persistent_keepalive %d out of range [0, 65535]", i, peer.PersistentKeepalive)
 		}
 		if peer.PersistentKeepalive > 0 {
 			fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
 		}
 	}
 	return b.String(), nil
+}
+
+func validateEndpoint(endpoint string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("invalid ip:port %q: %w", endpoint, err)
+	}
+	if ap.Addr().Zone() != "" {
+		return netip.AddrPort{}, fmt.Errorf("endpoint %q must not include an IPv6 zone", endpoint)
+	}
+	if ap.Port() == 0 {
+		return netip.AddrPort{}, fmt.Errorf("endpoint %q must specify a non-zero port", endpoint)
+	}
+	return ap, nil
+}
+
+// maxUAPIIfaceLen matches Linux IFNAMSIZ (16) minus the NUL terminator.
+const maxUAPIIfaceLen = 15
+
+func validateUAPIInterface(iface string) error {
+	if iface == "" {
+		return fmt.Errorf("interface name must not be empty")
+	}
+	if len(iface) > maxUAPIIfaceLen {
+		return fmt.Errorf("interface name %q exceeds %d bytes", iface, maxUAPIIfaceLen)
+	}
+	if iface == "." || iface == ".." {
+		return fmt.Errorf("invalid interface name %q", iface)
+	}
+	if strings.ContainsAny(iface, "/\\") {
+		return fmt.Errorf("interface name %q must not contain path separators", iface)
+	}
+	if strings.IndexFunc(iface, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return fmt.Errorf("interface name %q must not contain whitespace or control characters", iface)
+	}
+	return nil
 }
 
 func keyToHex(k string) (string, error) {

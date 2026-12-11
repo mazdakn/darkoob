@@ -198,4 +198,25 @@ func TestExtractRawIP(t *testing.T) {
 	if _, err := netutil.ExtractRawIP(&packet.Packet{Payload: []byte("plain text")}); err == nil {
 		t.Fatal("expected error for non-IP payload")
 	}
+
+	// Synthesizes Raw IPv4+UDP when MetaCaptureRaw is absent on a decoded UDP
+	// packet, even if Payload starts with 'E' (0x45) and is >= 20 bytes.
+	udpPkt := &packet.Packet{
+		Src:     netip.MustParseAddrPort("10.0.0.1:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:5000"),
+		Proto:   proto.UDP,
+		Payload: []byte("Error: payload starting with 0x45!"),
+	}
+	synth, err := netutil.ExtractRawIP(udpPkt)
+	if err != nil {
+		t.Fatalf("ExtractRawIP(UDP synth): %v", err)
+	}
+	decoded, ok := netutil.DecodeRawIP(synth, uint32(len(synth)), "tun0", time.Now())
+	if !ok {
+		t.Fatal("DecodeRawIP failed on synthesized UDP packet")
+	}
+	if decoded.Src != udpPkt.Src || decoded.Dst != udpPkt.Dst || decoded.Proto != proto.UDP ||
+		string(decoded.Payload) != string(udpPkt.Payload) {
+		t.Fatalf("decoded synthesized packet mismatch: got %+v, want %+v", decoded, udpPkt)
+	}
 }

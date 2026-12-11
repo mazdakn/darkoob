@@ -692,4 +692,24 @@ func TestPacketSetPayload(t *testing.T) {
 	// Nil receiver is a no-op.
 	var nilPkt *Packet
 	nilPkt.SetPayload([]byte("ignored"))
+	nilPkt.InvalidateCaptureRaw()
+
+	// SetPayload and InvalidateCaptureRaw drop stale raw capture metadata while
+	// preserving non-wire metadata.
+	captured := mustNewPacket(t,
+		WithPayload([]byte("orig")),
+		WithMeta(MetaCaptureRaw, []byte{0x45, 0, 0, 20}),
+		WithMeta(MetaCaptureOrigLen, uint32(28)),
+		WithMeta("custom", "keep"),
+	)
+	captured.SetPayload([]byte("updated"))
+	if _, ok := captured.GetMeta(MetaCaptureRaw); ok {
+		t.Fatal("expected SetPayload to invalidate MetaCaptureRaw")
+	}
+	if _, ok := captured.GetMeta(MetaCaptureOrigLen); ok {
+		t.Fatal("expected SetPayload to invalidate MetaCaptureOrigLen")
+	}
+	if v, ok := captured.GetMeta("custom"); !ok || v != "keep" {
+		t.Fatalf("expected custom meta preserved, got (%v, %v)", v, ok)
+	}
 }

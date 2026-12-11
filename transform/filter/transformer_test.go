@@ -133,3 +133,47 @@ func TestFilterConcurrentProcess(t *testing.T) {
 		t.Errorf("counters = (%d, %d); want (800, 8000)", rule.PacketCount(), rule.ByteCount())
 	}
 }
+
+func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
+	f, err := filter.New(filter.WithDefaultAction(filter.Accept))
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
+	r1, _ := filter.NewRule(
+		filter.WithProto(proto.TCP),
+		filter.WithDstPort(443),
+		filter.WithAction(filter.Drop),
+	)
+	r2, _ := filter.NewRule(
+		filter.WithProto(proto.UDP),
+		filter.WithDstPort(53),
+		filter.WithAction(filter.Accept),
+	)
+	_ = f.AddRule(r1)
+	_ = f.AddRule(r2)
+
+	if _, act, err := f.Process(context.Background(), nil); err == nil || act != module.Drop {
+		t.Fatalf("nil packet = (%v, %v); want (Drop, error)", act, err)
+	}
+
+	pkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.1:12345"),
+		packet.WithDstAddrPort("10.0.0.2:53"),
+		packet.WithSize(42),
+	)
+
+	ctx := context.Background()
+	allocs := testing.AllocsPerRun(200, func() {
+		out, act, procErr := f.Process(ctx, pkt)
+		if procErr != nil || act != module.Continue || out != pkt {
+			t.Fatalf("unexpected Process result: (%v, %v, %v)", out, act, procErr)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Process without tracing allocated %.1f times/op; want 0", allocs)
+	}
+	if _, hasTrace := pkt.GetMeta(filter.TraceMetaKey); hasTrace {
+		t.Fatal("expected no trace metadata when tracing is disabled")
+	}
+}

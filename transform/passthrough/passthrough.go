@@ -191,6 +191,8 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		WithField("name", pkt.Name).
 		WithMeta(pkt.Meta)
 
+	origRaw, hadOrigRaw := pkt.GetMeta(packet.MetaCaptureRaw)
+
 	act, err := t.hooks.Run(ctx, ev)
 	if err != nil {
 		return nil, module.Drop, fmt.Errorf("passthrough %q: %w", t.name, err)
@@ -199,26 +201,58 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, module.Drop, nil
 	}
 
-	if err := applyChangedFields(pkt, ev); err != nil {
+	wireChanged, err := applyChangedFields(pkt, ev)
+	if err != nil {
 		return nil, module.Drop, fmt.Errorf("passthrough %q: %w", t.name, err)
 	}
 
 	pkt.Meta = ev.Meta()
+	if wireChanged && hadOrigRaw {
+		if curRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok && sameCaptureRaw(origRaw, curRaw) {
+			pkt.InvalidateCaptureRaw()
+		}
+	}
 
 	return pkt, module.Continue, nil
 }
 
-func applyChangedFields(pkt *packet.Packet, ev *hook.Event) error {
+func applyChangedFields(pkt *packet.Packet, ev *hook.Event) (bool, error) {
+	wireChanged := false
 	for _, key := range ev.ChangedKeys() {
 		val, ok := ev.Field(key)
 		if !ok {
 			continue
 		}
 		if err := applyField(pkt, key, val); err != nil {
-			return err
+			return false, err
+		}
+		if isWireField(key) {
+			wireChanged = true
 		}
 	}
-	return nil
+	return wireChanged, nil
+}
+
+func isWireField(key string) bool {
+	switch key {
+	case "src", "src_ip", "src_port", "dst", "dst_ip", "dst_port", "proto", "payload":
+		return true
+	default:
+		return false
+	}
+}
+
+func sameCaptureRaw(a, b any) bool {
+	switch av := a.(type) {
+	case []byte:
+		bv, ok := b.([]byte)
+		return ok && bytes.Equal(av, bv)
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	default:
+		return false
+	}
 }
 
 func applyField(pkt *packet.Packet, key string, val any) error {

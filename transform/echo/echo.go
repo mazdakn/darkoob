@@ -74,6 +74,7 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 
 	pkt.Src, pkt.Dst = pkt.Dst, pkt.Src
 	pkt.IngressIface, pkt.EgressIface = pkt.EgressIface, pkt.IngressIface
+	pkt.InvalidateCaptureRaw()
 
 	if len(e.prefix) > 0 {
 		pkt.SetPayload(slices.Concat(e.prefix, pkt.Payload))

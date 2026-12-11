@@ -1,6 +1,7 @@
 package starlark
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -154,18 +155,9 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 	if e.loadDir == "" {
 		return nil, fmt.Errorf("load(%q): module loading is disabled", modName)
 	}
-	if filepath.IsAbs(modName) {
-		return nil, fmt.Errorf("load(%q): absolute paths are not allowed", modName)
-	}
-
-	baseDir, err := filepath.Abs(e.loadDir)
+	target, err := e.resolveSandboxedPath(modName)
 	if err != nil {
-		return nil, err
-	}
-	target := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(modName)))
-	rel, err := filepath.Rel(baseDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("load(%q): path escapes config directory", modName)
+		return nil, fmt.Errorf("load(%q): %w", modName, err)
 	}
 
 	if entry, ok := e.cache[target]; ok {
@@ -337,9 +329,57 @@ func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks 
 	}, nil
 }
 
+func isFileAwareHookType(typeName string) bool {
+	return typeName == "starlark" || typeName == "wasm"
+}
+
+func isPathWithinDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func evalSymlinksAllowMissing(path string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	// Reject dangling symlinks rather than letting a broken symlink pointing
+	// outside the config directory slip past lexical checks.
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("dangling symlink %q", path)
+	}
+
+	var tail []string
+	cur := path
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q", cur)
+		}
+	}
+}
+
 func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
 	if e.loadDir == "" {
-		return "", fmt.Errorf("relative file path %q requires a config directory", relPath)
+		return "", fmt.Errorf("file path %q requires a config directory", relPath)
+	}
+	if relPath == "" {
+		return "", fmt.Errorf("file path must not be empty")
 	}
 	if filepath.IsAbs(relPath) {
 		return "", fmt.Errorf("absolute paths are not allowed: %q", relPath)
@@ -349,29 +389,38 @@ func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
 		return "", err
 	}
 	target := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
-	rel, err := filepath.Rel(baseDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !isPathWithinDir(baseDir, target) {
 		return "", fmt.Errorf("path %q escapes config directory", relPath)
 	}
-	return target, nil
+
+	realBase, err := evalSymlinksAllowMissing(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve config directory: %w", err)
+	}
+	realTarget, err := evalSymlinksAllowMissing(target)
+	if err != nil {
+		return "", fmt.Errorf("path %q: %w", relPath, err)
+	}
+	if !isPathWithinDir(realBase, realTarget) {
+		return "", fmt.Errorf("path %q escapes config directory", relPath)
+	}
+	return realTarget, nil
 }
 
 func (e *scriptEnv) resolveFileField(cfg map[string]any) error {
 	rawFile, ok := cfg["file"]
-	if !ok {
+	if !ok || rawFile == nil {
 		return nil
 	}
 	fileStr, ok := rawFile.(string)
 	if !ok {
 		return fmt.Errorf("file must be a string")
 	}
-	if e.loadDir != "" {
-		resolved, err := e.resolveSandboxedPath(fileStr)
-		if err != nil {
-			return err
-		}
-		cfg["file"] = resolved
+	resolved, err := e.resolveSandboxedPath(fileStr)
+	if err != nil {
+		return err
 	}
+	cfg["file"] = resolved
 	return nil
 }
 
@@ -482,6 +531,11 @@ func (e *scriptEnv) builtinGenericHook(_ *starlark.Thread, fn *starlark.Builtin,
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
+	if isFileAwareHookType(typeName) {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		}
+	}
 	return e.registerHook(name, typeName, cfg)
 }
 
@@ -497,7 +551,7 @@ func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, 
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
 	}
-	if typeName == "starlark" || typeName == "wasm" {
+	if isFileAwareHookType(typeName) {
 		if err := e.resolveFileField(cfg); err != nil {
 			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
 		}
@@ -580,7 +634,7 @@ func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.HookRef, error) {
 		}
 		// Raw inline dicts bypass hook.inline, so resolve sandboxed file paths here.
 		if _, isDict := item.(*starlark.Dict); isDict && ref.Inline != nil &&
-			(ref.Inline.Type == "starlark" || ref.Inline.Type == "wasm") {
+			isFileAwareHookType(ref.Inline.Type) {
 			if err := e.resolveFileField(ref.Inline.Config); err != nil {
 				return config.HookRef{}, err
 			}

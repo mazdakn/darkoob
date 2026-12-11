@@ -931,3 +931,143 @@ chain("ingress", input = wg.reply, output = out)
 		t.Fatalf("expected built io module %q", "wg")
 	}
 }
+
+func TestStarlarkSandboxHardening(t *testing.T) {
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.star")
+	if err := os.WriteFile(outsideFile, []byte("def hook(ctx): return ALLOW\n"), 0o600); err != nil {
+		t.Fatalf("write outside secret: %v", err)
+	}
+
+	cfgDir := t.TempDir()
+	insideHelper := filepath.Join(cfgDir, "real_hook.star")
+	if err := os.WriteFile(insideHelper, []byte("def hook(ctx): return ALLOW\n"), 0o600); err != nil {
+		t.Fatalf("write real_hook.star: %v", err)
+	}
+	insideLink := filepath.Join(cfgDir, "alias_hook.star")
+	if err := os.Symlink(insideHelper, insideLink); err != nil {
+		t.Fatalf("symlink inside: %v", err)
+	}
+	escapeFileLink := filepath.Join(cfgDir, "evil_link.star")
+	if err := os.Symlink(outsideFile, escapeFileLink); err != nil {
+		t.Fatalf("symlink outside file: %v", err)
+	}
+	escapeDirLink := filepath.Join(cfgDir, "evil_dir")
+	if err := os.Symlink(outsideDir, escapeDirLink); err != nil {
+		t.Fatalf("symlink outside dir: %v", err)
+	}
+	danglingLink := filepath.Join(cfgDir, "dangling.star")
+	if err := os.Symlink(filepath.Join(outsideDir, "does_not_exist.star"), danglingLink); err != nil {
+		t.Fatalf("symlink dangling: %v", err)
+	}
+
+	t.Run("hook.module enforces sandboxed file paths", func(t *testing.T) {
+		for _, script := range []string{
+			`h = hook.module("h", "starlark", file = "../escape.star")`,
+			`h = hook.module("h", "wasm", file = "/etc/passwd")`,
+			`h = hook.module("h", "starlark", file = "evil_link.star")`,
+		} {
+			p := filepath.Join(cfgDir, "mod_bad.star")
+			full := script + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\", hooks = {\"client_accept\": h})\nchain(\"c\", input = edge)\n"
+			if err := os.WriteFile(p, []byte(full), 0o600); err != nil {
+				t.Fatalf("write mod_bad.star: %v", err)
+			}
+			if _, err := darkoobstarlark.LoadFile(p); err == nil {
+				t.Errorf("expected error for %s, got nil", script)
+			}
+		}
+	})
+
+	t.Run("Load without WithLoadDir rejects file paths across all hook forms", func(t *testing.T) {
+		cases := []string{
+			`h = hook.starlark("h", file = "/etc/passwd")`,
+			`h = hook.wasm("h", file = "/etc/passwd")`,
+			`h = hook.module("h", "starlark", file = "/etc/passwd")`,
+			`h = hook.inline("starlark", file = "/etc/passwd")`,
+			`h = {"type": "starlark", "file": "/etc/passwd"}`,
+			`h = {"type": "wasm", "config": {"file": "relative.wasm"}}`,
+		}
+		for _, decl := range cases {
+			src := decl + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\", hooks = {\"client_accept\": h})\nchain(\"c\", input = edge)\n"
+			if _, err := darkoobstarlark.Load("inline.star", src); err == nil {
+				t.Errorf("expected error without loadDir for %s, got nil", decl)
+			}
+		}
+	})
+
+	t.Run("symlinks escaping config dir are rejected", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "load file symlink escape",
+				src:  `load("evil_link.star", "hook")`,
+			},
+			{
+				name: "load dir symlink escape",
+				src:  `load("evil_dir/secret.star", "hook")`,
+			},
+			{
+				name: "hook file symlink escape",
+				src:  `h = hook.starlark("h", file = "evil_link.star")`,
+			},
+			{
+				name: "hook dir symlink escape existing",
+				src:  `h = hook.starlark("h", file = "evil_dir/secret.star")`,
+			},
+			{
+				name: "hook dir symlink escape missing child",
+				src:  `h = hook.starlark("h", file = "evil_dir/new_child.star")`,
+			},
+			{
+				name: "hook dangling symlink",
+				src:  `h = hook.starlark("h", file = "dangling.star")`,
+			},
+			{
+				name: "hook empty file path",
+				src:  `h = hook.starlark("h", file = "")`,
+			},
+			{
+				name: "hook dot directory path",
+				src:  `h = hook.starlark("h", file = ".")`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				p := filepath.Join(cfgDir, "sym_bad.star")
+				full := tc.src + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\")\nchain(\"c\", input = edge)\n"
+				if err := os.WriteFile(p, []byte(full), 0o600); err != nil {
+					t.Fatalf("write sym_bad.star: %v", err)
+				}
+				if _, err := darkoobstarlark.LoadFile(p); err == nil {
+					t.Fatalf("expected sandbox error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("symlink strictly inside config dir is allowed", func(t *testing.T) {
+		p := filepath.Join(cfgDir, "sym_ok.star")
+		src := `
+h = hook.module("h", "starlark", file = "alias_hook.star")
+edge = io.udp_server("edge", listen = "127.0.0.1:0", hooks = {"client_accept": h})
+chain("c", input = edge)
+`
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+			t.Fatalf("write sym_ok.star: %v", err)
+		}
+		spec, err := darkoobstarlark.LoadFile(p)
+		if err != nil {
+			t.Fatalf("expected internal symlink to succeed, got %v", err)
+		}
+		gotFile, _ := spec.Hooks["h"].Config["file"].(string)
+		realInside, err := filepath.EvalSymlinks(insideHelper)
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
+		if gotFile != realInside {
+			t.Fatalf("resolved file = %q; want %q", gotFile, realInside)
+		}
+	})
+}

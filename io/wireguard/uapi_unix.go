@@ -14,6 +14,9 @@ import (
 )
 
 func openUAPIListener(iface string, dev *device.Device) (net.Listener, error) {
+	if err := validateUAPIInterface(iface); err != nil {
+		return nil, fmt.Errorf("open UAPI socket %q: %w", iface, err)
+	}
 	fileUAPI, err := ipc.UAPIOpen(iface)
 	if err != nil {
 		return nil, fmt.Errorf("open UAPI socket %q: %w", iface, err)
@@ -40,6 +43,9 @@ func openUAPIListener(iface string, dev *device.Device) (net.Listener, error) {
 func QueryUAPI(iface string) (string, error) {
 	if iface == "" {
 		iface = "wg0"
+	}
+	if err := validateUAPIInterface(iface); err != nil {
+		return "", fmt.Errorf("invalid UAPI interface: %w", err)
 	}
 	return QueryUAPISocket(fmt.Sprintf("/var/run/wireguard/%s.sock", iface))
 }

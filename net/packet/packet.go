@@ -193,12 +193,26 @@ func (p *Packet) GetMeta(key string) (any, bool) {
 	return val, ok
 }
 
-// SetPayload replaces p.Payload with a copy of payload and adjusts p.Size to
-// reflect the length change while preserving header overhead when p.Size > 0.
+// InvalidateCaptureRaw removes cached raw capture wire bytes and original wire
+// length metadata (MetaCaptureRaw, MetaCaptureOrigLen). Callers that mutate
+// wire-level fields (Src, Dst, Proto, Payload) should call this so downstream
+// L3 sinks do not emit stale pre-mutation bytes.
+func (p *Packet) InvalidateCaptureRaw() {
+	if p == nil || p.Meta == nil {
+		return
+	}
+	delete(p.Meta, MetaCaptureRaw)
+	delete(p.Meta, MetaCaptureOrigLen)
+}
+
+// SetPayload replaces p.Payload with a copy of payload, adjusts p.Size to
+// reflect the length change while preserving header overhead when p.Size > 0,
+// and invalidates any cached raw capture bytes.
 func (p *Packet) SetPayload(payload []byte) {
 	if p == nil {
 		return
 	}
+	p.InvalidateCaptureRaw()
 	oldLen := len(p.Payload)
 	p.Payload = bytes.Clone(payload)
 	newLen := len(p.Payload)
