@@ -179,23 +179,23 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	ioMod := &starlarkstruct.Module{
 		Name: "io",
 		Members: starlark.StringDict{
-			"udp_server": starlark.NewBuiltin("io.udp_server", e.builtinTypedIO("udp_server")),
-			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinTypedIO("udp_client")),
-			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinTypedIO("afpacket")),
-			"pcap":       starlark.NewBuiltin("io.pcap", e.builtinTypedIO("pcap")),
-			"tun":        starlark.NewBuiltin("io.tun", e.builtinTypedIO("tun")),
-			"wireguard":  starlark.NewBuiltin("io.wireguard", e.builtinTypedIO("wireguard")),
-			"module":     starlark.NewBuiltin("io.module", e.builtinGenericIO),
+			"udp_server": starlark.NewBuiltin("io.udp_server", e.moduleBuiltin("udp_server", e.registerIO)),
+			"udp_client": starlark.NewBuiltin("io.udp_client", e.moduleBuiltin("udp_client", e.registerIO)),
+			"afpacket":   starlark.NewBuiltin("io.afpacket", e.moduleBuiltin("afpacket", e.registerIO)),
+			"pcap":       starlark.NewBuiltin("io.pcap", e.moduleBuiltin("pcap", e.registerIO)),
+			"tun":        starlark.NewBuiltin("io.tun", e.moduleBuiltin("tun", e.registerIO)),
+			"wireguard":  starlark.NewBuiltin("io.wireguard", e.moduleBuiltin("wireguard", e.registerIO)),
+			"module":     starlark.NewBuiltin("io.module", e.moduleBuiltin("", e.registerIO)),
 		},
 	}
 
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter":      starlark.NewBuiltin("transform.filter", e.builtinTypedTransform("filter")),
-			"echo":        starlark.NewBuiltin("transform.echo", e.builtinTypedTransform("echo")),
-			"passthrough": starlark.NewBuiltin("transform.passthrough", e.builtinTypedTransform("passthrough")),
-			"module":      starlark.NewBuiltin("transform.module", e.builtinGenericTransform),
+			"filter":      starlark.NewBuiltin("transform.filter", e.moduleBuiltin("filter", e.registerTransform)),
+			"echo":        starlark.NewBuiltin("transform.echo", e.moduleBuiltin("echo", e.registerTransform)),
+			"passthrough": starlark.NewBuiltin("transform.passthrough", e.moduleBuiltin("passthrough", e.registerTransform)),
+			"module":      starlark.NewBuiltin("transform.module", e.moduleBuiltin("", e.registerTransform)),
 			"inline":      starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
 	}
@@ -203,9 +203,9 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	hookMod := &starlarkstruct.Module{
 		Name: "hook",
 		Members: starlark.StringDict{
-			"starlark": starlark.NewBuiltin("hook.starlark", e.builtinFileAwareHook("starlark")),
-			"wasm":     starlark.NewBuiltin("hook.wasm", e.builtinFileAwareHook("wasm")),
-			"module":   starlark.NewBuiltin("hook.module", e.builtinGenericHook),
+			"starlark": starlark.NewBuiltin("hook.starlark", e.hookBuiltin("starlark")),
+			"wasm":     starlark.NewBuiltin("hook.wasm", e.hookBuiltin("wasm")),
+			"module":   starlark.NewBuiltin("hook.module", e.hookBuiltin("")),
 			"inline":   starlark.NewBuiltin("hook.inline", e.builtinInlineHook),
 		},
 	}
@@ -252,6 +252,8 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 	return nil, fmt.Errorf("var %q is not set and has no default", name)
 }
 
+type starlarkBuiltinFn = func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error)
+
 func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, map[string][]config.HookRef, error) {
 	hooks, cfgKwargs, err := e.extractHooksKwarg(kwargs)
 	if err != nil {
@@ -264,9 +266,40 @@ func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.T
 	return cfg, hooks, nil
 }
 
-func (e *scriptEnv) builtinTypedIO(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+func (e *scriptEnv) unpackHookKwargs(fnName, label, typeName string, kwargs []starlark.Tuple) (map[string]any, error) {
+	cfg, err := kwargsToMap(kwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
+	}
+	if isFileAwareHookType(typeName) {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
+		}
+	}
+	return cfg, nil
+}
+
+func extractModuleHeader(fnName, fixedType string, args starlark.Tuple, kwargs []starlark.Tuple) (name, typeName string, rest []starlark.Tuple, err error) {
+	if fixedType != "" {
+		vals, restKwargs, err := extractRequiredStringArgs(fnName, args, kwargs, "name")
+		if err != nil {
+			return "", "", nil, err
+		}
+		return vals[0], fixedType, restKwargs, nil
+	}
+	vals, restKwargs, err := extractRequiredStringArgs(fnName, args, kwargs, "name", "type")
+	if err != nil {
+		return "", "", nil, err
+	}
+	return vals[0], vals[1], restKwargs, nil
+}
+
+func (e *scriptEnv) moduleBuiltin(
+	fixedType string,
+	register func(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error),
+) starlarkBuiltinFn {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
+		name, typeName, restKwargs, err := extractModuleHeader(fn.Name(), fixedType, args, kwargs)
 		if err != nil {
 			return nil, err
 		}
@@ -274,36 +307,31 @@ func (e *scriptEnv) builtinTypedIO(typeName string) func(*starlark.Thread, *star
 		if err != nil {
 			return nil, err
 		}
-		return e.registerIO(name, typeName, cfg, hooks)
+		return register(name, typeName, cfg, hooks)
 	}
 }
 
-func (e *scriptEnv) builtinGenericIO(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	name, typeName, restKwargs, err := extractNameAndTypeArgs(fn.Name(), args, kwargs)
-	if err != nil {
-		return nil, err
-	}
-	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
-	if err != nil {
-		return nil, err
-	}
-	return e.registerIO(name, typeName, cfg, hooks)
-}
-
-func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
+func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) error {
 	if name == "" {
-		return nil, fmt.Errorf("io name must not be empty")
+		return fmt.Errorf("%s name must not be empty", kind)
 	}
 	if typeName == "" {
-		return nil, fmt.Errorf("io %q: type must not be empty", name)
+		return fmt.Errorf("%s %q: type must not be empty", kind, name)
 	}
-	if _, exists := e.spec.IO[name]; exists {
-		return nil, fmt.Errorf("io %q is already defined", name)
+	if _, exists := dst[name]; exists {
+		return fmt.Errorf("%s %q is already defined", kind, name)
 	}
-	e.spec.IO[name] = config.ModuleSpec{
+	dst[name] = config.ModuleSpec{
 		Type:   typeName,
 		Config: cfg,
 		Hooks:  hooks,
+	}
+	return nil
+}
+
+func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
+	if err := registerModuleSpec(e.spec.IO, "io", name, typeName, cfg, hooks); err != nil {
+		return nil, err
 	}
 	return &endpointHandle{
 		ref:  config.EndpointRef{Module: name},
@@ -321,27 +349,9 @@ func isPathWithinDir(dir, target string) bool {
 }
 
 func evalSymlinksAllowMissing(path string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	// Reject dangling symlinks rather than letting a broken symlink pointing
-	// outside the config directory slip past lexical checks.
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("dangling symlink %q", path)
-	}
-
 	var tail []string
 	cur := path
 	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(path), nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-
 		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
 			for i := len(tail) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, tail[i])
@@ -350,9 +360,18 @@ func evalSymlinksAllowMissing(path string) (string, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
+		// Reject dangling symlinks rather than letting a broken symlink pointing
+		// outside the config directory slip past lexical checks.
 		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("dangling symlink %q", cur)
 		}
+
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
 }
 
@@ -406,37 +425,12 @@ func (e *scriptEnv) resolveFileField(cfg map[string]any) error {
 	return nil
 }
 
-func (e *scriptEnv) builtinTypedTransform(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
-	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
-		if err != nil {
-			return nil, err
-		}
-		cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
-		if err != nil {
-			return nil, err
-		}
-		return e.registerTransform(name, typeName, cfg, hooks)
-	}
-}
-
-func (e *scriptEnv) builtinGenericTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	name, typeName, restKwargs, err := extractNameAndTypeArgs(fn.Name(), args, kwargs)
-	if err != nil {
-		return nil, err
-	}
-	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
-	if err != nil {
-		return nil, err
-	}
-	return e.registerTransform(name, typeName, cfg, hooks)
-}
-
 func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	typeName, restKwargs, err := extractSingleStringArg(fn.Name(), "type", args, kwargs)
+	vals, restKwargs, err := extractRequiredStringArgs(fn.Name(), args, kwargs, "type")
 	if err != nil {
 		return nil, err
 	}
+	typeName := vals[0]
 	if typeName == "" {
 		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
 	}
@@ -456,75 +450,45 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 }
 
 func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
-	if name == "" {
-		return nil, fmt.Errorf("transform name must not be empty")
-	}
-	if typeName == "" {
-		return nil, fmt.Errorf("transform %q: type must not be empty", name)
-	}
-	if _, exists := e.spec.Transforms[name]; exists {
-		return nil, fmt.Errorf("transform %q is already defined", name)
-	}
-	e.spec.Transforms[name] = config.ModuleSpec{
-		Type:   typeName,
-		Config: cfg,
-		Hooks:  hooks,
+	if err := registerModuleSpec(e.spec.Transforms, "transform", name, typeName, cfg, hooks); err != nil {
+		return nil, err
 	}
 	return &transformHandle{
 		ref: config.TransformRef{Ref: name},
 	}, nil
 }
 
-func (e *scriptEnv) builtinFileAwareHook(typeName string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+func (e *scriptEnv) hookBuiltin(fixedType string) starlarkBuiltinFn {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		name, restKwargs, err := extractNameArg(fn.Name(), args, kwargs)
+		name, typeName, restKwargs, err := extractModuleHeader(fn.Name(), fixedType, args, kwargs)
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := kwargsToMap(restKwargs)
+		cfg, err := e.unpackHookKwargs(fn.Name(), name, typeName, restKwargs)
 		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+			return nil, err
 		}
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+		if err := registerModuleSpec(e.spec.Hooks, "hook", name, typeName, cfg, nil); err != nil {
+			return nil, err
 		}
-		return e.registerHook(name, typeName, cfg)
+		return &hookHandle{
+			ref: config.HookRef{Ref: name},
+		}, nil
 	}
-}
-
-func (e *scriptEnv) builtinGenericHook(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	name, typeName, restKwargs, err := extractNameAndTypeArgs(fn.Name(), args, kwargs)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := kwargsToMap(restKwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-	}
-	if isFileAwareHookType(typeName) {
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-		}
-	}
-	return e.registerHook(name, typeName, cfg)
 }
 
 func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	typeName, restKwargs, err := extractSingleStringArg(fn.Name(), "type", args, kwargs)
+	vals, restKwargs, err := extractRequiredStringArgs(fn.Name(), args, kwargs, "type")
 	if err != nil {
 		return nil, err
 	}
+	typeName := vals[0]
 	if typeName == "" {
 		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
 	}
-	cfg, err := kwargsToMap(restKwargs)
+	cfg, err := e.unpackHookKwargs(fn.Name(), typeName, typeName, restKwargs)
 	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
-	}
-	if isFileAwareHookType(typeName) {
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
-		}
+		return nil, err
 	}
 	return &hookHandle{
 		ref: config.HookRef{
@@ -533,25 +497,6 @@ func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, 
 				Config: cfg,
 			},
 		},
-	}, nil
-}
-
-func (e *scriptEnv) registerHook(name, typeName string, cfg map[string]any) (starlark.Value, error) {
-	if name == "" {
-		return nil, fmt.Errorf("hook name must not be empty")
-	}
-	if typeName == "" {
-		return nil, fmt.Errorf("hook %q: type must not be empty", name)
-	}
-	if _, exists := e.spec.Hooks[name]; exists {
-		return nil, fmt.Errorf("hook %q is already defined", name)
-	}
-	e.spec.Hooks[name] = config.ModuleSpec{
-		Type:   typeName,
-		Config: cfg,
-	}
-	return &hookHandle{
-		ref: config.HookRef{Ref: name},
 	}, nil
 }
 
@@ -627,40 +572,26 @@ func builtinRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 }
 
 func builtinRoute(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var toVal starlark.Value
+	vals, restKwargs, err := extractRequiredArgs(fn.Name(), args, kwargs, "to")
+	if err != nil {
+		return nil, err
+	}
+
 	var routeName string
 	var matchKwargs []starlark.Tuple
-
-	if len(args) > 1 {
-		return nil, fmt.Errorf("%s: got %d positional arguments, want at most 1 (to)", fn.Name(), len(args))
-	}
-	if len(args) == 1 {
-		toVal = args[0]
-	}
-
-	for _, kv := range kwargs {
-		k := string(kv[0].(starlark.String))
-		switch k {
-		case "to":
-			if toVal != nil {
-				return nil, fmt.Errorf("%s: duplicate argument %q", fn.Name(), "to")
-			}
-			toVal = kv[1]
-		case "name":
+	for _, kv := range restKwargs {
+		if string(kv[0].(starlark.String)) == "name" {
 			s, ok := kv[1].(starlark.String)
 			if !ok {
 				return nil, fmt.Errorf("%s: name must be a string, got %s", fn.Name(), kv[1].Type())
 			}
 			routeName = string(s)
-		default:
-			matchKwargs = append(matchKwargs, kv)
+			continue
 		}
+		matchKwargs = append(matchKwargs, kv)
 	}
 
-	if toVal == nil {
-		return nil, fmt.Errorf("%s: missing required argument %q", fn.Name(), "to")
-	}
-	toRef, err := toEndpointRef(toVal)
+	toRef, err := toEndpointRef(vals[0])
 	if err != nil {
 		return nil, fmt.Errorf("%s: to: %w", fn.Name(), err)
 	}
@@ -830,109 +761,54 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 	}, nil
 }
 
-func extractNameArg(fnName string, args starlark.Tuple, kwargs []starlark.Tuple) (string, []starlark.Tuple, error) {
-	return extractSingleStringArg(fnName, "name", args, kwargs)
-}
-
-func extractSingleStringArg(fnName, argName string, args starlark.Tuple, kwargs []starlark.Tuple) (string, []starlark.Tuple, error) {
-	var val string
-	var found bool
-
-	if len(args) > 1 {
-		return "", nil, fmt.Errorf("%s: got %d positional arguments, want at most 1 (%s)", fnName, len(args), argName)
+func extractRequiredArgs(fnName string, args starlark.Tuple, kwargs []starlark.Tuple, names ...string) ([]starlark.Value, []starlark.Tuple, error) {
+	if len(args) > len(names) {
+		return nil, nil, fmt.Errorf("%s: got %d positional arguments, want at most %d (%s)", fnName, len(args), len(names), strings.Join(names, ", "))
 	}
-	if len(args) == 1 {
-		s, ok := args[0].(starlark.String)
-		if !ok {
-			return "", nil, fmt.Errorf("%s: %s must be a string, got %s", fnName, argName, args[0].Type())
-		}
-		val = string(s)
-		found = true
+
+	vals := make([]starlark.Value, len(names))
+	found := make([]bool, len(names))
+	for i, arg := range args {
+		vals[i] = arg
+		found[i] = true
 	}
 
 	var rest []starlark.Tuple
 	for _, kv := range kwargs {
 		k := string(kv[0].(starlark.String))
-		if k == argName {
-			if found {
-				return "", nil, fmt.Errorf("%s: duplicate argument %q", fnName, argName)
+		if idx := slices.Index(names, k); idx >= 0 {
+			if found[idx] {
+				return nil, nil, fmt.Errorf("%s: duplicate argument %q", fnName, k)
 			}
-			s, ok := kv[1].(starlark.String)
-			if !ok {
-				return "", nil, fmt.Errorf("%s: %s must be a string, got %s", fnName, argName, kv[1].Type())
-			}
-			val = string(s)
-			found = true
+			vals[idx] = kv[1]
+			found[idx] = true
 			continue
 		}
 		rest = append(rest, kv)
 	}
-	if !found {
-		return "", nil, fmt.Errorf("%s: missing required argument %q", fnName, argName)
+
+	for i, name := range names {
+		if !found[i] {
+			return nil, nil, fmt.Errorf("%s: missing required argument %q", fnName, name)
+		}
 	}
-	return val, rest, nil
+	return vals, rest, nil
 }
 
-func extractNameAndTypeArgs(fnName string, args starlark.Tuple, kwargs []starlark.Tuple) (string, string, []starlark.Tuple, error) {
-	var name, typeName string
-	var hasName, hasType bool
-
-	if len(args) > 2 {
-		return "", "", nil, fmt.Errorf("%s: got %d positional arguments, want at most 2 (name, type)", fnName, len(args))
+func extractRequiredStringArgs(fnName string, args starlark.Tuple, kwargs []starlark.Tuple, names ...string) ([]string, []starlark.Tuple, error) {
+	vals, rest, err := extractRequiredArgs(fnName, args, kwargs, names...)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(args) >= 1 {
-		s, ok := args[0].(starlark.String)
+	out := make([]string, len(names))
+	for i, v := range vals {
+		s, ok := v.(starlark.String)
 		if !ok {
-			return "", "", nil, fmt.Errorf("%s: name must be a string, got %s", fnName, args[0].Type())
+			return nil, nil, fmt.Errorf("%s: %s must be a string, got %s", fnName, names[i], v.Type())
 		}
-		name = string(s)
-		hasName = true
+		out[i] = string(s)
 	}
-	if len(args) == 2 {
-		s, ok := args[1].(starlark.String)
-		if !ok {
-			return "", "", nil, fmt.Errorf("%s: type must be a string, got %s", fnName, args[1].Type())
-		}
-		typeName = string(s)
-		hasType = true
-	}
-
-	var rest []starlark.Tuple
-	for _, kv := range kwargs {
-		k := string(kv[0].(starlark.String))
-		switch k {
-		case "name":
-			if hasName {
-				return "", "", nil, fmt.Errorf("%s: duplicate argument %q", fnName, "name")
-			}
-			s, ok := kv[1].(starlark.String)
-			if !ok {
-				return "", "", nil, fmt.Errorf("%s: name must be a string, got %s", fnName, kv[1].Type())
-			}
-			name = string(s)
-			hasName = true
-		case "type":
-			if hasType {
-				return "", "", nil, fmt.Errorf("%s: duplicate argument %q", fnName, "type")
-			}
-			s, ok := kv[1].(starlark.String)
-			if !ok {
-				return "", "", nil, fmt.Errorf("%s: type must be a string, got %s", fnName, kv[1].Type())
-			}
-			typeName = string(s)
-			hasType = true
-		default:
-			rest = append(rest, kv)
-		}
-	}
-
-	if !hasName {
-		return "", "", nil, fmt.Errorf("%s: missing required argument %q", fnName, "name")
-	}
-	if !hasType {
-		return "", "", nil, fmt.Errorf("%s: missing required argument %q", fnName, "type")
-	}
-	return name, typeName, rest, nil
+	return out, rest, nil
 }
 
 func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) ([]T, error) {

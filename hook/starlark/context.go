@@ -6,6 +6,7 @@ package starlark
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"go.starlark.net/starlark"
@@ -68,45 +69,60 @@ func (c *starlarkContext) Freeze()               { c.frozen = true }
 func (c *starlarkContext) Truth() starlark.Bool  { return starlark.True }
 func (c *starlarkContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: hook_context") }
 
-var reservedContextAttrs = []string{
-	"capabilities",
-	"del_meta",
-	"event",
-	"fields",
-	"get",
-	"get_meta",
-	"has",
-	"has_cap",
-	"keys",
-	"meta",
-	"module",
-	"set",
-	"set_meta",
-	"writable_fields",
+func (c *starlarkContext) requireCap(capFlag hook.Capability) error {
+	if !c.hctx.HasCapability(capFlag) {
+		return c.deny(hook.DeniedError(capFlag, c.hctx.Event()))
+	}
+	return nil
+}
+
+type contextAttrSpec struct {
+	cap hook.Capability
+	get func(*starlarkContext) starlark.Value
+}
+
+var contextAttrs = map[string]contextAttrSpec{
+	"event":        {get: func(c *starlarkContext) starlark.Value { return starlark.String(c.hctx.Event()) }},
+	"module":       {get: func(c *starlarkContext) starlark.Value { return starlark.String(c.hctx.Module()) }},
+	"capabilities": {get: func(c *starlarkContext) starlark.Value { return stringsToStarlarkList(c.hctx.Capabilities().Names()) }},
+	"has_cap":      {get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.has_cap", c.methodHasCap) }},
+	"fields":       {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return goMapToStarlarkDict(c.hctx.Fields()) }},
+	"get":          {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.get", c.methodGet) }},
+	"has":          {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.has", c.methodHas) }},
+	"keys":         {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.keys", c.methodKeys) }},
+	"meta":         {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return goMapToStarlarkDict(c.hctx.Meta()) }},
+	"get_meta":     {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.get_meta", c.methodGetMeta) }},
+	"set":          {cap: hook.CapWrite, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.set", c.methodSet) }},
+	"writable_fields": {cap: hook.CapWrite, get: func(c *starlarkContext) starlark.Value {
+		wf := c.hctx.WritableFields()
+		if wf == nil {
+			return starlark.None
+		}
+		return stringsToStarlarkList(wf)
+	}},
+	"set_meta": {cap: hook.CapMeta, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.set_meta", c.methodSetMeta) }},
+	"del_meta": {cap: hook.CapMeta, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.del_meta", c.methodDelMeta) }},
 }
 
 func (c *starlarkContext) AttrNames() []string {
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(contextAttrs))
 	var out []string
-	add := func(names ...string) {
-		for _, k := range names {
-			if !seen[k] {
-				seen[k] = true
-				out = append(out, k)
-			}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
 		}
 	}
 
-	add("capabilities", "event", "has_cap", "module")
+	for name, spec := range contextAttrs {
+		if spec.cap == hook.CapNone || c.hctx.HasCapability(spec.cap) {
+			add(name)
+		}
+	}
 	if c.hctx.HasCapability(hook.CapRead) {
-		add("fields", "get", "get_meta", "has", "keys", "meta")
-		add(c.hctx.FieldKeys()...)
-	}
-	if c.hctx.HasCapability(hook.CapWrite) {
-		add("set", "writable_fields")
-	}
-	if c.hctx.HasCapability(hook.CapMeta) {
-		add("del_meta", "set_meta")
+		for _, k := range c.hctx.FieldKeys() {
+			add(k)
+		}
 	}
 
 	slices.Sort(out)
@@ -114,102 +130,32 @@ func (c *starlarkContext) AttrNames() []string {
 }
 
 func (c *starlarkContext) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "event":
-		return starlark.String(c.hctx.Event()), nil
-	case "module":
-		return starlark.String(c.hctx.Module()), nil
-	case "capabilities":
-		names := c.hctx.Capabilities().Names()
-		elems := make([]starlark.Value, len(names))
-		for i, n := range names {
-			elems[i] = starlark.String(n)
+	if spec, ok := contextAttrs[name]; ok {
+		if spec.cap != hook.CapNone {
+			if err := c.requireCap(spec.cap); err != nil {
+				return nil, err
+			}
 		}
-		return starlark.NewList(elems), nil
-	case "has_cap":
-		return starlark.NewBuiltin("hook_context.has_cap", c.methodHasCap), nil
-
-	case "fields":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return goMapToStarlarkDict(c.hctx.Fields()), nil
-	case "get":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.get", c.methodGet), nil
-	case "has":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.has", c.methodHas), nil
-	case "keys":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.keys", c.methodKeys), nil
-	case "meta":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return goMapToStarlarkDict(c.hctx.Meta()), nil
-	case "get_meta":
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.get_meta", c.methodGetMeta), nil
-
-	case "set":
-		if !c.hctx.HasCapability(hook.CapWrite) {
-			return nil, c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.set", c.methodSet), nil
-	case "writable_fields":
-		if !c.hctx.HasCapability(hook.CapWrite) {
-			return nil, c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
-		}
-		wf := c.hctx.WritableFields()
-		if wf == nil {
-			return starlark.None, nil
-		}
-		elems := make([]starlark.Value, len(wf))
-		for i, k := range wf {
-			elems[i] = starlark.String(k)
-		}
-		return starlark.NewList(elems), nil
-
-	case "set_meta":
-		if !c.hctx.HasCapability(hook.CapMeta) {
-			return nil, c.deny(hook.DeniedError(hook.CapMeta, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.set_meta", c.methodSetMeta), nil
-	case "del_meta":
-		if !c.hctx.HasCapability(hook.CapMeta) {
-			return nil, c.deny(hook.DeniedError(hook.CapMeta, c.hctx.Event()))
-		}
-		return starlark.NewBuiltin("hook_context.del_meta", c.methodDelMeta), nil
-
-	default:
-		if !c.hctx.HasCapability(hook.CapRead) {
-			return nil, c.deny(hook.DeniedError(hook.CapRead, c.hctx.Event()))
-		}
-		if v, ok := c.hctx.Field(name); ok {
-			return goToStarlark(v), nil
-		}
-		return nil, starlark.NoSuchAttrError(fmt.Sprintf("hook_context has no attribute %q", name))
+		return spec.get(c), nil
 	}
+	if err := c.requireCap(hook.CapRead); err != nil {
+		return nil, err
+	}
+	if v, ok := c.hctx.Field(name); ok {
+		return goToStarlark(v), nil
+	}
+	return nil, starlark.NoSuchAttrError(fmt.Sprintf("hook_context has no attribute %q", name))
 }
 
 func (c *starlarkContext) SetField(name string, val starlark.Value) error {
 	if c.frozen {
 		return fmt.Errorf("cannot modify frozen hook context")
 	}
-	if slices.Contains(reservedContextAttrs, name) {
+	if _, reserved := contextAttrs[name]; reserved {
 		return fmt.Errorf("hook_context attribute %q is read-only", name)
 	}
-	if !c.hctx.HasCapability(hook.CapWrite) {
-		return c.deny(hook.DeniedError(hook.CapWrite, c.hctx.Event()))
+	if err := c.requireCap(hook.CapWrite); err != nil {
+		return err
 	}
 	goVal, err := starlarkToGo(val)
 	if err != nil {
@@ -274,12 +220,7 @@ func (c *starlarkContext) methodKeys(_ *starlark.Thread, fn *starlark.Builtin, a
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs); err != nil {
 		return nil, err
 	}
-	keys := c.hctx.FieldKeys()
-	elems := make([]starlark.Value, len(keys))
-	for i, k := range keys {
-		elems[i] = starlark.String(k)
-	}
-	return starlark.NewList(elems), nil
+	return stringsToStarlarkList(c.hctx.FieldKeys()), nil
 }
 
 func (c *starlarkContext) methodGetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -332,17 +273,17 @@ func starlarkToGo(v starlark.Value) (any, error) {
 	return starutil.ToGo(v, nil)
 }
 
+func stringsToStarlarkList(items []string) *starlark.List {
+	elems := make([]starlark.Value, len(items))
+	for i, s := range items {
+		elems[i] = starlark.String(s)
+	}
+	return starlark.NewList(elems)
+}
+
 func goMapToStarlarkDict(m map[string]any) *starlark.Dict {
 	d := starlark.NewDict(len(m))
-	if len(m) == 0 {
-		return d
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
 		_ = d.SetKey(starlark.String(k), goToStarlark(m[k]))
 	}
 	return d
@@ -389,11 +330,7 @@ func goToStarlark(v any) starlark.Value {
 		}
 		return starlark.NewList(elems)
 	case []string:
-		elems := make([]starlark.Value, len(x))
-		for i, item := range x {
-			elems[i] = starlark.String(item)
-		}
-		return starlark.NewList(elems)
+		return stringsToStarlarkList(x)
 	case map[string]any:
 		return goMapToStarlarkDict(x)
 	default:

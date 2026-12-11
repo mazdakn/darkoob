@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/gopacket/gopacket"
@@ -59,10 +58,7 @@ func WithSaveOnFailure(dir string) CaptureOption {
 type PacketCapture struct {
 	node          *Node
 	containerPath string
-	pidFile       string
-
-	mu      sync.Mutex
-	stopped bool
+	proc          managedProcess
 }
 
 // StartCapture copies darkoob into the Node, runs a Starlark afpacket -> [filter] -> pcap
@@ -97,9 +93,10 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	}
 
 	cmdStr := fmt.Sprintf("%s run -c %s", darkoobPath, configPath)
-	if out, err := n.startDarkoobDaemon(ctx, darkoobDaemonSpec{
+	if out, err := n.startDaemon(ctx, daemonSpec{
 		configPath:   configPath,
 		configBody:   starlarkCfg,
+		privateCfg:   true,
 		cmdStr:       cmdStr,
 		logPath:      logPath,
 		pidPath:      pidPath,
@@ -111,7 +108,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	cap := &PacketCapture{
 		node:          n,
 		containerPath: pcapPath,
-		pidFile:       pidPath,
+		proc:          n.newManagedProcess("darkoob capture", pidPath, "INT", "0.02"),
 	}
 
 	n.onCleanup(func(cleanupCtx context.Context) {
@@ -231,19 +228,7 @@ func parseFilterPort(s string) (int, error) {
 
 // Stop gracefully stops the darkoob capture process inside the Node and waits for it to flush.
 func (c *PacketCapture) Stop(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.stopped {
-		return nil
-	}
-
-	if err := c.node.stopPIDFile(ctx, c.pidFile, "INT", 50, "0.02"); err != nil {
-		return fmt.Errorf("stop darkoob capture on %s: %w", c.node.Name, err)
-	}
-
-	c.stopped = true
-	return nil
+	return c.proc.stop(ctx)
 }
 
 // Packets reads the captured .pcap bytes from the container and decodes them natively

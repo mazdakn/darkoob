@@ -82,9 +82,10 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 	logPath := fmt.Sprintf("/tmp/%s.log", iface)
 	pidPath := fmt.Sprintf("/tmp/%s.pid", iface)
 
-	if out, err := n.startDarkoobDaemon(ctx, darkoobDaemonSpec{
+	if out, err := n.startDaemon(ctx, daemonSpec{
 		configPath:   configPath,
 		configBody:   starlarkCfg,
+		privateCfg:   true,
 		removeConfig: true,
 		cmdStr:       fmt.Sprintf("%s run -c %s", darkoobPath, configPath),
 		logPath:      logPath,

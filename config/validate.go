@@ -147,23 +147,14 @@ func (s *Spec) validateChain(name string, ch ChainSpec) error {
 		}
 	}
 
+	chainOwner := fmt.Sprintf("chain %q", name)
 	for i, tr := range ch.Transforms {
-		switch {
-		case tr.Ref != "" && tr.Inline != nil:
-			return fmt.Errorf("chain %q: transforms[%d] cannot set both ref and inline", name, i)
-		case tr.Ref != "":
-			if _, ok := s.Transforms[tr.Ref]; !ok {
-				return fmt.Errorf("chain %q: transforms[%d] references unknown transform %q", name, i, tr.Ref)
-			}
-		case tr.Inline != nil:
-			if tr.Inline.Type == "" {
-				return fmt.Errorf("chain %q: inline transforms[%d] type must not be empty", name, i)
-			}
-			if err := s.validateModuleHooks(fmt.Sprintf("chain %q inline transforms[%d]", name, i), tr.Inline.Hooks); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("chain %q: transforms[%d] must reference a transform or define an inline spec", name, i)
+		refLabel := fmt.Sprintf("transforms[%d]", i)
+		err := validateModuleRef(chainOwner, refLabel, "transform", tr.Ref, tr.Inline, s.Transforms, func(_ string, spec *ModuleSpec) error {
+			return s.validateModuleHooks(fmt.Sprintf("%s inline %s", chainOwner, refLabel), spec.Hooks)
+		})
+		if err != nil {
+			return err
 		}
 	}
 
@@ -322,19 +313,39 @@ func (s *Spec) downstreamNodes(node string) []string {
 	var out []string
 	seen := make(map[string]bool, len(targets))
 	for _, ref := range targets {
-		if _, isChain := s.Chains[ref.Module]; isChain {
-			if !seen[ref.Module] {
-				seen[ref.Module] = true
-				out = append(out, ref.Module)
-			}
-		} else if _, isFO := s.FanOuts[ref.Module]; isFO {
-			if !seen[ref.Module] {
-				seen[ref.Module] = true
-				out = append(out, ref.Module)
-			}
+		_, isChain := s.Chains[ref.Module]
+		_, isFO := s.FanOuts[ref.Module]
+		if (isChain || isFO) && !seen[ref.Module] {
+			seen[ref.Module] = true
+			out = append(out, ref.Module)
 		}
 	}
 	return out
+}
+
+func validateModuleRef(
+	owner, refLabel, kind, ref string,
+	inline *ModuleSpec,
+	known map[string]ModuleSpec,
+	checkInline func(inlineLabel string, spec *ModuleSpec) error,
+) error {
+	switch {
+	case ref != "" && inline != nil:
+		return fmt.Errorf("%s: %s cannot set both ref and inline", owner, refLabel)
+	case ref != "":
+		if _, ok := known[ref]; !ok {
+			return fmt.Errorf("%s: %s references unknown %s %q", owner, refLabel, kind, ref)
+		}
+		return nil
+	case inline != nil:
+		inlineLabel := fmt.Sprintf("%s: inline %s", owner, refLabel)
+		if inline.Type == "" {
+			return fmt.Errorf("%s type must not be empty", inlineLabel)
+		}
+		return checkInline(inlineLabel, inline)
+	default:
+		return fmt.Errorf("%s: %s must reference a %s or define an inline spec", owner, refLabel, kind)
+	}
 }
 
 func (s *Spec) validateModuleHooks(owner string, hooks map[string][]HookRef) error {
@@ -343,25 +354,18 @@ func (s *Spec) validateModuleHooks(owner string, hooks map[string][]HookRef) err
 			return fmt.Errorf("%s: hook event name must not be empty", owner)
 		}
 		for i, hr := range hooks[event] {
-			switch {
-			case hr.Ref != "" && hr.Inline != nil:
-				return fmt.Errorf("%s: hooks[%q][%d] cannot set both ref and inline", owner, event, i)
-			case hr.Ref != "":
-				if _, ok := s.Hooks[hr.Ref]; !ok {
-					return fmt.Errorf("%s: hooks[%q][%d] references unknown hook %q", owner, event, i, hr.Ref)
+			refLabel := fmt.Sprintf("hooks[%q][%d]", event, i)
+			err := validateModuleRef(owner, refLabel, "hook", hr.Ref, hr.Inline, s.Hooks, func(inlineLabel string, spec *ModuleSpec) error {
+				if len(spec.Hooks) > 0 {
+					return fmt.Errorf("%s nested hooks are not supported", inlineLabel)
 				}
-			case hr.Inline != nil:
-				if hr.Inline.Type == "" {
-					return fmt.Errorf("%s: inline hooks[%q][%d] type must not be empty", owner, event, i)
+				if _, _, err := parseHookCaps(spec.Config); err != nil {
+					return fmt.Errorf("%s: %w", inlineLabel, err)
 				}
-				if len(hr.Inline.Hooks) > 0 {
-					return fmt.Errorf("%s: inline hooks[%q][%d] nested hooks are not supported", owner, event, i)
-				}
-				if _, _, err := parseHookCaps(hr.Inline.Config); err != nil {
-					return fmt.Errorf("%s: inline hooks[%q][%d]: %w", owner, event, i, err)
-				}
-			default:
-				return fmt.Errorf("%s: hooks[%q][%d] must reference a hook or define an inline spec", owner, event, i)
+				return nil
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}

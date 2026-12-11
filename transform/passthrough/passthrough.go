@@ -249,86 +249,68 @@ func sameCaptureRaw(a, b any) bool {
 	}
 }
 
+func applyAddrPort(dst *netip.AddrPort, key string, val any) error {
+	s, err := toString(key, val)
+	if err != nil {
+		return err
+	}
+	if s == "" {
+		*dst = netip.AddrPort{}
+		return nil
+	}
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return fmt.Errorf("field %q: invalid address:port %q: %w", key, s, err)
+	}
+	*dst = ap
+	return nil
+}
+
+func applyIP(dst *netip.AddrPort, key string, val any) error {
+	s, err := toString(key, val)
+	if err != nil {
+		return err
+	}
+	if s == "" {
+		*dst = netip.AddrPortFrom(netip.Addr{}, dst.Port())
+		return nil
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return fmt.Errorf("field %q: invalid IP %q: %w", key, s, err)
+	}
+	*dst = netip.AddrPortFrom(ip, dst.Port())
+	return nil
+}
+
+func applyPort(dst *netip.AddrPort, key string, val any) error {
+	port, err := conv.ToUint16(val)
+	if err != nil {
+		return fmt.Errorf("field %q: %w", key, err)
+	}
+	*dst = netip.AddrPortFrom(dst.Addr(), port)
+	return nil
+}
+
 func applyField(pkt *packet.Packet, key string, val any) error {
 	switch key {
 	case "src":
-		s, err := toString(key, val)
-		if err != nil {
-			return err
-		}
-		if s == "" {
-			pkt.Src = netip.AddrPort{}
-			return nil
-		}
-		ap, err := netip.ParseAddrPort(s)
-		if err != nil {
-			return fmt.Errorf("field %q: invalid address:port %q: %w", key, s, err)
-		}
-		pkt.Src = ap
+		return applyAddrPort(&pkt.Src, key, val)
 	case "src_ip":
-		s, err := toString(key, val)
-		if err != nil {
-			return err
-		}
-		if s == "" {
-			pkt.Src = netip.AddrPortFrom(netip.Addr{}, pkt.Src.Port())
-			return nil
-		}
-		ip, err := netip.ParseAddr(s)
-		if err != nil {
-			return fmt.Errorf("field %q: invalid IP %q: %w", key, s, err)
-		}
-		pkt.Src = netip.AddrPortFrom(ip, pkt.Src.Port())
+		return applyIP(&pkt.Src, key, val)
 	case "src_port":
-		port, err := conv.ToUint16(val)
-		if err != nil {
-			return fmt.Errorf("field %q: %w", key, err)
-		}
-		pkt.Src = netip.AddrPortFrom(pkt.Src.Addr(), port)
+		return applyPort(&pkt.Src, key, val)
 	case "dst":
-		s, err := toString(key, val)
-		if err != nil {
-			return err
-		}
-		if s == "" {
-			pkt.Dst = netip.AddrPort{}
-			return nil
-		}
-		ap, err := netip.ParseAddrPort(s)
-		if err != nil {
-			return fmt.Errorf("field %q: invalid address:port %q: %w", key, s, err)
-		}
-		pkt.Dst = ap
+		return applyAddrPort(&pkt.Dst, key, val)
 	case "dst_ip":
-		s, err := toString(key, val)
-		if err != nil {
-			return err
-		}
-		if s == "" {
-			pkt.Dst = netip.AddrPortFrom(netip.Addr{}, pkt.Dst.Port())
-			return nil
-		}
-		ip, err := netip.ParseAddr(s)
-		if err != nil {
-			return fmt.Errorf("field %q: invalid IP %q: %w", key, s, err)
-		}
-		pkt.Dst = netip.AddrPortFrom(ip, pkt.Dst.Port())
+		return applyIP(&pkt.Dst, key, val)
 	case "dst_port":
-		port, err := conv.ToUint16(val)
-		if err != nil {
-			return fmt.Errorf("field %q: %w", key, err)
-		}
-		pkt.Dst = netip.AddrPortFrom(pkt.Dst.Addr(), port)
+		return applyPort(&pkt.Dst, key, val)
 	case "proto":
-		switch v := val.(type) {
-		case string:
-			pr, err := proto.Parse(v)
-			if err != nil {
-				return fmt.Errorf("field %q: %w", key, err)
-			}
-			pkt.Proto = pr
-		case []byte:
-			pr, err := proto.Parse(string(v))
+		switch val.(type) {
+		case string, []byte:
+			s, _ := toString(key, val)
+			pr, err := proto.Parse(s)
 			if err != nil {
 				return fmt.Errorf("field %q: %w", key, err)
 			}

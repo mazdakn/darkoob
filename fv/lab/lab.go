@@ -214,6 +214,22 @@ func (l *Lab) Cleanup(ctx context.Context) error {
 	return firstErr
 }
 
+func withDockerClient(ctx context.Context, fn func(client.APIClient) error) error {
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cli.Close() }()
+	return fn(cli)
+}
+
+func forceRemoveContainer(ctx context.Context, cli client.APIClient, id string) {
+	_, _ = cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{
+		Force:         true,
+		RemoveVolumes: true,
+	})
+}
+
 func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f client.Filters) {
 	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
@@ -223,89 +239,73 @@ func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f 
 		return
 	}
 	for _, c := range ctrs.Items {
-		_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{
-			Force:         true,
-			RemoveVolumes: true,
-		})
+		forceRemoveContainer(ctx, cli, c.ID)
 	}
 }
 
 // CleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
 func CleanupStaleResources(ctx context.Context) error {
-	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cli.Close() }()
+	return withDockerClient(ctx, func(cli client.APIClient) error {
+		f := make(client.Filters).Add("label", LabelManagedBy+"=true")
+		forceRemoveContainersByFilter(ctx, cli, f)
 
-	f := make(client.Filters).Add("label", LabelManagedBy+"=true")
-	forceRemoveContainersByFilter(ctx, cli, f)
-
-	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
-		Filters: f,
-	})
-	if err == nil {
-		for _, nw := range nets.Items {
-			_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
+		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
+			Filters: f,
+		})
+		if err == nil {
+			for _, nw := range nets.Items {
+				_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func removeContainerIfExists(ctx context.Context, name string) {
-	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
-	if err != nil {
-		return
-	}
-	defer func() { _ = cli.Close() }()
-
-	f := make(client.Filters).
-		Add("label", LabelManagedBy+"=true").
-		Add("name", "^/"+name+"$")
-	forceRemoveContainersByFilter(ctx, cli, f)
+	_ = withDockerClient(ctx, func(cli client.APIClient) error {
+		f := make(client.Filters).
+			Add("label", LabelManagedBy+"=true").
+			Add("name", "^/"+name+"$")
+		forceRemoveContainersByFilter(ctx, cli, f)
+		return nil
+	})
 }
 
 func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
-	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
-	if err != nil {
-		return
-	}
-	defer func() { _ = cli.Close() }()
+	_ = withDockerClient(ctx, func(cli client.APIClient) error {
+		f := make(client.Filters).Add("label", LabelManagedBy+"=true")
+		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
+			Filters: f,
+		})
+		if err != nil {
+			return nil
+		}
 
-	f := make(client.Filters).Add("label", LabelManagedBy+"=true")
-	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
-		Filters: f,
+		for _, nw := range nets.Items {
+			if nw.Name == "bridge" || nw.Name == "host" || nw.Name == "none" {
+				continue
+			}
+			overlaps := false
+			for _, cfg := range nw.IPAM.Config {
+				if cfg.Subnet.IsValid() && cfg.Subnet.Overlaps(prefix) {
+					overlaps = true
+					break
+				}
+			}
+			if !overlaps {
+				continue
+			}
+
+			// Disconnect and remove any containers still attached to the conflicting network
+			if inspected, err := cli.NetworkInspect(ctx, nw.ID, client.NetworkInspectOptions{}); err == nil {
+				for cid := range inspected.Network.Containers {
+					forceRemoveContainer(ctx, cli, cid)
+				}
+			}
+			_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
+		}
+		return nil
 	})
-	if err != nil {
-		return
-	}
-
-	for _, nw := range nets.Items {
-		if nw.Name == "bridge" || nw.Name == "host" || nw.Name == "none" {
-			continue
-		}
-		overlaps := false
-		for _, cfg := range nw.IPAM.Config {
-			if cfg.Subnet.IsValid() && cfg.Subnet.Overlaps(prefix) {
-				overlaps = true
-				break
-			}
-		}
-		if !overlaps {
-			continue
-		}
-
-		// Disconnect and remove any containers still attached to the conflicting network
-		if inspected, err := cli.NetworkInspect(ctx, nw.ID, client.NetworkInspectOptions{}); err == nil {
-			for cid := range inspected.Network.Containers {
-				_, _ = cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{
-					Force:         true,
-					RemoveVolumes: true,
-				})
-			}
-		}
-		_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
-	}
 }
 
 // CreateNetwork creates an isolated bridge network with an explicit IPv4 subnet (e.g. "172.28.10.0/24")
@@ -538,6 +538,117 @@ func (n *Node) onCleanup(fn func(context.Context)) {
 			fn(context.Background())
 		})
 	}
+}
+
+// daemonSpec describes a background daemon started inside a Node and polled
+// until ready.
+type daemonSpec struct {
+	mkdirs       []string
+	cleanPaths   []string
+	configPath   string
+	configBody   string
+	privateCfg   bool
+	removeConfig bool
+	cmdStr       string
+	selfDaemon   bool
+	logPath      string
+	pidPath      string
+	readyCheck   string
+	readyPattern string
+	pollSleep    string
+}
+
+func (n *Node) startDaemon(ctx context.Context, spec daemonSpec) (string, error) {
+	var script strings.Builder
+	if len(spec.mkdirs) > 0 {
+		fmt.Fprintf(&script, "mkdir -p %s &&\n", strings.Join(spec.mkdirs, " "))
+	}
+	if len(spec.cleanPaths) > 0 {
+		fmt.Fprintf(&script, "rm -f %s &&\n", strings.Join(spec.cleanPaths, " "))
+	}
+	if spec.configPath != "" {
+		prefix := ""
+		if spec.privateCfg {
+			prefix = "umask 077 && "
+		}
+		body := strings.TrimRight(spec.configBody, "\n")
+		if body == "" {
+			fmt.Fprintf(&script, "%s: > %s\n", prefix, spec.configPath)
+		} else {
+			fmt.Fprintf(&script, "%scat <<'EOF' > %s\n%s\nEOF\n", prefix, spec.configPath, body)
+		}
+	}
+
+	readyCheck := spec.readyCheck
+	if readyCheck == "" {
+		readyCheck = fmt.Sprintf("grep -q '%s' %s 2>/dev/null", spec.readyPattern, spec.logPath)
+	}
+	onReady := "exit 0"
+	if spec.removeConfig && spec.configPath != "" {
+		onReady = fmt.Sprintf("rm -f %s; exit 0", spec.configPath)
+	}
+	pollSleep := spec.pollSleep
+	if pollSleep == "" {
+		pollSleep = "0.02"
+	}
+
+	var deadCheck string
+	if spec.selfDaemon {
+		fmt.Fprintf(&script, "%s &&\n", spec.cmdStr)
+		deadCheck = fmt.Sprintf("[ -f %s ] && ! kill -0 $(cat %s) 2>/dev/null", spec.pidPath, spec.pidPath)
+	} else {
+		fmt.Fprintf(&script, "%s > %s 2>&1 &\necho $! > %s\n", spec.cmdStr, spec.logPath, spec.pidPath)
+		deadCheck = fmt.Sprintf("! kill -0 $(cat %s) 2>/dev/null", spec.pidPath)
+	}
+
+	fmt.Fprintf(&script,
+		"for i in $(seq 1 100); do "+
+			"  if %s; then %s; fi; "+
+			"  if %s; then cat %s >&2; exit 1; fi; "+
+			"  sleep %s; "+
+			"done; cat %s >&2; exit 1",
+		readyCheck, onReady,
+		deadCheck, spec.logPath,
+		pollSleep, spec.logPath,
+	)
+	return n.Exec(ctx, []string{"sh", "-c", script.String()})
+}
+
+// managedProcess tracks a background PID file inside a Node with idempotent
+// Stop semantics.
+type managedProcess struct {
+	node      *Node
+	label     string
+	pidFile   string
+	signal    string
+	pollSleep string
+
+	mu      sync.Mutex
+	stopped bool
+}
+
+func (n *Node) newManagedProcess(label, pidFile, sig, pollSleep string) managedProcess {
+	return managedProcess{
+		node:      n,
+		label:     label,
+		pidFile:   pidFile,
+		signal:    sig,
+		pollSleep: pollSleep,
+	}
+}
+
+func (p *managedProcess) stop(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.stopped {
+		return nil
+	}
+	if err := p.node.stopPIDFile(ctx, p.pidFile, p.signal, 50, p.pollSleep); err != nil {
+		return fmt.Errorf("stop %s on %s: %w", p.label, p.node.Name, err)
+	}
+	p.stopped = true
+	return nil
 }
 
 func (n *Node) stopPIDFile(ctx context.Context, pidFile, sig string, maxPolls int, pollSleep string) error {

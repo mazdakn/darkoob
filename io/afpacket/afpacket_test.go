@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -189,7 +190,7 @@ func TestDecodeRawIP(t *testing.T) {
 
 	t.Run("ipv4 udp", func(t *testing.T) {
 		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 51820, 51820, []byte("wg-data"))
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -227,7 +228,7 @@ func TestDecodeRawIP(t *testing.T) {
 
 	t.Run("ipv4 tcp", func(t *testing.T) {
 		raw := buildIPv4TCP([4]byte{192, 168, 1, 10}, [4]byte{192, 168, 1, 20}, 44321, 443, []byte("GET /"))
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -245,7 +246,7 @@ func TestDecodeRawIP(t *testing.T) {
 	t.Run("ipv4 icmp", func(t *testing.T) {
 		icmpBody := []byte{8, 0, 0, 0, 0, 1, 0, 1, 'p', 'i', 'n', 'g'}
 		raw := buildIPv4ICMP([4]byte{10, 100, 0, 1}, [4]byte{10, 100, 0, 2}, icmpBody)
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "wg0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "wg0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -266,7 +267,7 @@ func TestDecodeRawIP(t *testing.T) {
 	t.Run("ipv4 non-initial fragment skips l4 ports", func(t *testing.T) {
 		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1111, 2222, []byte("frag"))
 		binary.BigEndian.PutUint16(raw[6:8], 5) // fragment offset = 5 (40 bytes)
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -279,7 +280,7 @@ func TestDecodeRawIP(t *testing.T) {
 		src := netip.MustParseAddr("2001:db8::1").As16()
 		dst := netip.MustParseAddr("2001:db8::2").As16()
 		raw := buildIPv6UDPWithHopByHop(src, dst, 5000, 6000, []byte("v6-udp"))
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "eth1", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth1", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -299,7 +300,7 @@ func TestDecodeRawIP(t *testing.T) {
 		dst := netip.MustParseAddr("fd00::2").As16()
 		body := []byte{128, 0, 0, 0, 0, 1, 0, 1}
 		raw := buildIPv6ICMPv6(src, dst, body)
-		pkt, ok := decodeRawIP(raw, uint32(len(raw)), "wg0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "wg0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -313,7 +314,7 @@ func TestDecodeRawIP(t *testing.T) {
 
 	t.Run("truncated origLen preserved", func(t *testing.T) {
 		raw := buildIPv4UDP([4]byte{1, 1, 1, 1}, [4]byte{2, 2, 2, 2}, 100, 200, []byte("abcdef"))
-		pkt, ok := decodeRawIP(raw[:28], uint32(len(raw)), "eth0", ts)
+		pkt, ok := netutil.DecodeRawIP(raw[:28], uint32(len(raw)), "eth0", ts)
 		if !ok {
 			t.Fatal("expected decode to succeed")
 		}
@@ -336,7 +337,7 @@ func TestDecodeRawIP(t *testing.T) {
 			{0x60, 0x00, 0x00, 0x00},            // truncated IPv6
 		}
 		for i, c := range cases {
-			if pkt, ok := decodeRawIP(c, uint32(len(c)), "any", ts); ok || pkt != nil {
+			if pkt, ok := netutil.DecodeRawIP(c, uint32(len(c)), "any", ts); ok || pkt != nil {
 				t.Errorf("case %d: expected skip, got %+v", i, pkt)
 			}
 		}

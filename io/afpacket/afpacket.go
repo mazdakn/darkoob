@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 )
 
@@ -212,7 +213,7 @@ func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
 		}
 
 		ifaceName := c.resolveIface(ifIndex)
-		pkt, ok := decodeRawIP(buf[:capLen], origLen, ifaceName, time.Now())
+		pkt, ok := netutil.DecodeRawIP(buf[:capLen], origLen, ifaceName, time.Now())
 		if !ok {
 			continue
 		}

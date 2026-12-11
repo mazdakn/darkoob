@@ -46,55 +46,31 @@ func rejectUnsupportedHooks(ctx BuildContext) error {
 	return fmt.Errorf("module does not support hooks (got events: %v)", slices.Sorted(maps.Keys(ctx.Hooks)))
 }
 
+func appendHooks[O any](opts []O, hooks map[string][]hook.Hook, fn func(string, hook.Hook) O) []O {
+	for _, event := range slices.Sorted(maps.Keys(hooks)) {
+		for _, h := range hooks[event] {
+			opts = append(opts, fn(event, h))
+		}
+	}
+	return opts
+}
+
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := checkAllowedKeys(cfg, "listen", "read_buffer_size", "client_timeout", "max_clients", "workers"); err != nil {
-		return nil, err
-	}
-
-	listen, ok, err := optString(cfg, "listen")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || listen == "" {
-		return nil, fmt.Errorf("missing required field %q", "listen")
-	}
-
+	r := newCfgReader(cfg)
+	listen := r.reqString("listen")
 	opts := []udpserver.Option{
 		udpserver.WithName(name),
 		udpserver.WithListenAddr(listen),
 		udpserver.WithLogger(ctx.Logger),
 	}
-
-	if readBuf, hasBuf, err := optInt(cfg, "read_buffer_size"); err != nil {
+	r.intVal("read_buffer_size", func(n int) { opts = append(opts, udpserver.WithReadBufferSize(n)) })
+	r.intVal("workers", func(n int) { opts = append(opts, udpserver.WithWorkers(n)) })
+	r.duration("client_timeout", func(d time.Duration) { opts = append(opts, udpserver.WithClientTimeout(d)) })
+	r.intVal("max_clients", func(n int) { opts = append(opts, udpserver.WithMaxClients(n)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if hasBuf {
-		opts = append(opts, udpserver.WithReadBufferSize(readBuf))
 	}
-
-	if workers, hasWorkers, err := optInt(cfg, "workers"); err != nil {
-		return nil, err
-	} else if hasWorkers {
-		opts = append(opts, udpserver.WithWorkers(workers))
-	}
-
-	if timeout, hasTimeout, err := optDuration(cfg, "client_timeout"); err != nil {
-		return nil, err
-	} else if hasTimeout {
-		opts = append(opts, udpserver.WithClientTimeout(timeout))
-	}
-
-	if maxClients, hasMaxClients, err := optInt(cfg, "max_clients"); err != nil {
-		return nil, err
-	} else if hasMaxClients {
-		opts = append(opts, udpserver.WithMaxClients(maxClients))
-	}
-
-	for _, event := range slices.Sorted(maps.Keys(ctx.Hooks)) {
-		for _, h := range ctx.Hooks[event] {
-			opts = append(opts, udpserver.WithHook(event, h))
-		}
-	}
-
+	opts = appendHooks(opts, ctx.Hooks, udpserver.WithHook)
 	return udpserver.New(opts...)
 }
 
@@ -102,65 +78,21 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg,
-		"remote",
-		"use_packet_dst",
-		"bidirectional",
-		"session_timeout",
-		"max_sessions",
-		"read_buffer_size",
-		"reply_buffer_size",
-	); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []udpclient.Option{
 		udpclient.WithName(name),
 		udpclient.WithLogger(ctx.Logger),
 	}
-
-	if remote, ok, err := optString(cfg, "remote"); err != nil {
+	r.nonEmptyStr("remote", func(s string) { opts = append(opts, udpclient.WithRemoteAddr(s)) })
+	r.boolVal("use_packet_dst", func(b bool) { opts = append(opts, udpclient.WithUsePacketDst(b)) })
+	r.boolVal("bidirectional", func(b bool) { opts = append(opts, udpclient.WithBidirectional(b)) })
+	r.duration("session_timeout", func(d time.Duration) { opts = append(opts, udpclient.WithSessionTimeout(d)) })
+	r.intVal("max_sessions", func(n int) { opts = append(opts, udpclient.WithMaxSessions(n)) })
+	r.intVal("read_buffer_size", func(n int) { opts = append(opts, udpclient.WithReadBufferSize(n)) })
+	r.intVal("reply_buffer_size", func(n int) { opts = append(opts, udpclient.WithReplyBufferSize(n)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok && remote != "" {
-		opts = append(opts, udpclient.WithRemoteAddr(remote))
 	}
-
-	if useDst, ok, err := optBool(cfg, "use_packet_dst"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithUsePacketDst(useDst))
-	}
-
-	if bidi, ok, err := optBool(cfg, "bidirectional"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithBidirectional(bidi))
-	}
-
-	if timeout, ok, err := optDuration(cfg, "session_timeout"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithSessionTimeout(timeout))
-	}
-
-	if maxSessions, ok, err := optInt(cfg, "max_sessions"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithMaxSessions(maxSessions))
-	}
-
-	if readBuf, ok, err := optInt(cfg, "read_buffer_size"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithReadBufferSize(readBuf))
-	}
-
-	if replyBuf, ok, err := optInt(cfg, "reply_buffer_size"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, udpclient.WithReplyBufferSize(replyBuf))
-	}
-
 	return udpclient.New(opts...)
 }
 
@@ -168,33 +100,17 @@ func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, erro
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "iface", "snaplen", "max_packets"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []afpacket.Option{
 		afpacket.WithName(name),
 		afpacket.WithLogger(ctx.Logger),
 	}
-
-	if iface, ok, err := optString(cfg, "iface"); err != nil {
+	r.str("iface", func(s string) { opts = append(opts, afpacket.WithInterface(s)) })
+	r.intVal("snaplen", func(n int) { opts = append(opts, afpacket.WithSnapLen(n)) })
+	r.intVal("max_packets", func(n int) { opts = append(opts, afpacket.WithMaxPackets(n)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, afpacket.WithInterface(iface))
 	}
-
-	if snapLen, ok, err := optInt(cfg, "snaplen"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, afpacket.WithSnapLen(snapLen))
-	}
-
-	if maxPackets, ok, err := optInt(cfg, "max_packets"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, afpacket.WithMaxPackets(maxPackets))
-	}
-
 	return afpacket.New(opts...)
 }
 
@@ -202,53 +118,33 @@ func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "path", "snaplen", "link_type", "sync", "max_packets"); err != nil {
-		return nil, err
-	}
-
-	path, ok, err := optString(cfg, "path")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || path == "" {
-		return nil, fmt.Errorf("missing required field %q", "path")
-	}
-
+	r := newCfgReader(cfg)
+	path := r.reqString("path")
 	opts := []pcap.Option{
 		pcap.WithName(name),
 		pcap.WithPath(path),
 		pcap.WithLogger(ctx.Logger),
 	}
-
-	if snapLen, ok, err := optInt(cfg, "snaplen"); err != nil {
-		return nil, err
-	} else if ok {
-		if snapLen <= 0 || uint64(snapLen) > math.MaxUint32 {
-			return nil, fmt.Errorf("snaplen must be in [1, %d], got %d", uint32(math.MaxUint32), snapLen)
+	r.intVal("snaplen", func(n int) {
+		if n <= 0 || uint64(n) > math.MaxUint32 {
+			r.fail(fmt.Errorf("snaplen must be in [1, %d], got %d", uint32(math.MaxUint32), n))
+			return
 		}
-		opts = append(opts, pcap.WithSnapLen(uint32(snapLen)))
-	}
-
-	if rawLT, exists := cfg["link_type"]; exists && rawLT != nil {
-		lt, err := parsePCAPLinkType(rawLT)
+		opts = append(opts, pcap.WithSnapLen(uint32(n)))
+	})
+	r.raw("link_type", func(v any) error {
+		lt, err := parsePCAPLinkType(v)
 		if err != nil {
-			return nil, fmt.Errorf("link_type: %w", err)
+			return fmt.Errorf("link_type: %w", err)
 		}
 		opts = append(opts, pcap.WithLinkType(lt))
-	}
-
-	if syncWrites, ok, err := optBool(cfg, "sync"); err != nil {
+		return nil
+	})
+	r.boolVal("sync", func(b bool) { opts = append(opts, pcap.WithSync(b)) })
+	r.intVal("max_packets", func(n int) { opts = append(opts, pcap.WithMaxPackets(n)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, pcap.WithSync(syncWrites))
 	}
-
-	if maxPackets, ok, err := optInt(cfg, "max_packets"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, pcap.WithMaxPackets(maxPackets))
-	}
-
 	return pcap.New(opts...)
 }
 
@@ -256,39 +152,18 @@ func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "iface", "mtu", "address", "up"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []tun.Option{
 		tun.WithName(name),
 		tun.WithLogger(ctx.Logger),
 	}
-
-	if iface, ok, err := optString(cfg, "iface"); err != nil {
+	r.str("iface", func(s string) { opts = append(opts, tun.WithInterface(s)) })
+	r.intVal("mtu", func(n int) { opts = append(opts, tun.WithMTU(n)) })
+	r.nonEmptyStr("address", func(s string) { opts = append(opts, tun.WithAddress(s)) })
+	r.boolVal("up", func(b bool) { opts = append(opts, tun.WithUp(b)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, tun.WithInterface(iface))
 	}
-
-	if mtu, ok, err := optInt(cfg, "mtu"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, tun.WithMTU(mtu))
-	}
-
-	if addr, ok, err := optString(cfg, "address"); err != nil {
-		return nil, err
-	} else if ok && addr != "" {
-		opts = append(opts, tun.WithAddress(addr))
-	}
-
-	if up, ok, err := optBool(cfg, "up"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, tun.WithUp(up))
-	}
-
 	return tun.New(opts...)
 }
 
@@ -296,127 +171,61 @@ func buildWireGuard(ctx BuildContext, name string, cfg map[string]any) (any, err
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg,
-		"private_key",
-		"listen_port",
-		"mtu",
-		"uapi",
-		"outbound_buffer_size",
-		"reply_buffer_size",
-		"peers",
-	); err != nil {
-		return nil, err
-	}
-
-	privKey, ok, err := optString(cfg, "private_key")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || privKey == "" {
-		return nil, fmt.Errorf("missing required field %q", "private_key")
-	}
-
+	r := newCfgReader(cfg)
+	privKey := r.reqString("private_key")
 	opts := []wireguard.Option{
 		wireguard.WithName(name),
 		wireguard.WithPrivateKey(privKey),
 		wireguard.WithLogger(ctx.Logger),
 	}
-
-	if port, ok, err := optInt(cfg, "listen_port"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wireguard.WithListenPort(port))
-	}
-
-	if mtu, ok, err := optInt(cfg, "mtu"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wireguard.WithMTU(mtu))
-	}
-
-	if uapi, ok, err := optString(cfg, "uapi"); err != nil {
-		return nil, err
-	} else if ok && uapi != "" {
-		opts = append(opts, wireguard.WithUAPI(uapi))
-	}
-
-	if outBuf, ok, err := optInt(cfg, "outbound_buffer_size"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wireguard.WithOutboundBufferSize(outBuf))
-	}
-
-	if replyBuf, ok, err := optInt(cfg, "reply_buffer_size"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wireguard.WithReplyBufferSize(replyBuf))
-	}
-
-	if rawPeers, exists := cfg["peers"]; exists && rawPeers != nil {
-		peerMaps, err := toMapSlice(rawPeers)
+	r.intVal("listen_port", func(n int) { opts = append(opts, wireguard.WithListenPort(n)) })
+	r.intVal("mtu", func(n int) { opts = append(opts, wireguard.WithMTU(n)) })
+	r.nonEmptyStr("uapi", func(s string) { opts = append(opts, wireguard.WithUAPI(s)) })
+	r.intVal("outbound_buffer_size", func(n int) { opts = append(opts, wireguard.WithOutboundBufferSize(n)) })
+	r.intVal("reply_buffer_size", func(n int) { opts = append(opts, wireguard.WithReplyBufferSize(n)) })
+	r.raw("peers", func(v any) error {
+		peerMaps, err := toMapSlice(v)
 		if err != nil {
-			return nil, fmt.Errorf("peers: %w", err)
+			return fmt.Errorf("peers: %w", err)
 		}
 		for i, pm := range peerMaps {
 			p, err := buildWireGuardPeer(pm)
 			if err != nil {
-				return nil, fmt.Errorf("peers[%d]: %w", i, err)
+				return fmt.Errorf("peers[%d]: %w", i, err)
 			}
 			opts = append(opts, wireguard.WithPeer(p))
 		}
+		return nil
+	})
+	if err := r.finish(); err != nil {
+		return nil, err
 	}
-
 	return wireguard.New(opts...)
 }
 
 func buildWireGuardPeer(cfg map[string]any) (wireguard.PeerConfig, error) {
-	if err := checkAllowedKeys(cfg,
-		"public_key",
-		"preshared_key",
-		"endpoint",
-		"allowed_ips",
-		"persistent_keepalive",
-	); err != nil {
-		return wireguard.PeerConfig{}, err
-	}
-
-	pubKey, ok, err := optString(cfg, "public_key")
-	if err != nil {
-		return wireguard.PeerConfig{}, err
-	}
-	if !ok || pubKey == "" {
-		return wireguard.PeerConfig{}, fmt.Errorf("missing required field %q", "public_key")
-	}
-
-	p := wireguard.PeerConfig{PublicKey: pubKey}
-
-	if psk, ok, err := optString(cfg, "preshared_key"); err != nil {
-		return wireguard.PeerConfig{}, err
-	} else if ok {
-		p.PresharedKey = psk
-	}
-
-	if ep, ok, err := optString(cfg, "endpoint"); err != nil {
-		return wireguard.PeerConfig{}, err
-	} else if ok {
-		p.Endpoint = ep
-	}
-
-	if allowedIPs, ok, err := optStringList(cfg, "allowed_ips"); err != nil {
-		return wireguard.PeerConfig{}, err
-	} else if ok {
-		p.AllowedIPs = allowedIPs
-	}
-
-	if ka, ok, err := optInt(cfg, "persistent_keepalive"); err != nil {
-		return wireguard.PeerConfig{}, err
-	} else if ok {
-		if ka < 0 {
-			return wireguard.PeerConfig{}, fmt.Errorf("persistent_keepalive must be non-negative, got %d", ka)
+	r := newCfgReader(cfg)
+	p := wireguard.PeerConfig{PublicKey: r.reqString("public_key")}
+	r.str("preshared_key", func(s string) { p.PresharedKey = s })
+	r.str("endpoint", func(s string) { p.Endpoint = s })
+	r.raw("allowed_ips", func(v any) error {
+		ips, err := parseStringList("allowed_ips", v)
+		if err != nil {
+			return err
 		}
-		p.PersistentKeepalive = ka
+		p.AllowedIPs = ips
+		return nil
+	})
+	r.intVal("persistent_keepalive", func(n int) {
+		if n < 0 {
+			r.fail(fmt.Errorf("persistent_keepalive must be non-negative, got %d", n))
+			return
+		}
+		p.PersistentKeepalive = n
+	})
+	if err := r.finish(); err != nil {
+		return wireguard.PeerConfig{}, err
 	}
-
 	return p, nil
 }
 
@@ -442,117 +251,65 @@ func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (modu
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "prefix"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []echo.Option{echo.WithName(name)}
-	if prefix, ok, err := optString(cfg, "prefix"); err != nil {
+	r.str("prefix", func(s string) { opts = append(opts, echo.WithPrefix([]byte(s))) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, echo.WithPrefix([]byte(prefix)))
 	}
-
 	return echo.New(opts...)
 }
 
 func buildPassthroughTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := checkAllowedKeys(cfg); err != nil {
+	if err := newCfgReader(cfg).finish(); err != nil {
 		return nil, err
 	}
-
-	opts := []passthrough.Option{passthrough.WithName(name)}
-	for _, event := range slices.Sorted(maps.Keys(ctx.Hooks)) {
-		for _, h := range ctx.Hooks[event] {
-			opts = append(opts, passthrough.WithHook(event, h))
-		}
-	}
+	opts := appendHooks([]passthrough.Option{passthrough.WithName(name)}, ctx.Hooks, passthrough.WithHook)
 	return passthrough.New(opts...)
 }
 
 func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {
-	if err := checkAllowedKeys(cfg, "code", "file", "entry", "max_steps"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []starlarkhook.Option{
 		starlarkhook.WithName(name),
 		starlarkhook.WithLogger(ctx.Logger),
 	}
-
-	if code, ok, err := optString(cfg, "code"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarkhook.WithCode(code))
-	}
-
-	if file, ok, err := optString(cfg, "file"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarkhook.WithFile(file))
-	}
-
-	if entry, ok, err := optString(cfg, "entry"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, starlarkhook.WithEntry(entry))
-	}
-
-	if maxSteps, ok, err := optInt(cfg, "max_steps"); err != nil {
-		return nil, err
-	} else if ok {
-		if maxSteps < 0 {
-			return nil, fmt.Errorf("max_steps must be non-negative, got %d", maxSteps)
+	r.str("code", func(s string) { opts = append(opts, starlarkhook.WithCode(s)) })
+	r.str("file", func(s string) { opts = append(opts, starlarkhook.WithFile(s)) })
+	r.str("entry", func(s string) { opts = append(opts, starlarkhook.WithEntry(s)) })
+	r.intVal("max_steps", func(n int) {
+		if n < 0 {
+			r.fail(fmt.Errorf("max_steps must be non-negative, got %d", n))
+			return
 		}
-		opts = append(opts, starlarkhook.WithMaxSteps(uint64(maxSteps)))
+		opts = append(opts, starlarkhook.WithMaxSteps(uint64(n)))
+	})
+	if err := r.finish(); err != nil {
+		return nil, err
 	}
-
 	return starlarkhook.New(opts...)
 }
 
 func buildWasmHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {
-	if err := checkAllowedKeys(cfg, "file", "entry", "timeout", "memory_limit_pages", "max_pool_size"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []wasmhook.Option{
 		wasmhook.WithName(name),
 		wasmhook.WithLogger(ctx.Logger),
 	}
-
-	if file, ok, err := optString(cfg, "file"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmhook.WithFile(file))
-	}
-
-	if entry, ok, err := optString(cfg, "entry"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmhook.WithEntry(entry))
-	}
-
-	if timeout, ok, err := optDuration(cfg, "timeout"); err != nil {
-		return nil, err
-	} else if ok {
-		opts = append(opts, wasmhook.WithTimeout(timeout))
-	}
-
-	if pages, ok, err := optInt(cfg, "memory_limit_pages"); err != nil {
-		return nil, err
-	} else if ok {
-		if pages < 0 || uint64(pages) > math.MaxUint32 {
-			return nil, fmt.Errorf("memory_limit_pages must be in [0, %d], got %d", uint32(math.MaxUint32), pages)
+	r.str("file", func(s string) { opts = append(opts, wasmhook.WithFile(s)) })
+	r.str("entry", func(s string) { opts = append(opts, wasmhook.WithEntry(s)) })
+	r.duration("timeout", func(d time.Duration) { opts = append(opts, wasmhook.WithTimeout(d)) })
+	r.intVal("memory_limit_pages", func(n int) {
+		if n < 0 || uint64(n) > math.MaxUint32 {
+			r.fail(fmt.Errorf("memory_limit_pages must be in [0, %d], got %d", uint32(math.MaxUint32), n))
+			return
 		}
-		opts = append(opts, wasmhook.WithMemoryLimitPages(uint32(pages)))
-	}
-
-	if maxPool, ok, err := optInt(cfg, "max_pool_size"); err != nil {
+		opts = append(opts, wasmhook.WithMemoryLimitPages(uint32(n)))
+	})
+	r.intVal("max_pool_size", func(n int) { opts = append(opts, wasmhook.WithMaxPoolSize(n)) })
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, wasmhook.WithMaxPoolSize(maxPool))
 	}
-
 	return wasmhook.New(opts...)
 }
 
@@ -560,321 +317,299 @@ func buildFilterTransform(ctx BuildContext, name string, cfg map[string]any) (mo
 	if err := rejectUnsupportedHooks(ctx); err != nil {
 		return nil, err
 	}
-	if err := checkAllowedKeys(cfg, "default_action", "trace", "rules"); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	opts := []filter.Option{filter.WithFilterName(name)}
-
-	if actStr, ok, err := optString(cfg, "default_action"); err != nil {
-		return nil, err
-	} else if ok && actStr != "" {
-		act, err := filter.ParseAction(actStr)
+	r.nonEmptyStr("default_action", func(s string) {
+		act, err := filter.ParseAction(s)
 		if err != nil {
-			return nil, fmt.Errorf("invalid default_action: %w", err)
+			r.fail(fmt.Errorf("invalid default_action: %w", err))
+			return
 		}
 		opts = append(opts, filter.WithDefaultAction(act))
-	}
+	})
+	r.boolVal("trace", func(b bool) { opts = append(opts, filter.WithTrace(b)) })
 
-	if trace, ok, err := optBool(cfg, "trace"); err != nil {
+	var ruleMaps []map[string]any
+	r.raw("rules", func(v any) error {
+		var err error
+		ruleMaps, err = toMapSlice(v)
+		if err != nil {
+			return fmt.Errorf("rules: %w", err)
+		}
+		return nil
+	})
+	if err := r.finish(); err != nil {
 		return nil, err
-	} else if ok {
-		opts = append(opts, filter.WithTrace(trace))
 	}
 
 	f, err := filter.New(opts...)
 	if err != nil {
 		return nil, err
 	}
-
-	if rawRules, exists := cfg["rules"]; exists && rawRules != nil {
-		ruleMaps, err := toMapSlice(rawRules)
+	for i, rm := range ruleMaps {
+		rule, err := buildFilterRule(rm)
 		if err != nil {
-			return nil, fmt.Errorf("rules: %w", err)
+			return nil, fmt.Errorf("rules[%d]: %w", i, err)
 		}
-		for i, rm := range ruleMaps {
-			r, err := buildFilterRule(rm)
-			if err != nil {
-				return nil, fmt.Errorf("rules[%d]: %w", i, err)
-			}
-			if err := f.AddRule(r); err != nil {
-				return nil, fmt.Errorf("rules[%d]: %w", i, err)
-			}
+		if err := f.AddRule(rule); err != nil {
+			return nil, fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
-
 	return f, nil
 }
 
-var ruleMatchKeys = []string{
-	"proto", "not_proto",
-	"src_net", "not_src_net",
-	"dst_net", "not_dst_net",
-	"src_port", "not_src_port",
-	"dst_port", "not_dst_port",
-	"src_addr_port", "not_src_addr_port",
-	"dst_addr_port", "not_dst_addr_port",
-	"src_iface", "not_src_iface",
-	"dst_iface", "not_dst_iface",
-	"payload",
-}
-
 func buildFilterRule(cfg map[string]any) (*filter.Rule, error) {
-	allowed := append([]string{"name", "order", "action"}, ruleMatchKeys...)
-	if err := checkAllowedKeys(cfg, allowed...); err != nil {
-		return nil, err
-	}
-
+	r := newCfgReader(cfg)
 	var opts []filter.RuleOption
-
-	if name, ok, err := optString(cfg, "name"); err != nil {
-		return nil, err
-	} else if ok && name != "" {
-		opts = append(opts, filter.WithName(name))
-	}
-
-	if order, ok, err := optInt(cfg, "order"); err != nil {
-		return nil, err
-	} else if ok {
-		if order < 0 {
-			return nil, fmt.Errorf("order must be non-negative, got %d", order)
+	r.nonEmptyStr("name", func(s string) { opts = append(opts, filter.WithName(s)) })
+	r.intVal("order", func(n int) {
+		if n < 0 {
+			r.fail(fmt.Errorf("order must be non-negative, got %d", n))
+			return
 		}
-		opts = append(opts, filter.WithOrder(uint64(order)))
+		opts = append(opts, filter.WithOrder(uint64(n)))
+	})
+	if actStr := r.reqString("action"); actStr != "" {
+		act, err := filter.ParseAction(actStr)
+		if err != nil {
+			r.fail(err)
+		} else {
+			opts = append(opts, filter.WithAction(act))
+		}
 	}
-
-	actStr, ok, err := optString(cfg, "action")
-	if err != nil {
+	opts = append(opts, parseRuleMatchOptions(r)...)
+	if err := r.finish(); err != nil {
 		return nil, err
 	}
-	if !ok || actStr == "" {
-		return nil, fmt.Errorf("missing required field %q", "action")
-	}
-	act, err := filter.ParseAction(actStr)
-	if err != nil {
-		return nil, err
-	}
-	opts = append(opts, filter.WithAction(act))
-
-	matchOpts, err := parseRuleMatchOptions(cfg)
-	if err != nil {
-		return nil, err
-	}
-	opts = append(opts, matchOpts...)
-
 	return filter.NewRule(opts...)
 }
 
 func buildRouteMatcher(match map[string]any) (*filter.Rule, error) {
-	if err := checkAllowedKeys(match, ruleMatchKeys...); err != nil {
-		return nil, err
-	}
-	opts, err := parseRuleMatchOptions(match)
-	if err != nil {
+	r := newCfgReader(match)
+	opts := parseRuleMatchOptions(r)
+	if err := r.finish(); err != nil {
 		return nil, err
 	}
 	return filter.NewRule(opts...)
 }
 
-func parseRuleMatchOptions(cfg map[string]any) ([]filter.RuleOption, error) {
+type ruleMatcher struct {
+	key   string
+	parse func(key string, v any) ([]filter.RuleOption, error)
+}
+
+func mapRuleOpts[T any](vals []T, fn func(T) filter.RuleOption) []filter.RuleOption {
+	out := make([]filter.RuleOption, len(vals))
+	for i, v := range vals {
+		out[i] = fn(v)
+	}
+	return out
+}
+
+func listMatcher[T any](key string, parse func(string, any) ([]T, error), fn func(T) filter.RuleOption) ruleMatcher {
+	return ruleMatcher{
+		key: key,
+		parse: func(k string, v any) ([]filter.RuleOption, error) {
+			vals, err := parse(k, v)
+			if err != nil {
+				return nil, err
+			}
+			return mapRuleOpts(vals, fn), nil
+		},
+	}
+}
+
+var ruleMatchers = []ruleMatcher{
+	listMatcher("proto", parseProtoList, filter.WithProto),
+	listMatcher("not_proto", parseProtoList, filter.WithNotProto),
+	listMatcher("src_net", parseStringList, filter.WithSrcNet),
+	listMatcher("not_src_net", parseStringList, filter.WithNotSrcNet),
+	listMatcher("dst_net", parseStringList, filter.WithDstNet),
+	listMatcher("not_dst_net", parseStringList, filter.WithNotDstNet),
+	listMatcher("src_port", parsePortList, filter.WithSrcPort),
+	listMatcher("not_src_port", parsePortList, filter.WithNotSrcPort),
+	listMatcher("dst_port", parsePortList, filter.WithDstPort),
+	listMatcher("not_dst_port", parsePortList, filter.WithNotDstPort),
+	listMatcher("src_addr_port", parseStringList, filter.WithSrcAddrPort),
+	listMatcher("not_src_addr_port", parseStringList, filter.WithNotSrcAddrPort),
+	listMatcher("dst_addr_port", parseStringList, filter.WithDstAddrPort),
+	listMatcher("not_dst_addr_port", parseStringList, filter.WithNotDstAddrPort),
+	listMatcher("src_iface", parseStringList, filter.WithSrcIface),
+	listMatcher("not_src_iface", parseStringList, filter.WithNotSrcIface),
+	listMatcher("dst_iface", parseStringList, filter.WithDstIface),
+	listMatcher("not_dst_iface", parseStringList, filter.WithNotDstIface),
+}
+
+func parseRuleMatchOptions(r *cfgReader) []filter.RuleOption {
 	var opts []filter.RuleOption
-
-	addProtos := func(key string, fn func(proto.Proto) filter.RuleOption) error {
-		vals, ok, err := optProtoList(cfg, key)
-		if err != nil || !ok {
-			return err
-		}
-		for _, p := range vals {
-			opts = append(opts, fn(p))
-		}
-		return nil
+	for _, m := range ruleMatchers {
+		r.raw(m.key, func(v any) error {
+			parsed, err := m.parse(m.key, v)
+			if err != nil {
+				return err
+			}
+			opts = append(opts, parsed...)
+			return nil
+		})
 	}
-
-	addStrings := func(key string, fn func(string) filter.RuleOption) error {
-		vals, ok, err := optStringList(cfg, key)
-		if err != nil || !ok {
-			return err
-		}
-		for _, s := range vals {
-			opts = append(opts, fn(s))
-		}
-		return nil
-	}
-
-	addPorts := func(key string, fn func(uint16) filter.RuleOption) error {
-		vals, ok, err := optPortList(cfg, key)
-		if err != nil || !ok {
-			return err
-		}
-		for _, p := range vals {
-			opts = append(opts, fn(p))
-		}
-		return nil
-	}
-
-	if err := addProtos("proto", filter.WithProto); err != nil {
-		return nil, err
-	}
-	if err := addProtos("not_proto", filter.WithNotProto); err != nil {
-		return nil, err
-	}
-	if err := addStrings("src_net", filter.WithSrcNet); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_src_net", filter.WithNotSrcNet); err != nil {
-		return nil, err
-	}
-	if err := addStrings("dst_net", filter.WithDstNet); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_dst_net", filter.WithNotDstNet); err != nil {
-		return nil, err
-	}
-	if err := addPorts("src_port", filter.WithSrcPort); err != nil {
-		return nil, err
-	}
-	if err := addPorts("not_src_port", filter.WithNotSrcPort); err != nil {
-		return nil, err
-	}
-	if err := addPorts("dst_port", filter.WithDstPort); err != nil {
-		return nil, err
-	}
-	if err := addPorts("not_dst_port", filter.WithNotDstPort); err != nil {
-		return nil, err
-	}
-	if err := addStrings("src_addr_port", filter.WithSrcAddrPort); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_src_addr_port", filter.WithNotSrcAddrPort); err != nil {
-		return nil, err
-	}
-	if err := addStrings("dst_addr_port", filter.WithDstAddrPort); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_dst_addr_port", filter.WithNotDstAddrPort); err != nil {
-		return nil, err
-	}
-	if err := addStrings("src_iface", filter.WithSrcIface); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_src_iface", filter.WithNotSrcIface); err != nil {
-		return nil, err
-	}
-	if err := addStrings("dst_iface", filter.WithDstIface); err != nil {
-		return nil, err
-	}
-	if err := addStrings("not_dst_iface", filter.WithNotDstIface); err != nil {
-		return nil, err
-	}
-
-	if payload, ok, err := optString(cfg, "payload"); err != nil {
-		return nil, err
-	} else if ok && payload != "" {
-		opts = append(opts, filter.WithPayload(payload))
-	}
-
-	return opts, nil
+	r.nonEmptyStr("payload", func(s string) { opts = append(opts, filter.WithPayload(s)) })
+	return opts
 }
 
-func checkAllowedKeys(cfg map[string]any, allowed ...string) error {
-	if len(cfg) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(allowed))
-	for _, k := range allowed {
-		set[k] = true
-	}
-	for _, k := range slices.Sorted(maps.Keys(cfg)) {
-		if !set[k] {
-			return fmt.Errorf("unknown config key %q", k)
-		}
-	}
-	return nil
+// cfgReader parses keys from a module config map with sticky error handling
+// and tracks every key inspected so finish() can reject unknown keys.
+type cfgReader struct {
+	cfg  map[string]any
+	seen map[string]bool
+	err  error
 }
 
-func optString(cfg map[string]any, key string) (string, bool, error) {
-	v, ok := cfg[key]
+func newCfgReader(cfg map[string]any) *cfgReader {
+	return &cfgReader{
+		cfg:  cfg,
+		seen: make(map[string]bool, len(cfg)),
+	}
+}
+
+func (r *cfgReader) fail(err error) {
+	if r.err == nil {
+		r.err = err
+	}
+}
+
+func (r *cfgReader) lookup(key string) (any, bool) {
+	r.seen[key] = true
+	if r.err != nil {
+		return nil, false
+	}
+	v, ok := r.cfg[key]
 	if !ok || v == nil {
-		return "", false, nil
+		return nil, false
+	}
+	return v, true
+}
+
+func (r *cfgReader) reqString(key string) string {
+	v, ok := r.lookup(key)
+	if r.err != nil {
+		return ""
+	}
+	if !ok {
+		r.fail(fmt.Errorf("missing required field %q", key))
+		return ""
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", false, fmt.Errorf("%s must be a string, got %T", key, v)
+		r.fail(fmt.Errorf("%s must be a string, got %T", key, v))
+		return ""
 	}
-	return s, true, nil
+	if s == "" {
+		r.fail(fmt.Errorf("missing required field %q", key))
+		return ""
+	}
+	return s
 }
 
-func optBool(cfg map[string]any, key string) (bool, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return false, false, nil
+func (r *cfgReader) str(key string, apply func(string)) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return
+	}
+	s, ok := v.(string)
+	if !ok {
+		r.fail(fmt.Errorf("%s must be a string, got %T", key, v))
+		return
+	}
+	apply(s)
+}
+
+func (r *cfgReader) nonEmptyStr(key string, apply func(string)) {
+	r.str(key, func(s string) {
+		if s != "" {
+			apply(s)
+		}
+	})
+}
+
+func (r *cfgReader) boolVal(key string, apply func(bool)) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return
 	}
 	b, ok := v.(bool)
 	if !ok {
-		return false, false, fmt.Errorf("%s must be a bool, got %T", key, v)
+		r.fail(fmt.Errorf("%s must be a bool, got %T", key, v))
+		return
 	}
-	return b, true, nil
+	apply(b)
 }
 
-func optInt(cfg map[string]any, key string) (int, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return 0, false, nil
+func (r *cfgReader) intVal(key string, apply func(int)) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return
 	}
 	n, err := conv.ToInt(v)
 	if err != nil {
-		return 0, false, fmt.Errorf("%s: %w", key, err)
+		r.fail(fmt.Errorf("%s: %w", key, err))
+		return
 	}
-	return n, true, nil
+	apply(n)
 }
 
-func optDuration(cfg map[string]any, key string) (time.Duration, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return 0, false, nil
+func (r *cfgReader) duration(key string, apply func(time.Duration)) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return
 	}
 	switch d := v.(type) {
 	case time.Duration:
-		return d, true, nil
+		apply(d)
 	case string:
 		parsed, err := time.ParseDuration(d)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s: invalid duration %q: %w", key, d, err)
+			r.fail(fmt.Errorf("%s: invalid duration %q: %w", key, d, err))
+			return
 		}
-		return parsed, true, nil
-	case int, int64, float64:
-		secs, err := toFloat64(v)
-		if err != nil {
-			return 0, false, fmt.Errorf("%s: %w", key, err)
-		}
-		return time.Duration(secs * float64(time.Second)), true, nil
+		apply(parsed)
+	case int:
+		apply(time.Duration(float64(d) * float64(time.Second)))
+	case int64:
+		apply(time.Duration(float64(d) * float64(time.Second)))
+	case float64:
+		apply(time.Duration(d * float64(time.Second)))
 	default:
-		return 0, false, fmt.Errorf("%s must be a duration string or seconds, got %T", key, v)
+		r.fail(fmt.Errorf("%s must be a duration string or seconds, got %T", key, v))
 	}
 }
 
-func toFloat64(v any) (float64, error) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), nil
-	case int64:
-		return float64(n), nil
-	case float64:
-		return n, nil
-	default:
-		return 0, fmt.Errorf("must be numeric, got %T", v)
+func (r *cfgReader) raw(key string, apply func(any) error) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return
 	}
+	if err := apply(v); err != nil {
+		r.fail(err)
+	}
+}
+
+func (r *cfgReader) finish() error {
+	for _, k := range slices.Sorted(maps.Keys(r.cfg)) {
+		if !r.seen[k] {
+			return fmt.Errorf("unknown config key %q", k)
+		}
+	}
+	return r.err
 }
 
 func parseHookCaps(cfg map[string]any) (hook.Capability, bool, error) {
-	if len(cfg) == 0 {
+	v, ok := cfg["caps"]
+	if !ok || v == nil {
 		return hook.CapAll, false, nil
 	}
-	names, ok, err := optStringList(cfg, "caps")
+	names, err := parseStringList("caps", v)
 	if err != nil {
 		return hook.CapNone, false, err
-	}
-	if !ok {
-		return hook.CapAll, false, nil
 	}
 	var caps hook.Capability
 	for i, name := range names {
@@ -885,31 +620,6 @@ func parseHookCaps(cfg map[string]any) (hook.Capability, bool, error) {
 		caps |= c
 	}
 	return caps, true, nil
-}
-
-func optStringList(cfg map[string]any, key string) ([]string, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return nil, false, nil
-	}
-	switch val := v.(type) {
-	case string:
-		return []string{val}, true, nil
-	case []string:
-		return val, true, nil
-	case []any:
-		out := make([]string, len(val))
-		for i, elem := range val {
-			s, ok := elem.(string)
-			if !ok {
-				return nil, false, fmt.Errorf("%s[%d] must be a string, got %T", key, i, elem)
-			}
-			out[i] = s
-		}
-		return out, true, nil
-	default:
-		return nil, false, fmt.Errorf("%s must be a string or list of strings, got %T", key, v)
-	}
 }
 
 func parseListOrSingle[T any](v any, key string, parseOne func(any) (T, error)) ([]T, error) {
@@ -931,11 +641,28 @@ func parseListOrSingle[T any](v any, key string, parseOne func(any) (T, error)) 
 	return []T{parsed}, nil
 }
 
-func optPortList(cfg map[string]any, key string) ([]uint16, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return nil, false, nil
+func parseStringList(key string, v any) ([]string, error) {
+	switch val := v.(type) {
+	case string:
+		return []string{val}, nil
+	case []string:
+		return val, nil
+	case []any:
+		out := make([]string, len(val))
+		for i, elem := range val {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s[%d] must be a string, got %T", key, i, elem)
+			}
+			out[i] = s
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s must be a string or list of strings, got %T", key, v)
 	}
+}
+
+func parsePortList(key string, v any) ([]uint16, error) {
 	parseOne := func(elem any) (uint16, error) {
 		n, err := conv.ToInt(elem)
 		if err != nil {
@@ -949,31 +676,23 @@ func optPortList(cfg map[string]any, key string) ([]uint16, bool, error) {
 
 	switch val := v.(type) {
 	case []uint16:
-		return val, true, nil
+		return val, nil
 	case []int:
 		out := make([]uint16, len(val))
 		for i, n := range val {
 			p, err := parseOne(n)
 			if err != nil {
-				return nil, false, fmt.Errorf("%s[%d]: %w", key, i, err)
+				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
 			}
 			out[i] = p
 		}
-		return out, true, nil
+		return out, nil
 	default:
-		out, err := parseListOrSingle(val, key, parseOne)
-		if err != nil {
-			return nil, false, err
-		}
-		return out, true, nil
+		return parseListOrSingle(val, key, parseOne)
 	}
 }
 
-func optProtoList(cfg map[string]any, key string) ([]proto.Proto, bool, error) {
-	v, ok := cfg[key]
-	if !ok || v == nil {
-		return nil, false, nil
-	}
+func parseProtoList(key string, v any) ([]proto.Proto, error) {
 	parseOne := func(elem any) (proto.Proto, error) {
 		switch p := elem.(type) {
 		case string:
@@ -995,17 +714,13 @@ func optProtoList(cfg map[string]any, key string) ([]proto.Proto, bool, error) {
 		for i, s := range val {
 			p, err := proto.Parse(s)
 			if err != nil {
-				return nil, false, fmt.Errorf("%s[%d]: %w", key, i, err)
+				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
 			}
 			out[i] = p
 		}
-		return out, true, nil
+		return out, nil
 	default:
-		out, err := parseListOrSingle(val, key, parseOne)
-		if err != nil {
-			return nil, false, err
-		}
-		return out, true, nil
+		return parseListOrSingle(val, key, parseOne)
 	}
 }
 

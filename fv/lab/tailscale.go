@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -57,10 +57,7 @@ type Headscale struct {
 	serverAddr string
 	port       int
 	configPath string
-	pidFile    string
-
-	mu      sync.Mutex
-	stopped bool
+	proc       managedProcess
 }
 
 // InstallHeadscale installs the headscale package inside an Alpine-based Node if not already present.
@@ -103,28 +100,17 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 
 	configYAML := buildHeadscaleConfig(cfg, socketPath)
 
-	startScript := fmt.Sprintf(
-		"mkdir -p /etc/headscale /var/lib/headscale /var/run/headscale /var/log && "+
-			"rm -f %s %s %s /var/lib/headscale/db.sqlite* && "+
-			"cat <<'EOF' > %s\n%sEOF\n"+
-			"headscale -c %s serve > %s 2>&1 &\n"+
-			"echo $! > %s\n"+
-			"for i in $(seq 1 100); do "+
-			"  if [ -S %s ] && headscale -c %s users list >/dev/null 2>&1; then exit 0; fi; "+
-			"  if ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
-			"  sleep 0.05; "+
-			"done; "+
-			"cat %s >&2; exit 1",
-		pidFile, socketPath, logFile,
-		configPath, configYAML,
-		configPath, logFile,
-		pidFile,
-		socketPath, configPath,
-		pidFile, logFile,
-		logFile,
-	)
-
-	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
+	if out, err := n.startDaemon(ctx, daemonSpec{
+		mkdirs:     []string{"/etc/headscale", "/var/lib/headscale", "/var/run/headscale", "/var/log"},
+		cleanPaths: []string{pidFile, socketPath, logFile, "/var/lib/headscale/db.sqlite*"},
+		configPath: configPath,
+		configBody: configYAML,
+		cmdStr:     fmt.Sprintf("headscale -c %s serve", configPath),
+		logPath:    logFile,
+		pidPath:    pidFile,
+		readyCheck: fmt.Sprintf("[ -S %s ] && headscale -c %s users list >/dev/null 2>&1", socketPath, configPath),
+		pollSleep:  "0.05",
+	}); err != nil {
 		return nil, fmt.Errorf("start headscale on %s: %w (output: %s)", n.Name, err, out)
 	}
 
@@ -133,7 +119,7 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 		serverAddr: cfg.serverAddr,
 		port:       cfg.port,
 		configPath: configPath,
-		pidFile:    pidFile,
+		proc:       n.newManagedProcess("headscale", pidFile, "TERM", "0.05"),
 	}
 
 	n.onCleanup(func(cleanupCtx context.Context) {
@@ -213,31 +199,14 @@ func (h *Headscale) CreateAuthKey(ctx context.Context, username string) (string,
 
 // Stop gracefully terminates the Headscale server inside the Node.
 func (h *Headscale) Stop(ctx context.Context) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if h.stopped {
-		return nil
-	}
-
-	if err := h.node.stopPIDFile(ctx, h.pidFile, "TERM", 50, "0.05"); err != nil {
-		return fmt.Errorf("stop headscale on %s: %w", h.node.Name, err)
-	}
-
-	h.stopped = true
-	return nil
+	return h.proc.stop(ctx)
 }
 
 func defaultNodeIP(n *Node) string {
 	if len(n.IPs) == 0 {
 		return "127.0.0.1"
 	}
-	keys := make([]string, 0, len(n.IPs))
-	for k := range n.IPs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return n.IPs[keys[0]]
+	return n.IPs[slices.Sorted(maps.Keys(n.IPs))[0]]
 }
 
 func buildHeadscaleConfig(cfg *headscaleConfig, socketPath string) string {
@@ -386,11 +355,8 @@ type TailscaleStatus struct {
 type Tailscale struct {
 	node       *Node
 	socketPath string
-	pidFile    string
 	IPv4Addr   string
-
-	mu      sync.Mutex
-	stopped bool
+	proc       managedProcess
 }
 
 // InstallTailscale installs the tailscale package inside an Alpine-based Node if not already present.
@@ -427,34 +393,22 @@ func (n *Node) StartTailscale(ctx context.Context, opts ...TailscaleOption) (*Ta
 	pidFile := "/var/run/tailscaled.pid"
 	logFile := "/var/log/tailscaled.log"
 
-	startScript := fmt.Sprintf(
-		"mkdir -p %s /var/run/tailscale /var/log && "+
-			"rm -f %s %s %s\n"+
-			"tailscaled --statedir=%s --socket=%s --tun=%s --port=%d > %s 2>&1 &\n"+
-			"echo $! > %s\n"+
-			"for i in $(seq 1 100); do "+
-			"  if [ -S %s ]; then exit 0; fi; "+
-			"  if ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
-			"  sleep 0.05; "+
-			"done; "+
-			"cat %s >&2; exit 1",
-		stateDir,
-		pidFile, socketPath, logFile,
-		stateDir, socketPath, cfg.iface, cfg.port, logFile,
-		pidFile,
-		socketPath,
-		pidFile, logFile,
-		logFile,
-	)
-
-	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
+	if out, err := n.startDaemon(ctx, daemonSpec{
+		mkdirs:     []string{stateDir, "/var/run/tailscale", "/var/log"},
+		cleanPaths: []string{pidFile, socketPath, logFile},
+		cmdStr:     fmt.Sprintf("tailscaled --statedir=%s --socket=%s --tun=%s --port=%d", stateDir, socketPath, cfg.iface, cfg.port),
+		logPath:    logFile,
+		pidPath:    pidFile,
+		readyCheck: fmt.Sprintf("[ -S %s ]", socketPath),
+		pollSleep:  "0.05",
+	}); err != nil {
 		return nil, fmt.Errorf("start tailscaled on %s: %w (output: %s)", n.Name, err, out)
 	}
 
 	ts := &Tailscale{
 		node:       n,
 		socketPath: socketPath,
-		pidFile:    pidFile,
+		proc:       n.newManagedProcess("tailscaled", pidFile, "TERM", "0.05"),
 	}
 
 	n.onCleanup(func(cleanupCtx context.Context) {
@@ -588,17 +542,5 @@ func (t *Tailscale) Ping(ctx context.Context, target string, count int) (string,
 
 // Stop gracefully terminates the tailscaled daemon inside the Node.
 func (t *Tailscale) Stop(ctx context.Context) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if t.stopped {
-		return nil
-	}
-
-	if err := t.node.stopPIDFile(ctx, t.pidFile, "TERM", 50, "0.05"); err != nil {
-		return fmt.Errorf("stop tailscaled on %s: %w", t.node.Name, err)
-	}
-
-	t.stopped = true
-	return nil
+	return t.proc.stop(ctx)
 }

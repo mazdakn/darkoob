@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 )
 
 // SuricataOption configures a Suricata instance started on a Node.
@@ -60,12 +59,9 @@ type SuricataEVEEvent struct {
 
 // Suricata represents a running or stopped Suricata IDS/IPS instance inside a Node.
 type Suricata struct {
-	node    *Node
-	logDir  string
-	pidFile string
-
-	mu      sync.Mutex
-	stopped bool
+	node   *Node
+	logDir string
+	proc   managedProcess
 }
 
 // InstallSuricata installs the suricata package inside an Alpine-based Node if it is not already present.
@@ -123,34 +119,25 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 	}
 
 	cmdStr := strings.Join(args, " ")
-	startScript := fmt.Sprintf(
-		"mkdir -p %s /etc/suricata/rules /var/run/suricata && "+
-			"rm -f %s %s/fast.log %s/eve.json %s && "+
-			"cat <<'EOF' > %s\n%sEOF\n"+
-			"%s && "+
-			"for i in $(seq 1 100); do "+
-			"  if grep -qi 'engine started' %s 2>/dev/null; then exit 0; fi; "+
-			"  if [ -f %s ] && ! kill -0 $(cat %s) 2>/dev/null; then cat %s >&2; exit 1; fi; "+
-			"  sleep 0.05; "+
-			"done; "+
-			"cat %s >&2; exit 1",
-		logDir,
-		pidFile, logDir, logDir, logFile,
-		rulesFile, rulesContent,
-		cmdStr,
-		logFile,
-		pidFile, pidFile, logFile,
-		logFile,
-	)
-
-	if out, err := n.Exec(ctx, []string{"sh", "-c", startScript}); err != nil {
+	if out, err := n.startDaemon(ctx, daemonSpec{
+		mkdirs:     []string{logDir, "/etc/suricata/rules", "/var/run/suricata"},
+		cleanPaths: []string{pidFile, logDir + "/fast.log", logDir + "/eve.json", logFile},
+		configPath: rulesFile,
+		configBody: rulesContent,
+		cmdStr:     cmdStr,
+		selfDaemon: true,
+		logPath:    logFile,
+		pidPath:    pidFile,
+		readyCheck: fmt.Sprintf("grep -qi 'engine started' %s 2>/dev/null", logFile),
+		pollSleep:  "0.05",
+	}); err != nil {
 		return nil, fmt.Errorf("start suricata (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
 	}
 
 	s := &Suricata{
-		node:    n,
-		logDir:  logDir,
-		pidFile: pidFile,
+		node:   n,
+		logDir: logDir,
+		proc:   n.newManagedProcess("suricata", pidFile, "TERM", "0.05"),
 	}
 
 	n.onCleanup(func(cleanupCtx context.Context) {
@@ -162,19 +149,7 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 
 // Stop gracefully stops the Suricata daemon inside the Node and waits for it to flush logs.
 func (s *Suricata) Stop(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.stopped {
-		return nil
-	}
-
-	if err := s.node.stopPIDFile(ctx, s.pidFile, "TERM", 50, "0.05"); err != nil {
-		return fmt.Errorf("stop suricata on %s: %w", s.node.Name, err)
-	}
-
-	s.stopped = true
-	return nil
+	return s.proc.stop(ctx)
 }
 
 // FastLog stops Suricata (if still running) to flush buffered output and returns the contents of fast.log.
