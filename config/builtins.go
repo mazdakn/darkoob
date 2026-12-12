@@ -10,7 +10,6 @@ import (
 
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
-	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
 	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/pcap"
@@ -36,7 +35,6 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterTransform("echo", buildEchoTransform)
 	_ = r.RegisterTransform("passthrough", buildPassthroughTransform)
 	_ = r.RegisterHook("starlark", buildStarlarkHook)
-	_ = r.RegisterHook("wasm", buildWasmHook)
 }
 
 func rejectUnsupportedHooks(ctx BuildContext) error {
@@ -288,29 +286,6 @@ func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.
 		return nil, err
 	}
 	return starlarkhook.New(opts...)
-}
-
-func buildWasmHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {
-	r := newCfgReader(cfg)
-	opts := []wasmhook.Option{
-		wasmhook.WithName(name),
-		wasmhook.WithLogger(ctx.Logger),
-	}
-	r.str("file", func(s string) { opts = append(opts, wasmhook.WithFile(s)) })
-	r.str("entry", func(s string) { opts = append(opts, wasmhook.WithEntry(s)) })
-	r.duration("timeout", func(d time.Duration) { opts = append(opts, wasmhook.WithTimeout(d)) })
-	r.intVal("memory_limit_pages", func(n int) {
-		if n < 0 || uint64(n) > math.MaxUint32 {
-			r.fail(fmt.Errorf("memory_limit_pages must be in [0, %d], got %d", uint32(math.MaxUint32), n))
-			return
-		}
-		opts = append(opts, wasmhook.WithMemoryLimitPages(uint32(n)))
-	})
-	r.intVal("max_pool_size", func(n int) { opts = append(opts, wasmhook.WithMaxPoolSize(n)) })
-	if err := r.finish(); err != nil {
-		return nil, err
-	}
-	return wasmhook.New(opts...)
 }
 
 func buildFilterTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {

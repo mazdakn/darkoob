@@ -4,7 +4,6 @@ go 1.27.4
 
 require (
 	github.com/spf13/cobra v1.10.2
-	github.com/tetratelabs/wazero v1.12.0
 	go.starlark.net v0.0.0-20261130202016-9e0f10d6a215
 	golang.org/x/sys v0.44.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee

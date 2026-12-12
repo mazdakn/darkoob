@@ -1,6 +1,6 @@
 // Package passthrough provides a no-op module.Transformer that connects input
-// to output unchanged while optionally running generic hooks (Starlark, Wasm,
-// or Go functions) on every packet.
+// to output unchanged while optionally running generic hooks (Starlark or Go
+// functions) on every packet.
 package passthrough
 
 import (

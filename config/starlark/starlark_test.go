@@ -263,13 +263,13 @@ bad = c.reply
 	})
 }
 
-func TestUDPServerStarlarkAndWasmHooksEndToEnd(t *testing.T) {
+func TestUDPServerStarlarkHooksEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	starHookPath := filepath.Join(dir, "accept.star")
-	wasmHookPath := filepath.Join(dir, "gate.wasm")
+	gateHookPath := filepath.Join(dir, "gate.star")
 	pipelinePath := filepath.Join(dir, "pipeline.star")
 
-	// Starlark hook: requires payload starting with "HELLO" and attaches client_tier="gold".
+	// Starlark hook 1: requires payload starting with "HELLO" and attaches client_tier="gold".
 	starHookSrc := `
 def hook(ctx):
     if ctx.event != "client_accept" or ctx.module != "edge":
@@ -283,15 +283,21 @@ def hook(ctx):
 		t.Fatalf("write accept.star: %v", err)
 	}
 
-	// Minimal Wasm hook: denies if payload byte[5] == '!' (i.e. "HELLO!"), otherwise sets meta "wasm_ok"="1".
-	wasmBytes := buildMinimalWasmClientHook()
-	if err := os.WriteFile(wasmHookPath, wasmBytes, 0o600); err != nil {
-		t.Fatalf("write gate.wasm: %v", err)
+	// Starlark hook 2: denies if payload == "HELLO!", otherwise sets meta "gate_ok"="1".
+	gateHookSrc := `
+def hook(ctx):
+    if ctx.payload == "HELLO!":
+        return DENY
+    ctx.set_meta("gate_ok", "1")
+    return ALLOW
+`
+	if err := os.WriteFile(gateHookPath, []byte(gateHookSrc), 0o600); err != nil {
+		t.Fatalf("write gate.star: %v", err)
 	}
 
 	pipelineSrc := `
 auth = hook.starlark("auth", file = "accept.star", max_steps = 50000)
-gate = hook.wasm("gate", file = "gate.wasm", timeout = "100ms")
+gate = hook.starlark("gate", file = "gate.star")
 
 edge = io.udp_server(
     "edge",
@@ -316,9 +322,9 @@ fmt = transform.passthrough(
         "packet": hook.inline("starlark", code = """
 def hook(ctx):
     tier = ctx.get_meta("client_tier", "none")
-    w = ctx.get_meta("wasm_ok", "0")
+    g = ctx.get_meta("gate_ok", "0")
     inl = ctx.get_meta("inline", "no")
-    ctx.payload = str(tier) + ":" + str(w) + ":" + str(inl) + ":" + ctx.payload
+    ctx.payload = str(tier) + ":" + str(g) + ":" + str(inl) + ":" + ctx.payload
     return ALLOW
 """),
     },
@@ -357,7 +363,7 @@ chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 	defer func() { _ = c1.Close() }()
 	_, _ = c1.WriteToUDPAddrPort([]byte("BAD"), srv.Addr())
 
-	// Client 2: passes Starlark hook, rejected by Wasm hook ("HELLO!").
+	// Client 2: passes first hook, rejected by second hook ("HELLO!").
 	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	defer func() { _ = c2.Close() }()
 	_, _ = c2.WriteToUDPAddrPort([]byte("HELLO!"), srv.Addr())
@@ -397,10 +403,10 @@ chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 		t.Fatalf("c2 unexpectedly received reply %q", buf[:n])
 	}
 
-	// Path traversal in hook.wasm / hook.inline must be rejected.
+	// Path traversal in hook.starlark / hook.inline must be rejected.
 	badPath := filepath.Join(dir, "bad_hook.star")
 	badSrc := `
-h = hook.wasm("bad", file = "../escape.wasm")
+h = hook.starlark("bad", file = "../escape.star")
 edge = io.udp_server("edge", listen = "127.0.0.1:0", hooks = {"client_accept": h})
 chain("c", input = edge, output = edge.reply)
 `
@@ -412,10 +418,10 @@ chain("c", input = edge, output = edge.reply)
 	}
 }
 
-func TestPassthroughStarlarkAndWasmHooksEndToEnd(t *testing.T) {
+func TestPassthroughStarlarkHooksEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	starHookPath := filepath.Join(dir, "pkt.star")
-	wasmHookPath := filepath.Join(dir, "pkt.wasm")
+	suffixHookPath := filepath.Join(dir, "suffix.star")
 	pipelinePath := filepath.Join(dir, "pipeline.star")
 
 	starHookSrc := `
@@ -428,23 +434,28 @@ def hook(ctx):
     ctx.dst = src
     return ALLOW
 `
+	suffixHookSrc := `
+def hook(ctx):
+    ctx.payload = ctx.payload + "!"
+    return ALLOW
+`
 	if err := os.WriteFile(starHookPath, []byte(starHookSrc), 0o600); err != nil {
 		t.Fatalf("write pkt.star: %v", err)
 	}
-	if err := os.WriteFile(wasmHookPath, buildMinimalWasmPayloadAppendHook(), 0o600); err != nil {
-		t.Fatalf("write pkt.wasm: %v", err)
+	if err := os.WriteFile(suffixHookPath, []byte(suffixHookSrc), 0o600); err != nil {
+		t.Fatalf("write suffix.star: %v", err)
 	}
 
 	pipelineSrc := `
 edge = io.udp_server("edge", listen = "127.0.0.1:0", workers = 4)
 
 star_pkt = hook.starlark("star_pkt", file = "pkt.star")
-wasm_pkt = hook.wasm("wasm_pkt", file = "pkt.wasm", timeout = "100ms")
+suffix_pkt = hook.starlark("suffix_pkt", file = "suffix.star")
 
 pt = transform.passthrough(
     "bridge",
     hooks = {
-        "packet": [star_pkt, wasm_pkt],
+        "packet": [star_pkt, suffix_pkt],
     },
 )
 
@@ -578,212 +589,6 @@ chain("c", input = edge, transforms = [pt], output = edge.reply)
 	if stats.Errors != 1 || stats.PacketsOut != 1 {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
-}
-
-// buildMinimalWasmPayloadAppendHook reads "payload", appends '!', writes it
-// back with darkoob.set_field, and returns 0 (Allow).
-func buildMinimalWasmPayloadAppendHook() []byte {
-	uleb := func(v uint32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if v != 0 {
-				b |= 0x80
-			}
-			out = append(out, b)
-			if v == 0 {
-				return out
-			}
-		}
-	}
-	sleb := func(v int32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
-				out = append(out, b)
-				return out
-			}
-			out = append(out, b|0x80)
-		}
-	}
-	sec := func(id byte, payload []byte) []byte {
-		out := append([]byte{id}, uleb(uint32(len(payload)))...)
-		return append(out, payload...)
-	}
-	wstr := func(s string) []byte {
-		return append(uleb(uint32(len(s))), s...)
-	}
-
-	var mod []byte
-	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
-	typeSec := []byte{
-		2,
-		0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
-		0x60, 0, 1, 0x7f,
-	}
-	mod = append(mod, sec(1, typeSec)...)
-
-	var impSec []byte
-	impSec = append(impSec, 2)
-	for _, fn := range []string{"get_field", "set_field"} {
-		impSec = append(impSec, wstr("darkoob")...)
-		impSec = append(impSec, wstr(fn)...)
-		impSec = append(impSec, 0x00, 0x00)
-	}
-	mod = append(mod, sec(2, impSec)...)
-	mod = append(mod, sec(3, []byte{1, 1})...)
-	mod = append(mod, sec(5, []byte{1, 0, 1})...)
-
-	var expSec []byte
-	expSec = append(expSec, 2)
-	expSec = append(expSec, wstr("memory")...)
-	expSec = append(expSec, 0x02, 0x00)
-	expSec = append(expSec, wstr("hook")...)
-	expSec = append(expSec, 0x00, 0x02)
-	mod = append(mod, sec(7, expSec)...)
-
-	var body []byte
-	body = append(body, 0x01, 0x01, 0x7f) // local 0 = n
-	body = append(body, 0x41, 0, 0x41, 7, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x10, 0x00, 0x21, 0x00) // n = get_field("payload", 256, 256)
-
-	// mem[256+n] = '!'
-	body = append(body, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x20, 0x00, 0x6a, 0x41)
-	body = append(body, sleb('!')...)
-	body = append(body, 0x3a, 0x00, 0x00)
-
-	// set_field("payload", 256, n+1)
-	body = append(body, 0x41, 0, 0x41, 7, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x20, 0x00, 0x41, 1, 0x6a, 0x10, 0x01, 0x1a)
-	body = append(body, 0x41, 0x00, 0x0b)
-
-	codeSec := append([]byte{1}, uleb(uint32(len(body)))...)
-	codeSec = append(codeSec, body...)
-	mod = append(mod, sec(10, codeSec)...)
-
-	var dataSec []byte
-	dataSec = append(dataSec, 1, 0x00, 0x41, 0x00, 0x0b)
-	dataSec = append(dataSec, wstr("payload")...)
-	mod = append(mod, sec(11, dataSec)...)
-	return mod
-}
-
-// buildMinimalWasmClientHook builds a Wasm hook that denies (-1) if
-// len(payload) >= 6 && payload[5] == '!', else sets meta "wasm_ok"="1" and returns 0.
-func buildMinimalWasmClientHook() []byte {
-	uleb := func(v uint32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if v != 0 {
-				b |= 0x80
-			}
-			out = append(out, b)
-			if v == 0 {
-				return out
-			}
-		}
-	}
-	sleb := func(v int32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
-				out = append(out, b)
-				return out
-			}
-			out = append(out, b|0x80)
-		}
-	}
-	sec := func(id byte, payload []byte) []byte {
-		out := append([]byte{id}, uleb(uint32(len(payload)))...)
-		return append(out, payload...)
-	}
-	wstr := func(s string) []byte {
-		return append(uleb(uint32(len(s))), s...)
-	}
-
-	var mod []byte
-	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
-	typeSec := []byte{
-		2,
-		0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
-		0x60, 0, 1, 0x7f,
-	}
-	mod = append(mod, sec(1, typeSec)...)
-
-	var impSec []byte
-	impSec = append(impSec, 2)
-	for _, fn := range []string{"get_field", "set_meta"} {
-		impSec = append(impSec, wstr("darkoob")...)
-		impSec = append(impSec, wstr(fn)...)
-		impSec = append(impSec, 0x00, 0x00)
-	}
-	mod = append(mod, sec(2, impSec)...)
-	mod = append(mod, sec(3, []byte{1, 1})...)
-	mod = append(mod, sec(5, []byte{1, 0, 1})...)
-
-	var expSec []byte
-	expSec = append(expSec, 2)
-	expSec = append(expSec, wstr("memory")...)
-	expSec = append(expSec, 0x02, 0x00)
-	expSec = append(expSec, wstr("hook")...)
-	expSec = append(expSec, 0x00, 0x02)
-	mod = append(mod, sec(7, expSec)...)
-
-	// Data offsets: 0="payload"(7), 16="wasm_ok"(7), 32="1"(1), 256=scratch
-	var body []byte
-	body = append(body, 0x01, 0x01, 0x7f) // local 0 = n
-	body = append(body, 0x41, 0, 0x41, 7, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x10, 0x00, 0x21, 0x00) // n = get_field("payload", 256, 256)
-
-	// if n >= 6 && mem[261] == '!' (0x21) -> return -1
-	body = append(body, 0x20, 0x00, 0x41, 6, 0x4e, 0x04, 0x40)
-	body = append(body, 0x41)
-	body = append(body, sleb(261)...)
-	body = append(body, 0x2d, 0x00, 0x00, 0x41)
-	body = append(body, sleb('!')...)
-	body = append(body, 0x46, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x0b)
-
-	// set_meta("wasm_ok", "1")
-	body = append(body, 0x41, 16, 0x41, 7, 0x41, 32, 0x41, 1, 0x10, 0x01, 0x1a)
-	body = append(body, 0x41, 0x00, 0x0b)
-
-	codeSec := append([]byte{1}, uleb(uint32(len(body)))...)
-	codeSec = append(codeSec, body...)
-	mod = append(mod, sec(10, codeSec)...)
-
-	var dataSec []byte
-	dataSec = append(dataSec, 3)
-	for _, seg := range []struct {
-		off int32
-		s   string
-	}{
-		{0, "payload"},
-		{16, "wasm_ok"},
-		{32, "1"},
-	} {
-		dataSec = append(dataSec, 0x00, 0x41)
-		dataSec = append(dataSec, sleb(seg.off)...)
-		dataSec = append(dataSec, 0x0b)
-		dataSec = append(dataSec, wstr(seg.s)...)
-	}
-	mod = append(mod, sec(11, dataSec)...)
-	return mod
 }
 
 func TestLoadAFPacketAndPCAPBuiltins(t *testing.T) {
@@ -950,7 +755,7 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 	t.Run("hook.module enforces sandboxed file paths", func(t *testing.T) {
 		for _, script := range []string{
 			`h = hook.module("h", "starlark", file = "../escape.star")`,
-			`h = hook.module("h", "wasm", file = "/etc/passwd")`,
+			`h = hook.module("h", "starlark", file = "/etc/passwd")`,
 			`h = hook.module("h", "starlark", file = "evil_link.star")`,
 		} {
 			p := filepath.Join(cfgDir, "mod_bad.star")
@@ -967,11 +772,10 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 	t.Run("Load without WithLoadDir rejects file paths across all hook forms", func(t *testing.T) {
 		cases := []string{
 			`h = hook.starlark("h", file = "/etc/passwd")`,
-			`h = hook.wasm("h", file = "/etc/passwd")`,
 			`h = hook.module("h", "starlark", file = "/etc/passwd")`,
 			`h = hook.inline("starlark", file = "/etc/passwd")`,
 			`h = {"type": "starlark", "file": "/etc/passwd"}`,
-			`h = {"type": "wasm", "config": {"file": "relative.wasm"}}`,
+			`h = {"type": "starlark", "config": {"file": "relative.star"}}`,
 		}
 		for _, decl := range cases {
 			src := decl + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\", hooks = {\"client_accept\": h})\nchain(\"c\", input = edge)\n"

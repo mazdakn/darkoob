@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
-	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -35,15 +32,6 @@ func (f *funcHook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, er
 
 func newTestHook(name string, fn func(context.Context, *hook.Context) (hook.Action, error)) hook.Hook {
 	return &funcHook{name: name, fn: fn}
-}
-
-func writeWasmFile(t testing.TB, raw []byte) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "hook.wasm")
-	if err := os.WriteFile(p, raw, 0o600); err != nil {
-		t.Fatalf("write wasm: %v", err)
-	}
-	return p
 }
 
 func TestServerReceiveAndReply(t *testing.T) {
@@ -305,65 +293,6 @@ def hook(ctx):
 	}
 }
 
-func TestServerClientAcceptWasmHook(t *testing.T) {
-	// Minimal Wasm hook: denies if first payload byte == 'X', otherwise sets meta "gate"="wasm" and allows.
-	wh, err := wasmhook.New(
-		wasmhook.WithName("wasm-gate"),
-		wasmhook.WithFile(writeWasmFile(t, buildRejectXWasmHook())),
-	)
-	if err != nil {
-		t.Fatalf("wasmhook.New: %v", err)
-	}
-
-	srv, err := udpserver.New(
-		udpserver.WithName("wasm-udp"),
-		udpserver.WithListenAddr("127.0.0.1:0"),
-		udpserver.WithHook(udpserver.EventClientAccept, wh),
-	)
-	if err != nil {
-		_ = wh.Close()
-		t.Fatalf("udpserver.New: %v", err)
-	}
-	defer func() { _ = srv.Close() }()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	gotCh := make(chan *packet.Packet, 4)
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
-			gotCh <- pkt
-			return nil
-		})
-	}()
-
-	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	defer func() { _ = c1.Close() }()
-	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	defer func() { _ = c2.Close() }()
-
-	_, _ = c1.WriteToUDPAddrPort([]byte("X-denied"), srv.Addr())
-	_, _ = c2.WriteToUDPAddrPort([]byte("ok-client"), srv.Addr())
-
-	select {
-	case p := <-gotCh:
-		if string(p.Payload) != "ok-client" {
-			t.Fatalf("payload = %q; want ok-client", p.Payload)
-		}
-		if v, ok := p.GetMeta("gate"); !ok || v != "wasm" {
-			t.Fatalf("meta[gate] = (%v, %v); want wasm", v, ok)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for packet")
-	}
-
-	cancel()
-	if err := <-errCh; err != nil {
-		t.Fatalf("Run error: %v", err)
-	}
-}
-
 func TestServerValidation(t *testing.T) {
 	if _, err := udpserver.New(); err == nil {
 		t.Error("New() without listen addr or conn expected error")
@@ -481,121 +410,6 @@ def hook(ctx):
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for multi-worker udpserver.Run to exit")
 	}
-}
-
-// buildRejectXWasmHook builds a self-contained Wasm hook module that reads
-// field "payload" into offset 256, denies (-1) if payload[0] == 'X', and
-// otherwise sets meta "gate" = "wasm" and returns 0.
-func buildRejectXWasmHook() []byte {
-	uleb := func(v uint32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if v != 0 {
-				b |= 0x80
-			}
-			out = append(out, b)
-			if v == 0 {
-				return out
-			}
-		}
-	}
-	sleb := func(v int32) []byte {
-		var out []byte
-		for {
-			b := byte(v & 0x7f)
-			v >>= 7
-			if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
-				out = append(out, b)
-				return out
-			}
-			out = append(out, b|0x80)
-		}
-	}
-	sec := func(id byte, payload []byte) []byte {
-		out := append([]byte{id}, uleb(uint32(len(payload)))...)
-		return append(out, payload...)
-	}
-	wstr := func(s string) []byte {
-		return append(uleb(uint32(len(s))), s...)
-	}
-
-	var mod []byte
-	mod = append(mod, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
-
-	// Types: 0=(i32,i32,i32,i32)->i32, 1=()->i32
-	typeSec := []byte{
-		2,
-		0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f,
-		0x60, 0, 1, 0x7f,
-	}
-	mod = append(mod, sec(1, typeSec)...)
-
-	// Imports: darkoob.get_field (func 0), darkoob.set_meta (func 1)
-	var impSec []byte
-	impSec = append(impSec, 2)
-	for _, fn := range []string{"get_field", "set_meta"} {
-		impSec = append(impSec, wstr("darkoob")...)
-		impSec = append(impSec, wstr(fn)...)
-		impSec = append(impSec, 0x00, 0x00)
-	}
-	mod = append(mod, sec(2, impSec)...)
-
-	// Defined func 2 -> type 1
-	mod = append(mod, sec(3, []byte{1, 1})...)
-	// Memory min=1
-	mod = append(mod, sec(5, []byte{1, 0, 1})...)
-
-	// Exports: memory + hook (func 2)
-	var expSec []byte
-	expSec = append(expSec, 2)
-	expSec = append(expSec, wstr("memory")...)
-	expSec = append(expSec, 0x02, 0x00)
-	expSec = append(expSec, wstr("hook")...)
-	expSec = append(expSec, 0x00, 0x02)
-	mod = append(mod, sec(7, expSec)...)
-
-	// Data offsets: 0="payload"(7), 16="gate"(4), 24="wasm"(4), 256=scratch
-	var body []byte
-	body = append(body, 0x01, 0x01, 0x7f) // local 0 = n
-	body = append(body, 0x41, 0, 0x41, 7, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x10, 0x00, 0x21, 0x00) // n = get_field("payload", 256, 256)
-
-	body = append(body, 0x20, 0x00, 0x41, 0x00, 0x4a, 0x04, 0x40) // if n > 0
-	body = append(body, 0x41)
-	body = append(body, sleb(256)...)
-	body = append(body, 0x2d, 0x00, 0x00, 0x41)
-	body = append(body, sleb('X')...)
-	body = append(body, 0x46, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x0b) // if mem[256]=='X' return -1
-
-	body = append(body, 0x41, 16, 0x41, 4, 0x41, 24, 0x41, 4, 0x10, 0x01, 0x1a) // set_meta("gate","wasm")
-	body = append(body, 0x41, 0x00, 0x0b)
-
-	codeSec := append([]byte{1}, uleb(uint32(len(body)))...)
-	codeSec = append(codeSec, body...)
-	mod = append(mod, sec(10, codeSec)...)
-
-	var dataSec []byte
-	dataSec = append(dataSec, 3)
-	for _, seg := range []struct {
-		off int32
-		s   string
-	}{
-		{0, "payload"},
-		{16, "gate"},
-		{24, "wasm"},
-	} {
-		dataSec = append(dataSec, 0x00, 0x41)
-		dataSec = append(dataSec, sleb(seg.off)...)
-		dataSec = append(dataSec, 0x0b)
-		dataSec = append(dataSec, wstr(seg.s)...)
-	}
-	mod = append(mod, sec(11, dataSec)...)
-	return mod
 }
 
 func TestServerMaxClientsAndRestartableRun(t *testing.T) {

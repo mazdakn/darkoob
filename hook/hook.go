@@ -9,7 +9,7 @@
 // allowlist). Individual hooks may be further attenuated with Restrict.
 //
 // Modules build a host-owned *Event with initial fields and metadata, invoke
-// registered hooks (Go functions, Starlark scripts, or WebAssembly modules) via
+// registered hooks (Go functions or Starlark scripts) via
 // Runner.Run, and inspect the resulting Action, changed fields, and metadata.
 // Hooks only receive a capability-scoped *Context and cannot perform operations
 // or access data outside their granted capabilities.
@@ -423,8 +423,8 @@ func (c *Context) DelMeta(key string) error {
 
 // Hook executes user-defined logic at a module lifecycle or event point.
 // Implementations must be safe for concurrent use if attached to modules that
-// fire hooks from multiple goroutines. Hooks that hold resources (such as a
-// WebAssembly runtime) may also implement io.Closer.
+// fire hooks from multiple goroutines. Hooks that hold resources may also
+// implement io.Closer.
 type Hook interface {
 	Name() string
 	Run(ctx context.Context, hctx *Context) (Action, error)

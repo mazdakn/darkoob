@@ -1,6 +1,6 @@
 # transform/passthrough
 
-Package `passthrough` provides a no-op `module.Transformer` that forwards packets unchanged by default, while supporting per-packet `"packet"` hooks (Starlark scripts, WebAssembly modules, or Go functions) to inspect, mutate, tag, or drop packets.
+Package `passthrough` provides a no-op `module.Transformer` that forwards packets unchanged by default, while supporting per-packet `"packet"` hooks (Starlark scripts or Go functions) to inspect, mutate, tag, or drop packets.
 
 ## How It Works
 
@@ -46,7 +46,7 @@ Package `passthrough` provides a no-op `module.Transformer` that forwards packet
   - Writing to an unlisted field fails immediately with `hook.ErrCapabilityDenied`.
   - When all hooks return `hook.Allow`, any fields modified via `Context.SetField` are validated and applied back onto `pkt` in write order, and metadata is synced back to `pkt.Meta`.
 - **Payload & size updates**: Updating `"payload"` automatically adjusts `pkt.Size` by the payload length delta (or sets it to `len(newPayload)` if `pkt.Size == 0`). Setting `"size"` explicitly overrides `pkt.Size`.
-- **Lifecycle & concurrency**: Implements `module.Transformer` and `io.Closer` (closing any closable hooks such as Wasm runtimes). Safe for concurrent use.
+- **Lifecycle & concurrency**: Implements `module.Transformer` and `io.Closer` (closing any closable hooks). Safe for concurrent use.
 
 ## Hook Context Fields
 

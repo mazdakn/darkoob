@@ -191,7 +191,6 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		Name: "hook",
 		Members: starlark.StringDict{
 			"starlark": starlark.NewBuiltin("hook.starlark", e.hookBuiltin("starlark")),
-			"wasm":     starlark.NewBuiltin("hook.wasm", e.hookBuiltin("wasm")),
 			"module":   starlark.NewBuiltin("hook.module", e.hookBuiltin("")),
 			"inline":   starlark.NewBuiltin("hook.inline", e.builtinInlineHook),
 		},
@@ -349,7 +348,7 @@ func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks 
 }
 
 func isFileAwareHookType(typeName string) bool {
-	return typeName == "starlark" || typeName == "wasm"
+	return typeName == "starlark"
 }
 
 func isPathWithinDir(dir, target string) bool {

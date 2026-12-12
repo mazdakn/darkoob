@@ -139,13 +139,12 @@ Flags (`darkoob proxy`):
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `hook` | Capability-based module hook abstraction (`Capability`, `EventSpec`, `Event`, `Context`, `Hook`, `Runner`) |
 | `hook/starlark` | Sandboxed Starlark hook runtime for any module event context |
-| `hook/wasm` | Pure-Go (`CGO_ENABLED=0`) WebAssembly hook runtime powered by `wazero` |
 | `module` | Core `Input`, `Transformer`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | [`transform/filter`](transform/filter/README.md) | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark, Wasm, or Go) |
+| [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark or Go) |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/pcap`](io/pcap/README.md) | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
 | [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
