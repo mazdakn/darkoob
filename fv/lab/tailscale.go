@@ -111,8 +111,8 @@ func (h *Headscale) URL() string {
 	return fmt.Sprintf("http://%s:%d", h.serverAddr, h.port)
 }
 
-// CreateUser creates a new user namespace in Headscale and returns its numeric user ID.
-func (h *Headscale) CreateUser(ctx context.Context, username string) (uint64, error) {
+// createUser creates a new user namespace in Headscale and returns its numeric user ID.
+func (h *Headscale) createUser(ctx context.Context, username string) (uint64, error) {
 	out, err := h.node.Exec(ctx, []string{
 		"headscale", "-c", h.configPath, "users", "create", username, "-o", "json",
 	})
@@ -132,8 +132,8 @@ func (h *Headscale) CreateUser(ctx context.Context, username string) (uint64, er
 	return resp.ID, nil
 }
 
-// CreatePreAuthKey generates a pre-authentication key for the given numeric Headscale user ID.
-func (h *Headscale) CreatePreAuthKey(ctx context.Context, userID uint64, reusable bool, expiration string) (string, error) {
+// createPreAuthKey generates a pre-authentication key for the given numeric Headscale user ID.
+func (h *Headscale) createPreAuthKey(ctx context.Context, userID uint64, reusable bool, expiration string) (string, error) {
 	if expiration == "" {
 		expiration = "24h"
 	}
@@ -167,11 +167,11 @@ func (h *Headscale) CreatePreAuthKey(ctx context.Context, userID uint64, reusabl
 
 // CreateAuthKey is a convenience helper that creates the user namespace and returns a reusable pre-auth key.
 func (h *Headscale) CreateAuthKey(ctx context.Context, username string) (string, error) {
-	userID, err := h.CreateUser(ctx, username)
+	userID, err := h.createUser(ctx, username)
 	if err != nil {
 		return "", err
 	}
-	return h.CreatePreAuthKey(ctx, userID, true, "24h")
+	return h.createPreAuthKey(ctx, userID, true, "24h")
 }
 
 // Stop gracefully terminates the Headscale server inside the Node.

@@ -253,11 +253,6 @@ func (s *Server) Addr() netip.AddrPort {
 	return s.localAddr
 }
 
-// Workers returns the configured number of reader worker goroutines.
-func (s *Server) Workers() int {
-	return s.workers
-}
-
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
 func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {

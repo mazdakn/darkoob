@@ -22,15 +22,6 @@ type buildOptions struct {
 	logger   *slog.Logger
 }
 
-// WithRegistry sets the module Registry used by Build. Defaults to DefaultRegistry().
-func WithRegistry(r *Registry) BuildOption {
-	return func(o *buildOptions) {
-		if r != nil {
-			o.registry = r
-		}
-	}
-}
-
 // WithLogger sets the structured logger passed to built modules and the Engine.
 func WithLogger(logger *slog.Logger) BuildOption {
 	return func(o *buildOptions) {

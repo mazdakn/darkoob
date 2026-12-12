@@ -40,7 +40,6 @@ Package `pcap` provides a pure-Go libpcap (`.pcap`) `module.Output` that writes 
 | --- | --- | --- | --- |
 | `pcap.WithName(name)` | 1st argument | `"pcap"` | Output module name |
 | `pcap.WithPath(path)` | `path` (string, required) | — | Output `.pcap` file path to create |
-| `pcap.WithWriter(w)` | — | — | Write to an existing `io.Writer` instead of a file |
 | `pcap.WithSnapLen(n)` | `snaplen` (int) | `65535` | Maximum bytes recorded per packet |
 | `pcap.WithLinkType(lt)` | `link_type` (string/int) | `"raw"` (`101`) | Libpcap LINKTYPE/DLT (`"raw"`, `"ethernet"`, or DLT number) |
 | `pcap.WithSync(b)` | `sync` (bool) | `false` | Fsync file after writing global header and each packet |

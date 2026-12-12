@@ -14,10 +14,20 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+type chanOutput struct {
+	name string
+	ch   chan<- *packet.Packet
+}
+
+func (c *chanOutput) Name() string { return c.name }
+func (c *chanOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	c.ch <- pkt
+	return nil
+}
 
 func buildIPv4UDP(src, dst netip.AddrPort, payload []byte) []byte {
 	udpLen := 8 + len(payload)
@@ -80,10 +90,7 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 
 	// Wire wgB.ReplyInput() into an engine that collects decrypted packets.
 	received := make(chan *packet.Packet, 4)
-	sink := module.NewOutputFunc("sink", func(_ context.Context, pkt *packet.Packet) error {
-		received <- pkt
-		return nil
-	})
+	sink := &chanOutput{name: "sink", ch: received}
 
 	replyIn, err := wgB.InputPort("reply")
 	if err != nil {
@@ -136,9 +143,9 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 		t.Fatalf("timed out waiting for decrypted packet on wgB")
 	}
 
-	status, err := wgA.Status()
+	status, err := wgA.dev.IpcGet()
 	if err != nil {
-		t.Fatalf("wgA.Status: %v", err)
+		t.Fatalf("wgA IpcGet: %v", err)
 	}
 	if !strings.Contains(status, "last_handshake_time_sec=") || strings.Contains(status, "last_handshake_time_sec=0\n") {
 		t.Fatalf("expected non-zero handshake timestamp in status:\n%s", status)

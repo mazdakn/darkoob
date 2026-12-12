@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +21,32 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/passthrough"
 )
+
+type funcHook struct {
+	name string
+	fn   func(context.Context, *hook.Context) (hook.Action, error)
+}
+
+func (f *funcHook) Name() string { return f.name }
+func (f *funcHook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error) {
+	if f.fn == nil {
+		return hook.Allow, nil
+	}
+	return f.fn(ctx, hctx)
+}
+
+func newTestHook(name string, fn func(context.Context, *hook.Context) (hook.Action, error)) hook.Hook {
+	return &funcHook{name: name, fn: fn}
+}
+
+func writeWasmFile(t testing.TB, raw []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "hook.wasm")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatalf("write wasm: %v", err)
+	}
+	return p
+}
 
 func TestPassthroughNoHooks(t *testing.T) {
 	tx, err := passthrough.New(passthrough.WithName("wire"))
@@ -75,7 +103,7 @@ def hook(ctx):
 	// and sets meta "wasm"="ok".
 	wasmHook, err := wasmhook.New(
 		wasmhook.WithName("wasm-pkt"),
-		wasmhook.WithBytes(buildMutatePacketWasmHook()),
+		wasmhook.WithFile(writeWasmFile(t, buildMutatePacketWasmHook())),
 	)
 	if err != nil {
 		t.Fatalf("wasmhook.New: %v", err)
@@ -149,7 +177,7 @@ func TestPassthroughValidationAndConcurrency(t *testing.T) {
 	if _, err := passthrough.New(passthrough.WithName("")); err == nil {
 		t.Fatal("expected error for empty name")
 	}
-	if _, err := passthrough.New(passthrough.WithHook("unknown", hook.NewFunc("h", nil))); err == nil {
+	if _, err := passthrough.New(passthrough.WithHook("unknown", newTestHook("h", nil))); err == nil {
 		t.Fatal("expected error for unsupported event")
 	}
 
@@ -588,7 +616,7 @@ def hook(ctx):
 			netip.MustParseAddrPort("10.9.0.2:5678"),
 			[]byte("custom-raw"),
 		)
-		h := hook.NewFunc("custom-raw", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		h := newTestHook("custom-raw", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 			if err := hctx.SetField("payload", []byte("custom-raw")); err != nil {
 				return hook.Deny, err
 			}

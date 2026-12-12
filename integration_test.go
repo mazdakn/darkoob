@@ -13,7 +13,6 @@ import (
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -269,10 +268,7 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 	}
 
 	tapCh := make(chan string, 4)
-	tapOut := module.NewOutputFunc("tap", func(_ context.Context, pkt *packet.Packet) error {
-		tapCh <- string(pkt.Payload)
-		return nil
-	})
+	tapOut := &chanOutput{name: "tap", ch: tapCh}
 
 	fo, err := engine.NewFanOut("udp-tee", engine.WithBranches(cli, tapOut))
 	if err != nil {
@@ -386,6 +382,12 @@ func TestEndToEndUDPEcho(t *testing.T) {
 		t.Fatalf("echo reply = %q; want hello-echo", buf[:n])
 	}
 
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelStop()
+	if err := eng.Stop(stopCtx); err != nil {
+		t.Fatalf("Engine.Stop: %v", err)
+	}
+
 	stats := eng.Stats().Chains["echo"]
 	if stats.PacketsIn != 1 || stats.PacketsOut != 1 {
 		t.Errorf("unexpected echo stats: %+v", stats)
@@ -460,9 +462,6 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 		t.Fatalf("Engine.Stop: %v", err)
 	}
 
-	if pcapOut.PacketsWritten() != 1 {
-		t.Fatalf("pcap PacketsWritten = %d; want 1", pcapOut.PacketsWritten())
-	}
 	data, err := os.ReadFile(pcapPath)
 	if err != nil {
 		t.Fatalf("ReadFile pcap: %v", err)
@@ -471,4 +470,15 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 	if len(data) != 24+16+20+8+len("tap-payload") {
 		t.Fatalf("pcap file size = %d; want %d", len(data), 24+16+20+8+len("tap-payload"))
 	}
+}
+
+type chanOutput struct {
+	name string
+	ch   chan<- string
+}
+
+func (c *chanOutput) Name() string { return c.name }
+func (c *chanOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	c.ch <- string(pkt.Payload)
+	return nil
 }

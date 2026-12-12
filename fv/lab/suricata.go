@@ -64,9 +64,9 @@ type Suricata struct {
 	proc   managedProcess
 }
 
-// InstallSuricata installs the suricata package inside an Alpine-based Node if it is not already present.
+// installSuricata installs the suricata package inside an Alpine-based Node if it is not already present.
 // It uses --no-scripts to skip downloading external rule sets during apk post-install.
-func (n *Node) InstallSuricata(ctx context.Context) error {
+func (n *Node) installSuricata(ctx context.Context) error {
 	if n.t != nil {
 		n.t.Helper()
 	}
@@ -80,7 +80,7 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 		n.t.Helper()
 	}
 
-	if err := n.InstallSuricata(ctx); err != nil {
+	if err := n.installSuricata(ctx); err != nil {
 		return nil, err
 	}
 
@@ -165,8 +165,8 @@ func (s *Suricata) FastLog(ctx context.Context) (string, error) {
 	return out, nil
 }
 
-// EVEEvents stops Suricata (if still running) to flush buffered output and parses all JSON lines from eve.json.
-func (s *Suricata) EVEEvents(ctx context.Context) ([]SuricataEVEEvent, error) {
+// eveEvents stops Suricata (if still running) to flush buffered output and parses all JSON lines from eve.json.
+func (s *Suricata) eveEvents(ctx context.Context) ([]SuricataEVEEvent, error) {
 	if err := s.Stop(ctx); err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (s *Suricata) EVEEvents(ctx context.Context) ([]SuricataEVEEvent, error) {
 
 // Alerts stops Suricata (if still running) and returns all "alert" events from eve.json.
 func (s *Suricata) Alerts(ctx context.Context) ([]SuricataEVEEvent, error) {
-	events, err := s.EVEEvents(ctx)
+	events, err := s.eveEvents(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,14 @@ import (
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 )
 
+func newTestEvent(spec hook.EventSpec, mod string) *hook.Event {
+	ev, err := hook.NewRunner(spec).NewEvent(spec.Name, mod)
+	if err != nil {
+		panic(err)
+	}
+	return ev
+}
+
 func TestHookInspectAllowDenyAndMeta(t *testing.T) {
 	h, err := starlarkhook.New(
 		starlarkhook.WithName("client-gate"),
@@ -47,7 +55,7 @@ def hook(ctx):
 	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
 
 	// Allowed case.
-	ev := hook.NewEvent(spec, "edge").
+	ev := newTestEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.5").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("hi"))
@@ -75,7 +83,7 @@ def hook(ctx):
 	}
 
 	// Denied by IP.
-	denied := hook.NewEvent(spec, "edge").
+	denied := newTestEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.99").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("hi"))
@@ -85,7 +93,7 @@ def hook(ctx):
 	}
 
 	// Denied by bool False.
-	deniedPayload := hook.NewEvent(spec, "edge").
+	deniedPayload := newTestEvent(spec, "edge").
 		WithField("client_ip", "10.0.0.5").
 		WithField("client_port", 50000).
 		WithField("payload", []byte("X-bad"))
@@ -116,7 +124,7 @@ def on_client(ctx):
 		t.Fatalf("New: %v", err)
 	}
 
-	ev := hook.NewEvent(hook.EventSpec{Name: "custom", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "mod").
+	ev := newTestEvent(hook.EventSpec{Name: "custom", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "mod").
 		WithField("user", "alice")
 	act, err := h.Run(context.Background(), ev.Context())
 	if err != nil || act != hook.Allow {
@@ -200,7 +208,7 @@ func TestHookCapabilitiesEnforced(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			ev := hook.NewEvent(tc.spec, "mod").
+			ev := newTestEvent(tc.spec, "mod").
 				WithField("client_ip", "10.0.0.1").
 				WithField("src", "10.0.0.1:1000").
 				WithMeta(map[string]any{"k": "v"})
@@ -224,7 +232,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New dirHook: %v", err)
 	}
-	roEv := hook.NewEvent(hook.EventSpec{Name: "observe", Capabilities: hook.CapRead | hook.CapVerdict}, "mod").
+	roEv := newTestEvent(hook.EventSpec{Name: "observe", Capabilities: hook.CapRead | hook.CapVerdict}, "mod").
 		WithField("a", 1)
 	if act, err := dirHook.Run(context.Background(), roEv.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("dirHook = (%v, %v); want (Allow, nil)", act, err)
@@ -248,7 +256,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New inspectHook: %v", err)
 	}
-	wfEv := hook.NewEvent(hook.EventSpec{
+	wfEv := newTestEvent(hook.EventSpec{
 		Name:           "packet",
 		Capabilities:   hook.CapAll,
 		WritableFields: []string{"payload"},
@@ -270,7 +278,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New wfCheckHook: %v", err)
 	}
-	unrestrictedEv := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m")
+	unrestrictedEv := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m")
 	if act, err := wfCheckHook.Run(context.Background(), unrestrictedEv.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("unrestricted wfCheck = (%v, %v)", act, err)
 	}
@@ -278,7 +286,7 @@ def hook(ctx):
 		t.Errorf("unrestricted wf_is_none = %v; want true", v)
 	}
 
-	emptyAllowEv := hook.NewEvent(hook.EventSpec{
+	emptyAllowEv := newTestEvent(hook.EventSpec{
 		Name:           "ev",
 		Capabilities:   hook.CapAll,
 		WritableFields: []string{""},
@@ -319,7 +327,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "too many steps") {
+	if _, err := h.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "too many steps") {
 		t.Fatalf("expected step limit error, got %v", err)
 	}
 
@@ -328,7 +336,7 @@ def hook(ctx):
 	if err != nil {
 		t.Fatalf("New badRet: %v", err)
 	}
-	if _, err := badRet.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "invalid return type") {
+	if _, err := badRet.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "invalid return type") {
 		t.Fatalf("expected invalid return type error, got %v", err)
 	}
 
@@ -359,7 +367,7 @@ def hook(ctx):
 		wg.Go(func() {
 			for i := range 50 {
 				n := id*100 + i
-				ev := hook.NewEvent(evSpec, "m").WithField("n", n)
+				ev := newTestEvent(evSpec, "m").WithField("n", n)
 				act, err := h.Run(context.Background(), ev.Context())
 				if err != nil {
 					t.Errorf("Run: %v", err)

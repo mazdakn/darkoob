@@ -1,7 +1,6 @@
 package wasm
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +28,6 @@ type Option func(*options) error
 
 type options struct {
 	name             string
-	wasmBytes        []byte
 	file             string
 	entry            string
 	timeout          time.Duration
@@ -45,17 +43,6 @@ func WithName(name string) Option {
 			return fmt.Errorf("wasm hook name must not be empty")
 		}
 		o.name = name
-		return nil
-	}
-}
-
-// WithBytes supplies compiled WebAssembly binary bytes directly.
-func WithBytes(wasmBytes []byte) Option {
-	return func(o *options) error {
-		if len(wasmBytes) == 0 {
-			return fmt.Errorf("wasm hook bytes must not be empty")
-		}
-		o.wasmBytes = bytes.Clone(wasmBytes)
 		return nil
 	}
 }
@@ -177,20 +164,13 @@ func New(opts ...Option) (*Hook, error) {
 		}
 	}
 
-	if len(o.wasmBytes) > 0 && o.file != "" {
-		return nil, fmt.Errorf("wasm hook %q: specify either bytes or file, not both", o.name)
-	}
-	if len(o.wasmBytes) == 0 && o.file == "" {
-		return nil, fmt.Errorf("wasm hook %q: either bytes or file is required", o.name)
+	if o.file == "" {
+		return nil, fmt.Errorf("wasm hook %q: file is required", o.name)
 	}
 
-	raw := o.wasmBytes
-	if o.file != "" {
-		var err error
-		raw, err = os.ReadFile(o.file)
-		if err != nil {
-			return nil, fmt.Errorf("wasm hook %q: read file %q: %w", o.name, o.file, err)
-		}
+	raw, err := os.ReadFile(o.file)
+	if err != nil {
+		return nil, fmt.Errorf("wasm hook %q: read file %q: %w", o.name, o.file, err)
 	}
 
 	initCtx := context.Background()

@@ -303,13 +303,6 @@ func (c *Client) InputPort(name string) (module.Input, error) {
 	}
 }
 
-// SessionCount returns the number of active bidirectional UDP sessions.
-func (c *Client) SessionCount() int {
-	c.sessionsMu.Lock()
-	defer c.sessionsMu.Unlock()
-	return len(c.sessions)
-}
-
 // Close shuts down the Client's socket(s) and waits for any upstream session
 // reader goroutines to exit. Safe to call multiple times.
 func (c *Client) Close() error {

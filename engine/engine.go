@@ -17,10 +17,6 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
-// ErrorHandler receives non-fatal packet processing errors encountered inside
-// Chains or FanOut branches.
-type ErrorHandler func(stage string, err error)
-
 // Stats aggregates point-in-time counters across the Engine's Chains and FanOuts.
 type Stats struct {
 	Chains  map[string]ChainStats
@@ -36,13 +32,6 @@ func WithLogger(logger *slog.Logger) Option {
 		if logger != nil {
 			e.logger = logger
 		}
-	}
-}
-
-// WithErrorHandler registers a callback invoked on non-fatal packet errors.
-func WithErrorHandler(fn ErrorHandler) Option {
-	return func(e *Engine) {
-		e.onError = fn
 	}
 }
 
@@ -79,7 +68,6 @@ func (r *runState) fatalError() error {
 // boundaries, graceful shutdown, and statistics.
 type Engine struct {
 	logger         *slog.Logger
-	onError        ErrorHandler
 	defaultBufSize int
 
 	mu       sync.Mutex
@@ -394,10 +382,6 @@ func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx co
 }
 
 func (e *Engine) handleError(stage string, err error) {
-	if e.onError != nil {
-		e.onError(stage, err)
-		return
-	}
 	e.logger.Error("pipeline error", "stage", stage, "err", err)
 }
 

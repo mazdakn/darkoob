@@ -68,37 +68,3 @@ type InputPorts interface {
 type OutputPorts interface {
 	OutputPort(name string) (Output, error)
 }
-
-// TransformerFunc adapts a plain function to the Transformer interface.
-type TransformerFunc struct {
-	name string
-	fn   func(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error)
-}
-
-// NewTransformerFunc constructs a named Transformer backed by fn.
-func NewTransformerFunc(name string, fn func(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error)) *TransformerFunc {
-	return &TransformerFunc{name: name, fn: fn}
-}
-
-func (f *TransformerFunc) Name() string { return f.name }
-
-func (f *TransformerFunc) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error) {
-	return f.fn(ctx, pkt)
-}
-
-// OutputFunc adapts a plain function to the Output interface.
-type OutputFunc struct {
-	name string
-	fn   func(ctx context.Context, pkt *packet.Packet) error
-}
-
-// NewOutputFunc constructs a named Output backed by fn.
-func NewOutputFunc(name string, fn func(ctx context.Context, pkt *packet.Packet) error) *OutputFunc {
-	return &OutputFunc{name: name, fn: fn}
-}
-
-func (f *OutputFunc) Name() string { return f.name }
-
-func (f *OutputFunc) Write(ctx context.Context, pkt *packet.Packet) error {
-	return f.fn(ctx, pkt)
-}

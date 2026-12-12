@@ -272,11 +272,6 @@ func (t *Tunnel) UAPI() string { return t.uapiIface }
 // because the reply buffer was full (or no reply consumer was bound).
 func (t *Tunnel) DroppedReplies() uint64 { return t.vtun.droppedReplies.Load() }
 
-// Status returns the raw WireGuard UAPI status (`get=1`) of the live device.
-func (t *Tunnel) Status() (string, error) {
-	return t.dev.IpcGet()
-}
-
 // Write enqueues a raw L3 IPv4/IPv6 packet for WireGuard encryption and
 // transmission to the matching peer.
 func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {

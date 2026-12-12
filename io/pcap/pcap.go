@@ -95,18 +95,6 @@ func WithPath(path string) Option {
 	}
 }
 
-// WithWriter configures an existing io.Writer destination instead of opening a
-// file via WithPath.
-func WithWriter(w io.Writer) Option {
-	return func(c *config) error {
-		if w == nil {
-			return fmt.Errorf("pcap writer must not be nil")
-		}
-		c.writer = w
-		return nil
-	}
-}
-
 // WithSnapLen sets the maximum captured bytes per packet written to the pcap
 // stream. Defaults to 65535.
 func WithSnapLen(n uint32) Option {
@@ -290,11 +278,6 @@ func (w *Writer) SnapLen() uint32 {
 // LinkType returns the configured libpcap LINKTYPE/DLT identifier.
 func (w *Writer) LinkType() uint32 {
 	return w.linkType
-}
-
-// PacketsWritten returns the total number of packet records written.
-func (w *Writer) PacketsWritten() uint64 {
-	return w.packetsWritten.Load()
 }
 
 // Write encodes pkt as a libpcap packet record and writes it to the output.

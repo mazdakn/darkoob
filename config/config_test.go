@@ -407,6 +407,13 @@ func (f *fakeCloserInput) Close() error {
 }
 func (f *fakeCloserInput) Write(_ context.Context, _ *packet.Packet) error { return nil }
 
+type noopHook struct{}
+
+func (noopHook) Name() string { return "u" }
+func (noopHook) Run(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	return hook.Allow, nil
+}
+
 func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	// Unknown hook reference fails validation.
 	spec := config.NewSpec()
@@ -462,7 +469,7 @@ func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	var unusedBuilt atomic.Bool
 	if err := reg.RegisterHook("unused_test", func(_ config.BuildContext, _ string, _ map[string]any) (hook.Hook, error) {
 		unusedBuilt.Store(true)
-		return hook.NewFunc("u", nil), nil
+		return noopHook{}, nil
 	}); err != nil {
 		t.Fatalf("RegisterHook: %v", err)
 	}

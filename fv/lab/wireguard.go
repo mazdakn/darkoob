@@ -68,7 +68,7 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		iface = "wg0"
 	}
 
-	darkoobPath, err := n.EnsureDarkoob(ctx)
+	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (n *Node) WireGuardStatus(ctx context.Context, iface string) (string, error
 	if iface == "" {
 		iface = "wg0"
 	}
-	darkoobPath, err := n.EnsureDarkoob(ctx)
+	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return "", err
 	}

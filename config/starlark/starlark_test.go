@@ -2,7 +2,6 @@ package starlark_test
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,8 +12,6 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/net/packet"
 )
 
 func TestStarlarkBidirectionalProxyEndToEnd(t *testing.T) {
@@ -217,7 +214,7 @@ for i in range(10000):
     for j in range(100):
         total = total + 1
 `
-		_, err := darkoobstarlark.Load("slow.star", script, darkoobstarlark.WithMaxSteps(500))
+		_, err := darkoobstarlark.Load("slow.star", script)
 		if err == nil || !strings.Contains(err.Error(), "too many steps") {
 			t.Fatalf("expected step limit error, got %v", err)
 		}
@@ -313,42 +310,31 @@ def hook(ctx):
     },
 )
 
-fmt = transform.module("fmt", "meta_echo")
-chain("hooked_echo", input = edge, transforms = [fmt], output = edge.reply)
+fmt = transform.passthrough(
+    "fmt",
+    hooks = {
+        "packet": hook.inline("starlark", code = """
+def hook(ctx):
+    tier = ctx.get_meta("client_tier", "none")
+    w = ctx.get_meta("wasm_ok", "0")
+    inl = ctx.get_meta("inline", "no")
+    ctx.payload = str(tier) + ":" + str(w) + ":" + str(inl) + ":" + ctx.payload
+    return ALLOW
+"""),
+    },
+)
+ec = transform.echo("ec")
+chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 `
 	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
 		t.Fatalf("write pipeline.star: %v", err)
-	}
-
-	reg := config.DefaultRegistry()
-	if err := reg.RegisterTransform("meta_echo", func(_ config.BuildContext, name string, _ map[string]any) (module.Transformer, error) {
-		return module.NewTransformerFunc(name, func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
-			metaStr := func(key, def string) string {
-				if v, ok := pkt.GetMeta(key); ok {
-					return fmt.Sprint(v)
-				}
-				return def
-			}
-			out := fmt.Sprintf("%s:%s:%s:%s",
-				metaStr("client_tier", "none"),
-				metaStr("wasm_ok", "0"),
-				metaStr("inline", "no"),
-				string(pkt.Payload),
-			)
-			pkt.Payload = []byte(out)
-			pkt.Size = uint32(len(pkt.Payload))
-			pkt.Src, pkt.Dst = pkt.Dst, pkt.Src
-			return pkt, module.Continue, nil
-		}), nil
-	}); err != nil {
-		t.Fatalf("RegisterTransform: %v", err)
 	}
 
 	spec, err := darkoobstarlark.LoadFile(pipelinePath)
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}
-	res, err := config.Build(spec, config.WithRegistry(reg))
+	res, err := config.Build(spec)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

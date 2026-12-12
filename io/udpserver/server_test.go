@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,32 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+type funcHook struct {
+	name string
+	fn   func(context.Context, *hook.Context) (hook.Action, error)
+}
+
+func (f *funcHook) Name() string { return f.name }
+func (f *funcHook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error) {
+	if f.fn == nil {
+		return hook.Allow, nil
+	}
+	return f.fn(ctx, hctx)
+}
+
+func newTestHook(name string, fn func(context.Context, *hook.Context) (hook.Action, error)) hook.Hook {
+	return &funcHook{name: name, fn: fn}
+}
+
+func writeWasmFile(t testing.TB, raw []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "hook.wasm")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatalf("write wasm: %v", err)
+	}
+	return p
+}
 
 func TestServerReceiveAndReply(t *testing.T) {
 	srv, err := udpserver.New(
@@ -113,7 +141,7 @@ func TestServerReceiveAndReply(t *testing.T) {
 
 func TestServerClientAcceptStarlarkHook(t *testing.T) {
 	var hookCalls atomic.Int32
-	counterHook := hook.NewFunc("counter", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	counterHook := newTestHook("counter", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 		hookCalls.Add(1)
 		return hook.Allow, nil
 	})
@@ -281,7 +309,7 @@ func TestServerClientAcceptWasmHook(t *testing.T) {
 	// Minimal Wasm hook: denies if first payload byte == 'X', otherwise sets meta "gate"="wasm" and allows.
 	wh, err := wasmhook.New(
 		wasmhook.WithName("wasm-gate"),
-		wasmhook.WithBytes(buildRejectXWasmHook()),
+		wasmhook.WithFile(writeWasmFile(t, buildRejectXWasmHook())),
 	)
 	if err != nil {
 		t.Fatalf("wasmhook.New: %v", err)
@@ -354,7 +382,7 @@ func TestServerValidation(t *testing.T) {
 	}
 	if _, err := udpserver.New(
 		udpserver.WithListenAddr("127.0.0.1:0"),
-		udpserver.WithHook("unknown_event", hook.NewFunc("h", nil)),
+		udpserver.WithHook("unknown_event", newTestHook("h", nil)),
 	); err == nil {
 		t.Error("WithHook unknown_event expected error")
 	}
@@ -385,10 +413,6 @@ def hook(ctx):
 		t.Fatalf("udpserver.New: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
-
-	if srv.Workers() != 4 {
-		t.Fatalf("Workers() = %d; want 4", srv.Workers())
-	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -584,7 +608,7 @@ func TestServerMaxClientsAndRestartableRun(t *testing.T) {
 		udpserver.WithListenAddr("127.0.0.1:0"),
 		udpserver.WithMaxClients(1),
 		udpserver.WithClientTimeout(5*time.Second),
-		udpserver.WithHook(udpserver.EventClientAccept, hook.NewFunc("allow-all", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+		udpserver.WithHook(udpserver.EventClientAccept, newTestHook("allow-all", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 			hookCalls.Add(1)
 			return hook.Allow, nil
 		})),

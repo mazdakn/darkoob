@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,42 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+type funcTransformer struct {
+	name string
+	fn   func(context.Context, *packet.Packet) (*packet.Packet, module.Action, error)
+}
+
+func (f *funcTransformer) Name() string { return f.name }
+func (f *funcTransformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	return f.fn(ctx, pkt)
+}
+
+type funcOutput struct {
+	name string
+	fn   func(context.Context, *packet.Packet) error
+}
+
+func (f *funcOutput) Name() string { return f.name }
+func (f *funcOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+	return f.fn(ctx, pkt)
+}
+
+type countingErrHandler struct {
+	count *atomic.Int32
+}
+
+func (h *countingErrHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelError
+}
+func (h *countingErrHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelError {
+		h.count.Add(1)
+	}
+	return nil
+}
+func (h *countingErrHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *countingErrHandler) WithGroup(string) slog.Handler      { return h }
 
 type sliceInput struct {
 	name   string
@@ -93,19 +130,19 @@ func makeUDP(t *testing.T, payload string) *packet.Packet {
 func TestChainSequentialAndDrop(t *testing.T) {
 	var order []string
 
-	t1 := module.NewTransformerFunc("tag", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	t1 := &funcTransformer{name: "tag", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
 		order = append(order, "t1:"+string(pkt.Payload))
 		pkt.Payload = append(pkt.Payload, []byte("-t1")...)
 		return pkt, module.Continue, nil
-	})
-	t2 := module.NewTransformerFunc("drop-bad", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	}}
+	t2 := &funcTransformer{name: "drop-bad", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
 		order = append(order, "t2:"+string(pkt.Payload))
 		if string(pkt.Payload) == "bad-t1" {
 			return nil, module.Drop, nil
 		}
 		pkt.Payload = append(pkt.Payload, []byte("-t2")...)
 		return pkt, module.Continue, nil
-	})
+	}}
 
 	out := &captureOutput{name: "sink"}
 	ch, err := engine.NewChain("main",
@@ -301,14 +338,12 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 	boom := errors.New("socket exploded")
 	var handledErrs atomic.Int32
 
-	badTx := module.NewTransformerFunc("fail-tx", func(_ context.Context, _ *packet.Packet) (*packet.Packet, module.Action, error) {
+	badTx := &funcTransformer{name: "fail-tx", fn: func(_ context.Context, _ *packet.Packet) (*packet.Packet, module.Action, error) {
 		return nil, module.Continue, errors.New("bad packet")
-	})
+	}}
 
 	ch, _ := engine.NewChain("c", engine.WithTransformers(badTx))
-	eng := engine.New(engine.WithErrorHandler(func(_ string, _ error) {
-		handledErrs.Add(1)
-	}))
+	eng := engine.New(engine.WithLogger(slog.New(&countingErrHandler{count: &handledErrs})))
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&sliceInput{
 		name: "failing-in",
@@ -417,9 +452,9 @@ func TestFanInNilEmitCtxDoesNotPanic(t *testing.T) {
 
 func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 	var handled atomic.Int32
-	cancelBranch := module.NewOutputFunc("cancel-branch", func(_ context.Context, _ *packet.Packet) error {
+	cancelBranch := &funcOutput{name: "cancel-branch", fn: func(_ context.Context, _ *packet.Packet) error {
 		return context.Canceled
-	})
+	}}
 	fo, err := engine.NewFanOut("fo", engine.WithBranches(cancelBranch))
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
@@ -428,9 +463,7 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
-	eng := engine.New(engine.WithErrorHandler(func(_ string, _ error) {
-		handled.Add(1)
-	}))
+	eng := engine.New(engine.WithLogger(slog.New(&countingErrHandler{count: &handled})))
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&sliceInput{name: "in", pkts: []*packet.Packet{makeUDP(t, "x")}}, "c")
 

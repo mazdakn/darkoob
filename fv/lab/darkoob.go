@@ -35,7 +35,7 @@ func (n *Node) StartDarkoob(ctx context.Context, name, starlarkCfg, readyPattern
 		readyPattern = "darkoob started"
 	}
 
-	darkoobPath, err := n.EnsureDarkoob(ctx)
+	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (n *Node) StartDarkoobEcho(ctx context.Context, name, listenAddr, prefix st
 		name = "echo"
 	}
 
-	darkoobPath, err := n.EnsureDarkoob(ctx)
+	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return nil, err
 	}

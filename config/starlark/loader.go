@@ -22,18 +22,9 @@ const defaultMaxSteps uint64 = 1_000_000
 type Option func(*loadOptions)
 
 type loadOptions struct {
-	maxSteps uint64
-	vars     map[string]string
-	loadDir  string
-	printFn  func(string)
-}
-
-// WithMaxSteps sets the maximum Starlark execution steps before aborting.
-// Defaults to 1,000,000. Pass 0 to disable the step limit.
-func WithMaxSteps(steps uint64) Option {
-	return func(o *loadOptions) {
-		o.maxSteps = steps
-	}
+	vars    map[string]string
+	loadDir string
+	printFn func(string)
 }
 
 // WithVars injects external string variables accessible to scripts via
@@ -86,9 +77,7 @@ func LoadFile(path string, opts ...Option) (*config.Spec, error) {
 // Load evaluates a Starlark pipeline script from src (string, []byte, or
 // io.Reader) and returns the resulting *config.Spec IR.
 func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
-	lo := loadOptions{
-		maxSteps: defaultMaxSteps,
-	}
+	var lo loadOptions
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&lo)
@@ -111,9 +100,7 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 		},
 		Load: env.loadModule,
 	}
-	if lo.maxSteps > 0 {
-		thread.SetMaxExecutionSteps(lo.maxSteps)
-	}
+	thread.SetMaxExecutionSteps(defaultMaxSteps)
 
 	predeclared := env.predeclared()
 	if _, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, filename, src, predeclared); err != nil {

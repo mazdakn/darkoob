@@ -86,14 +86,6 @@ type Event struct {
 	changedKeys []string
 }
 
-// NewEvent constructs a host-owned Event for spec and moduleName.
-func NewEvent(spec EventSpec, moduleName string) *Event {
-	return &Event{
-		compiled: compileEventSpec(spec),
-		module:   moduleName,
-	}
-}
-
 // Event returns the event name.
 func (e *Event) Event() string {
 	if e == nil || e.compiled == nil {
@@ -436,28 +428,6 @@ func (c *Context) DelMeta(key string) error {
 type Hook interface {
 	Name() string
 	Run(ctx context.Context, hctx *Context) (Action, error)
-}
-
-// Func adapts a plain Go function to the Hook interface.
-type Func struct {
-	name string
-	fn   func(ctx context.Context, hctx *Context) (Action, error)
-}
-
-// NewFunc constructs a named Hook backed by fn.
-func NewFunc(name string, fn func(ctx context.Context, hctx *Context) (Action, error)) *Func {
-	return &Func{name: name, fn: fn}
-}
-
-// Name returns the hook name.
-func (f *Func) Name() string { return f.name }
-
-// Run invokes the underlying function, defaulting to Allow if fn is nil.
-func (f *Func) Run(ctx context.Context, hctx *Context) (Action, error) {
-	if f.fn == nil {
-		return Allow, nil
-	}
-	return f.fn(ctx, hctx)
 }
 
 type restrictedHook struct {

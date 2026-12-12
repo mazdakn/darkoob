@@ -68,7 +68,7 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 		n.t.Helper()
 	}
 
-	darkoobPath, err := n.EnsureDarkoob(ctx)
+	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -289,13 +289,13 @@ func (n *Node) ReadPCAPFile(ctx context.Context, containerPath string) ([]gopack
 func FormatPacketsSummary(pkts []gopacket.Packet) string {
 	lines := make([]string, 0, len(pkts))
 	for _, pkt := range pkts {
-		lines = append(lines, FormatPacketSummary(pkt))
+		lines = append(lines, formatPacketSummary(pkt))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// FormatPacketSummary formats a single gopacket.Packet into a concise one-line summary.
-func FormatPacketSummary(pkt gopacket.Packet) string {
+// formatPacketSummary formats a single gopacket.Packet into a concise one-line summary.
+func formatPacketSummary(pkt gopacket.Packet) string {
 	ts := pkt.Metadata().Timestamp.Format("15:04:05.000000")
 	var srcIP, dstIP string
 	if ip4, ok := pkt.Layer(layers.LayerTypeIPv4).(*layers.IPv4); ok {
@@ -319,8 +319,8 @@ func FormatPacketSummary(pkt gopacket.Packet) string {
 	return fmt.Sprintf("%s %s -> %s (%d bytes)", ts, srcIP, dstIP, len(pkt.Data()))
 }
 
-// Bytes copies the raw .pcap binary content out of the container.
-func (c *PacketCapture) Bytes(ctx context.Context) ([]byte, error) {
+// bytes copies the raw .pcap binary content out of the container.
+func (c *PacketCapture) bytes(ctx context.Context) ([]byte, error) {
 	rc, err := c.node.Container.CopyFileFromContainer(ctx, c.containerPath)
 	if err != nil {
 		return nil, fmt.Errorf("copy pcap %s from %s: %w", c.containerPath, c.node.Name, err)
@@ -338,7 +338,7 @@ func (c *PacketCapture) Bytes(ctx context.Context) ([]byte, error) {
 func (c *PacketCapture) SaveToFile(ctx context.Context, hostPath string) error {
 	_ = c.Stop(ctx)
 
-	data, err := c.Bytes(ctx)
+	data, err := c.bytes(ctx)
 	if err != nil {
 		return err
 	}

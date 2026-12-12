@@ -11,6 +11,31 @@ import (
 	"github.com/mazdakn/darkoob/hook"
 )
 
+type funcHook struct {
+	name string
+	fn   func(context.Context, *hook.Context) (hook.Action, error)
+}
+
+func (f *funcHook) Name() string { return f.name }
+func (f *funcHook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error) {
+	if f.fn == nil {
+		return hook.Allow, nil
+	}
+	return f.fn(ctx, hctx)
+}
+
+func newTestHook(name string, fn func(context.Context, *hook.Context) (hook.Action, error)) hook.Hook {
+	return &funcHook{name: name, fn: fn}
+}
+
+func newTestEvent(spec hook.EventSpec, mod string) *hook.Event {
+	ev, err := hook.NewRunner(spec).NewEvent(spec.Name, mod)
+	if err != nil {
+		panic(err)
+	}
+	return ev
+}
+
 func TestActionString(t *testing.T) {
 	if hook.Allow.String() != "Allow" {
 		t.Errorf("Allow.String() = %q", hook.Allow.String())
@@ -43,7 +68,7 @@ func TestCapabilitiesParsingAndFormatting(t *testing.T) {
 
 func TestEventFieldsAndMeta(t *testing.T) {
 	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
-	ev := hook.NewEvent(spec, "edge").
+	ev := newTestEvent(spec, "edge").
 		WithField("client_ip", "127.0.0.1").
 		WithField("client_port", 12345).
 		WithField("payload", []byte("hi")).
@@ -93,7 +118,7 @@ func TestEventFieldsAndMeta(t *testing.T) {
 
 func TestContextCapabilityEnforcement(t *testing.T) {
 	// CapNone denies all read and write operations.
-	noneEv := hook.NewEvent(hook.EventSpec{Name: "observe", Capabilities: hook.CapNone}, "mod").
+	noneEv := newTestEvent(hook.EventSpec{Name: "observe", Capabilities: hook.CapNone}, "mod").
 		WithField("secret", "abc").
 		WithMeta(map[string]any{"m": "1"})
 	noneCtx := noneEv.Context()
@@ -121,7 +146,7 @@ func TestContextCapabilityEnforcement(t *testing.T) {
 	}
 
 	// WritableFields allowlist enforces per-field write boundaries.
-	pktEv := hook.NewEvent(hook.EventSpec{
+	pktEv := newTestEvent(hook.EventSpec{
 		Name:           "packet",
 		Capabilities:   hook.CapRead | hook.CapWrite,
 		WritableFields: []string{"payload"},
@@ -158,13 +183,13 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 	closeSpec := hook.EventSpec{Name: "client_close", Capabilities: hook.CapRead}
 	r := hook.NewRunner(acceptSpec, closeSpec)
 
-	if err := r.Add("", hook.NewFunc("a", nil)); err == nil {
+	if err := r.Add("", newTestHook("a", nil)); err == nil {
 		t.Fatal("expected error for empty event")
 	}
 	if err := r.Add("client_accept", nil); err == nil {
 		t.Fatal("expected error for nil hook")
 	}
-	if err := r.Add("unknown_event", hook.NewFunc("a", nil)); err == nil {
+	if err := r.Add("unknown_event", newTestHook("a", nil)); err == nil {
 		t.Fatal("expected error for unsupported event")
 	}
 
@@ -173,14 +198,14 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 	}
 
 	var order []string
-	h1 := hook.NewFunc("h1", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	h1 := newTestHook("h1", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 		order = append(order, "h1")
 		if err := hctx.SetMeta("step1", "ok"); err != nil {
 			return hook.Deny, err
 		}
 		return hook.Allow, nil
 	})
-	h2 := hook.NewFunc("h2", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	h2 := newTestHook("h2", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 		order = append(order, "h2")
 		if v, _ := hctx.GetMeta("step1"); v != "ok" {
 			t.Errorf("h2 did not see step1 meta")
@@ -190,7 +215,7 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 		}
 		return hook.Allow, nil
 	})
-	h3 := hook.NewFunc("h3", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	h3 := newTestHook("h3", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 		order = append(order, "h3")
 		return hook.Allow, nil
 	})
@@ -216,7 +241,7 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 	}
 
 	// Allow path runs all hooks in order.
-	ev1 := hook.NewEvent(acceptSpec, "srv").WithField("ip", "1.2.3.4")
+	ev1 := newTestEvent(acceptSpec, "srv").WithField("ip", "1.2.3.4")
 	act, err := r.Run(context.Background(), ev1)
 	if err != nil || act != hook.Allow {
 		t.Fatalf("Run allow = (%v, %v); want (Allow, nil)", act, err)
@@ -227,7 +252,7 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 
 	// Deny path short-circuits before h3.
 	order = nil
-	ev2 := hook.NewEvent(acceptSpec, "srv").WithField("ip", "blocked")
+	ev2 := newTestEvent(acceptSpec, "srv").WithField("ip", "blocked")
 	act, err = r.Run(context.Background(), ev2)
 	if err != nil || act != hook.Deny {
 		t.Fatalf("Run deny = (%v, %v); want (Deny, nil)", act, err)
@@ -238,11 +263,11 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 
 	// Runner enforces CapVerdict: returning Deny on read-only client_close fails.
 	roRunner := hook.NewRunner(closeSpec)
-	_ = roRunner.Add("client_close", hook.NewFunc("bad-deny", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	_ = roRunner.Add("client_close", newTestHook("bad-deny", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 		return hook.Deny, nil
 	}))
 	// Even if caller passes CapAll on Event, Runner intersects with closeSpec (CapRead).
-	overPriv := hook.NewEvent(hook.EventSpec{Name: "client_close", Capabilities: hook.CapAll}, "srv")
+	overPriv := newTestEvent(hook.EventSpec{Name: "client_close", Capabilities: hook.CapAll}, "srv")
 	if act, err := roRunner.Run(context.Background(), overPriv); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("Run read-only deny = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
 	}
@@ -250,10 +275,10 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 	// Error path returns error and Deny.
 	errRunner := hook.NewRunner()
 	wantErr := errors.New("boom")
-	_ = errRunner.Add("ev", hook.NewFunc("fail", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	_ = errRunner.Add("ev", newTestHook("fail", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 		return hook.Allow, wantErr
 	}))
-	act, err = errRunner.Run(context.Background(), hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m"))
+	act, err = errRunner.Run(context.Background(), newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m"))
 	if !errors.Is(err, wantErr) || act != hook.Deny {
 		t.Fatalf("Run error = (%v, %v); want (Deny, boom)", act, err)
 	}
@@ -271,7 +296,7 @@ func TestRunnerConcurrency(t *testing.T) {
 	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
 	r := hook.NewRunner(evSpec)
 	var calls atomic.Int64
-	_ = r.Add("ev", hook.NewFunc("count", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	_ = r.Add("ev", newTestHook("count", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 		calls.Add(1)
 		if err := hctx.SetMeta("seen", true); err != nil {
 			return hook.Deny, err
@@ -283,7 +308,7 @@ func TestRunnerConcurrency(t *testing.T) {
 	for range 16 {
 		wg.Go(func() {
 			for range 50 {
-				ev := hook.NewEvent(evSpec, "m").WithField("k", "v")
+				ev := newTestEvent(evSpec, "m").WithField("k", "v")
 				act, err := r.Run(context.Background(), ev)
 				if err != nil || act != hook.Allow {
 					t.Errorf("Run = (%v, %v)", act, err)
@@ -306,7 +331,7 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 	}
 
 	// WritableFields containing only empty strings must NOT flip to unrestricted.
-	emptyAllow := hook.NewEvent(hook.EventSpec{
+	emptyAllow := newTestEvent(hook.EventSpec{
 		Name:           "ev",
 		Capabilities:   hook.CapWrite,
 		WritableFields: []string{""},
@@ -326,7 +351,7 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 	})
 	var seenWF []string
 	var sawNonNil bool
-	_ = r.Add("packet", hook.NewFunc("check-wf", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	_ = r.Add("packet", newTestHook("check-wf", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 		seenWF = hctx.WritableFields()
 		sawNonNil = seenWF != nil
 		if err := hctx.SetField("payload", "x"); !errors.Is(err, hook.ErrCapabilityDenied) {
@@ -334,7 +359,7 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 		}
 		return hook.Allow, nil
 	}))
-	disjointEv := hook.NewEvent(hook.EventSpec{
+	disjointEv := newTestEvent(hook.EventSpec{
 		Name:           "packet",
 		Capabilities:   hook.CapAll,
 		WritableFields: []string{"src"},
@@ -349,7 +374,7 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 	// hook.Restrict attenuates per-hook capabilities, cannot escalate, and deduplicates Close.
 	shared := &closableHook{name: "shared"}
 	r2 := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll})
-	_ = r2.Add("packet", hook.Restrict(hook.Restrict(hook.NewFunc("audit", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	_ = r2.Add("packet", hook.Restrict(hook.Restrict(newTestHook("audit", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
 		if hctx.Capabilities() != hook.CapRead {
 			t.Errorf("restricted caps = %v; want read", hctx.Capabilities())
 		}
@@ -371,7 +396,7 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 
 	// Restricted hook returning Deny without CapVerdict fails with ErrCapabilityDenied.
 	r3 := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll})
-	_ = r3.Add("packet", hook.Restrict(hook.NewFunc("deny-attempt", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	_ = r3.Add("packet", hook.Restrict(newTestHook("deny-attempt", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
 		return hook.Deny, nil
 	}), hook.CapRead))
 	ev3, _ := r3.NewEvent("packet", "tx")

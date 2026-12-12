@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +17,16 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+func withWriter(w io.Writer) Option {
+	return func(c *config) error {
+		if w == nil {
+			return fmt.Errorf("pcap writer must not be nil")
+		}
+		c.writer = w
+		return nil
+	}
+}
 
 type parsedRecord struct {
 	tsSec   uint32
@@ -105,7 +117,7 @@ func TestWriterOptionsValidation(t *testing.T) {
 	if _, err := New(WithPath("")); err == nil {
 		t.Error("expected error for empty path")
 	}
-	if _, err := New(WithWriter(nil)); err == nil {
+	if _, err := New(withWriter(nil)); err == nil {
 		t.Error("expected error for nil writer")
 	}
 	if _, err := New(WithSnapLen(0)); err == nil {
@@ -117,7 +129,7 @@ func TestWriterOptionsValidation(t *testing.T) {
 	if _, err := New(); err == nil {
 		t.Error("expected error when neither WithPath nor WithWriter is set")
 	}
-	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.pcap")), WithWriter(&buf)); err == nil {
+	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.pcap")), withWriter(&buf)); err == nil {
 		t.Error("expected error when both WithPath and WithWriter are set")
 	}
 }
@@ -126,7 +138,7 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	var buf bytes.Buffer
 	w, err := New(
 		WithName("cap-out"),
-		WithWriter(&buf),
+		withWriter(&buf),
 		WithSnapLen(16),
 		WithLinkType(LinkTypeRaw),
 	)
@@ -154,8 +166,8 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	if err := w.Write(context.Background(), pkt); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if w.PacketsWritten() != 1 {
-		t.Fatalf("PacketsWritten = %d; want 1", w.PacketsWritten())
+	if w.packetsWritten.Load() != 1 {
+		t.Fatalf("PacketsWritten = %d; want 1", w.packetsWritten.Load())
 	}
 
 	snap, lt, recs := parsePcapStream(t, buf.Bytes())
@@ -179,7 +191,7 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 
 func TestWriterSynthesizesRawUDP(t *testing.T) {
 	var buf bytes.Buffer
-	w, err := New(WithWriter(&buf))
+	w, err := New(withWriter(&buf))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -287,7 +299,7 @@ func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 	if len(recs) != 5 {
 		t.Fatalf("wrote %d packets; want 5 (max_packets cap)", len(recs))
 	}
-	if w.PacketsWritten() != 5 {
-		t.Fatalf("PacketsWritten = %d; want 5", w.PacketsWritten())
+	if w.packetsWritten.Load() != 5 {
+		t.Fatalf("PacketsWritten = %d; want 5", w.packetsWritten.Load())
 	}
 }

@@ -127,7 +127,7 @@ func New(t testing.TB) *Lab {
 	// not tear down each other's active containers or networks.
 	staleSweepOnce.Do(func() {
 		sweepCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		_ = CleanupStaleResources(sweepCtx)
+		_ = cleanupStaleResources(sweepCtx)
 		cancel()
 	})
 
@@ -159,8 +159,8 @@ func New(t testing.TB) *Lab {
 	return l
 }
 
-// OnCleanup registers a callback to be invoked in LIFO order before containers are terminated during Lab.Cleanup.
-func (l *Lab) OnCleanup(fn func(context.Context)) {
+// onCleanup registers a callback to be invoked in LIFO order before containers are terminated during Lab.Cleanup.
+func (l *Lab) onCleanup(fn func(context.Context)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.cleanups = append(l.cleanups, fn)
@@ -243,8 +243,8 @@ func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f 
 	}
 }
 
-// CleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
-func CleanupStaleResources(ctx context.Context) error {
+// cleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
+func cleanupStaleResources(ctx context.Context) error {
 	return withDockerClient(ctx, func(cli client.APIClient) error {
 		f := make(client.Filters).Add("label", LabelManagedBy+"=true")
 		forceRemoveContainersByFilter(ctx, cli, f)
@@ -499,9 +499,9 @@ func (n *Node) Ping(ctx context.Context, targetIP string, count int) (string, er
 	})
 }
 
-// EnsureDarkoob builds (once per test process) and copies the darkoob binary
+// ensureDarkoob builds (once per test process) and copies the darkoob binary
 // into the Node, returning its path inside the container.
-func (n *Node) EnsureDarkoob(ctx context.Context) (string, error) {
+func (n *Node) ensureDarkoob(ctx context.Context) (string, error) {
 	if n.t != nil {
 		n.t.Helper()
 	}
@@ -532,7 +532,7 @@ func (n *Node) ensureBinary(ctx context.Context, builder *agentBuilder, containe
 
 func (n *Node) onCleanup(fn func(context.Context)) {
 	if n.lab != nil {
-		n.lab.OnCleanup(fn)
+		n.lab.onCleanup(fn)
 	} else if n.t != nil {
 		n.t.Cleanup(func() {
 			fn(context.Background())

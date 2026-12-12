@@ -14,10 +14,27 @@ import (
 	wasmhook "github.com/mazdakn/darkoob/hook/wasm"
 )
 
+func newTestEvent(spec hook.EventSpec, mod string) *hook.Event {
+	ev, err := hook.NewRunner(spec).NewEvent(spec.Name, mod)
+	if err != nil {
+		panic(err)
+	}
+	return ev
+}
+
+func wasmFileOpt(t testing.TB, wasmBytes []byte) wasmhook.Option {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hook.wasm")
+	if err := os.WriteFile(path, wasmBytes, 0o600); err != nil {
+		t.Fatalf("write wasm file: %v", err)
+	}
+	return wasmhook.WithFile(path)
+}
+
 func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 	h, err := wasmhook.New(
 		wasmhook.WithName("client-check"),
-		wasmhook.WithBytes(buildClientCheckHookWasm()),
+		wasmFileOpt(t, buildClientCheckHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -31,7 +48,7 @@ func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
 
 	// Allowed: client_port >= 1024 and payload doesn't start with 'X'.
-	allowEv := hook.NewEvent(spec, "edge").
+	allowEv := newTestEvent(spec, "edge").
 		WithField("client_port", 40000).
 		WithField("payload", []byte("hello"))
 	act, err := h.Run(context.Background(), allowEv.Context())
@@ -46,7 +63,7 @@ func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 	}
 
 	// Denied: client_port < 1024.
-	lowPortEv := hook.NewEvent(spec, "edge").
+	lowPortEv := newTestEvent(spec, "edge").
 		WithField("client_port", 80).
 		WithField("payload", []byte("hello"))
 	act, err = h.Run(context.Background(), lowPortEv.Context())
@@ -55,7 +72,7 @@ func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 	}
 
 	// Denied: payload starts with 'X' (0x58).
-	badPayloadEv := hook.NewEvent(spec, "edge").
+	badPayloadEv := newTestEvent(spec, "edge").
 		WithField("client_port", 40000).
 		WithField("payload", []byte("X-blocked"))
 	act, err = h.Run(context.Background(), badPayloadEv.Context())
@@ -67,14 +84,14 @@ func TestWasmHookHostFunctionsAllowDenyAndMeta(t *testing.T) {
 func TestWasmHookJSONAndEventHostCalls(t *testing.T) {
 	h, err := wasmhook.New(
 		wasmhook.WithName("json-inspector"),
-		wasmhook.WithBytes(buildJSONCopyHookWasm()),
+		wasmFileOpt(t, buildJSONCopyHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	defer func() { _ = h.Close() }()
 
-	ev := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge-udp").
+	ev := newTestEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge-udp").
 		WithField("client_ip", "192.0.2.10")
 	act, err := h.Run(context.Background(), ev.Context())
 	if err != nil || act != hook.Allow {
@@ -95,7 +112,7 @@ func TestWasmHookJSONAndEventHostCalls(t *testing.T) {
 	}
 
 	// Without CapRead, get_context_json must NOT leak fields.
-	noReadEv := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapMeta}, "edge-udp").
+	noReadEv := newTestEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapMeta}, "edge-udp").
 		WithField("client_ip", "192.0.2.10")
 	if act, err := h.Run(context.Background(), noReadEv.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("Run noReadFields = (%v, %v); want (Allow, nil)", act, err)
@@ -109,7 +126,7 @@ func TestWasmHookJSONAndEventHostCalls(t *testing.T) {
 func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	checkHook, err := wasmhook.New(
 		wasmhook.WithName("client-check"),
-		wasmhook.WithBytes(buildClientCheckHookWasm()),
+		wasmFileOpt(t, buildClientCheckHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New client-check: %v", err)
@@ -117,21 +134,21 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	defer func() { _ = checkHook.Close() }()
 
 	// Missing CapRead fails with ErrCapabilityDenied.
-	noRead := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapMeta | hook.CapVerdict}, "m").
+	noRead := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapMeta | hook.CapVerdict}, "m").
 		WithField("client_port", 40000).WithField("payload", []byte("hi"))
 	if act, err := checkHook.Run(context.Background(), noRead.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("missing CapRead = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
 	}
 
 	// Missing CapMeta fails with ErrCapabilityDenied when guest calls set_meta.
-	noMeta := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapVerdict}, "m").
+	noMeta := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapVerdict}, "m").
 		WithField("client_port", 40000).WithField("payload", []byte("hi"))
 	if act, err := checkHook.Run(context.Background(), noMeta.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("missing CapMeta = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
 	}
 
 	// Missing CapVerdict fails with ErrCapabilityDenied when guest returns -1.
-	noVerdict := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapMeta}, "m").
+	noVerdict := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapRead | hook.CapMeta}, "m").
 		WithField("client_port", 80).WithField("payload", []byte("hi"))
 	if act, err := checkHook.Run(context.Background(), noVerdict.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("missing CapVerdict = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
@@ -140,14 +157,14 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	// Guest calling set_field (and ignoring -1 return) must fail closed without CapWrite.
 	setFieldHook, err := wasmhook.New(
 		wasmhook.WithName("set-field"),
-		wasmhook.WithBytes(buildSetFieldHookWasm()),
+		wasmFileOpt(t, buildSetFieldHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New set-field: %v", err)
 	}
 	defer func() { _ = setFieldHook.Close() }()
 
-	roEv := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge").
+	roEv := newTestEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "edge").
 		WithField("payload", []byte("orig"))
 	if act, err := setFieldHook.Run(context.Background(), roEv.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("set_field without CapWrite = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
@@ -157,7 +174,7 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	}
 
 	// Same guest succeeds when CapWrite allows "payload".
-	rwEv := hook.NewEvent(hook.EventSpec{
+	rwEv := newTestEvent(hook.EventSpec{
 		Name:           "packet",
 		Capabilities:   hook.CapAll,
 		WritableFields: []string{"payload"},
@@ -172,18 +189,18 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	// Guest checking has_cap("write").
 	hasCapHook, err := wasmhook.New(
 		wasmhook.WithName("has-cap"),
-		wasmhook.WithBytes(buildHasCapHookWasm()),
+		wasmFileOpt(t, buildHasCapHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New has-cap: %v", err)
 	}
 	defer func() { _ = hasCapHook.Close() }()
 
-	withWrite := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapWrite | hook.CapVerdict}, "m")
+	withWrite := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapWrite | hook.CapVerdict}, "m")
 	if act, err := hasCapHook.Run(context.Background(), withWrite.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("has_cap granted = (%v, %v); want (Allow, nil)", act, err)
 	}
-	withoutWrite := hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapVerdict}, "m")
+	withoutWrite := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapVerdict}, "m")
 	if act, err := hasCapHook.Run(context.Background(), withoutWrite.Context()); err != nil || act != hook.Deny {
 		t.Fatalf("has_cap missing = (%v, %v); want (Deny, nil)", act, err)
 	}
@@ -191,7 +208,7 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	// Test has_field, get_meta, del_meta, set_field_int, and log host functions.
 	fullOpsHook, err := wasmhook.New(
 		wasmhook.WithName("full-ops"),
-		wasmhook.WithBytes(buildMetaAndFieldIntOpsHookWasm()),
+		wasmFileOpt(t, buildMetaAndFieldIntOpsHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New full-ops: %v", err)
@@ -199,7 +216,7 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	defer func() { _ = fullOpsHook.Close() }()
 
 	// Succeeds with CapAll.
-	fullEv := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll}, "tx").
+	fullEv := newTestEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll}, "tx").
 		WithField("dst_port", 80).
 		WithMeta(map[string]any{"tmp": "val"})
 	if act, err := fullOpsHook.Run(context.Background(), fullEv.Context()); err != nil || act != hook.Allow {
@@ -213,21 +230,21 @@ func TestWasmHookCapabilityEnforcement(t *testing.T) {
 	}
 
 	// Fails without CapRead (has_field / get_meta).
-	noReadOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapWrite | hook.CapMeta}, "tx").
+	noReadOps := newTestEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapWrite | hook.CapMeta}, "tx").
 		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
 	if act, err := fullOpsHook.Run(context.Background(), noReadOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("full-ops without CapRead = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
 	}
 
 	// Fails without CapMeta (del_meta).
-	noMetaOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapWrite}, "tx").
+	noMetaOps := newTestEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapWrite}, "tx").
 		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
 	if act, err := fullOpsHook.Run(context.Background(), noMetaOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("full-ops without CapMeta = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
 	}
 
 	// Fails without CapWrite (set_field_int).
-	noWriteOps := hook.NewEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapMeta}, "tx").
+	noWriteOps := newTestEvent(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapMeta}, "tx").
 		WithField("dst_port", 80).WithMeta(map[string]any{"tmp": "val"})
 	if act, err := fullOpsHook.Run(context.Background(), noWriteOps.Context()); !errors.Is(err, hook.ErrCapabilityDenied) || act != hook.Deny {
 		t.Fatalf("full-ops without CapWrite = (%v, %v); want (Deny, ErrCapabilityDenied)", act, err)
@@ -259,7 +276,7 @@ func TestWasmHookConcurrencyAndFile(t *testing.T) {
 				if i%2 == 1 {
 					port = 100
 				}
-				ev := hook.NewEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "srv").
+				ev := newTestEvent(hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}, "srv").
 					WithField("client_port", port).
 					WithField("payload", []byte("ok"))
 				act, err := h.Run(context.Background(), ev.Context())
@@ -284,7 +301,7 @@ func TestWasmHookConcurrencyAndFile(t *testing.T) {
 func TestWasmHookTimeoutOnInfiniteLoop(t *testing.T) {
 	h, err := wasmhook.New(
 		wasmhook.WithName("looper"),
-		wasmhook.WithBytes(buildInfiniteLoopHookWasm()),
+		wasmFileOpt(t, buildInfiniteLoopHookWasm()),
 		wasmhook.WithTimeout(30*time.Millisecond),
 	)
 	if err != nil {
@@ -292,7 +309,7 @@ func TestWasmHookTimeoutOnInfiniteLoop(t *testing.T) {
 	}
 	defer func() { _ = h.Close() }()
 
-	act, err := h.Run(context.Background(), hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
+	act, err := h.Run(context.Background(), newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
 	if err == nil || !strings.Contains(err.Error(), "timed out") || act != hook.Deny {
 		t.Fatalf("expected timeout error + Deny, got act=%v err=%v", act, err)
 	}
@@ -302,7 +319,7 @@ func TestWasmHookContextCancelWithoutTimeout(t *testing.T) {
 	// Even with timeout == 0, cancelling ctx must interrupt an infinite loop.
 	h, err := wasmhook.New(
 		wasmhook.WithName("looper-cancel"),
-		wasmhook.WithBytes(buildInfiniteLoopHookWasm()),
+		wasmFileOpt(t, buildInfiniteLoopHookWasm()),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -312,7 +329,7 @@ func TestWasmHookContextCancelWithoutTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 
-	act, err := h.Run(ctx, hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
+	act, err := h.Run(ctx, newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context())
 	if !errors.Is(err, context.DeadlineExceeded) || act != hook.Deny {
 		t.Fatalf("expected context.DeadlineExceeded + Deny, got act=%v err=%v", act, err)
 	}
@@ -321,7 +338,7 @@ func TestWasmHookContextCancelWithoutTimeout(t *testing.T) {
 func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
 	h, err := wasmhook.New(
 		wasmhook.WithName("trap-counter"),
-		wasmhook.WithBytes(buildStatefulTrapHookWasm()),
+		wasmFileOpt(t, buildStatefulTrapHookWasm()),
 		wasmhook.WithMaxPoolSize(1),
 	)
 	if err != nil {
@@ -332,7 +349,7 @@ func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
 	spec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
 
 	// Call 1: no trap -> counter becomes 1 (reused instance).
-	ev1 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	ev1 := newTestEvent(spec, "m").WithField("trap", 0)
 	if act, err := h.Run(context.Background(), ev1.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("call 1 = (%v, %v); want (Allow, nil)", act, err)
 	}
@@ -341,7 +358,7 @@ func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
 	}
 
 	// Call 2: no trap -> same pooled instance increments counter to 2.
-	ev2 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	ev2 := newTestEvent(spec, "m").WithField("trap", 0)
 	if act, err := h.Run(context.Background(), ev2.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("call 2 = (%v, %v); want (Allow, nil)", act, err)
 	}
@@ -350,13 +367,13 @@ func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
 	}
 
 	// Call 3: triggers unreachable trap after mutating global state -> must fail and discard instance.
-	ev3 := hook.NewEvent(spec, "m").WithField("trap", 1)
+	ev3 := newTestEvent(spec, "m").WithField("trap", 1)
 	if act, err := h.Run(context.Background(), ev3.Context()); err == nil || act != hook.Deny {
 		t.Fatalf("call 3 trap = (%v, %v); want (Deny, error)", act, err)
 	}
 
 	// Call 4: must run on a fresh instance with counter reset back to 1.
-	ev4 := hook.NewEvent(spec, "m").WithField("trap", 0)
+	ev4 := newTestEvent(spec, "m").WithField("trap", 0)
 	if act, err := h.Run(context.Background(), ev4.Context()); err != nil || act != hook.Allow {
 		t.Fatalf("call 4 = (%v, %v); want (Allow, nil)", act, err)
 	}
@@ -367,7 +384,7 @@ func TestWasmHookDiscardsTrappedInstance(t *testing.T) {
 
 func TestWasmHookMemoryLimitAndMaxPoolSize(t *testing.T) {
 	if _, err := wasmhook.New(
-		wasmhook.WithBytes(buildConstReturnHookWasm(0)),
+		wasmFileOpt(t, buildConstReturnHookWasm(0)),
 		wasmhook.WithMaxPoolSize(0),
 	); err == nil {
 		t.Fatal("expected error for non-positive max_pool_size")
@@ -376,7 +393,7 @@ func TestWasmHookMemoryLimitAndMaxPoolSize(t *testing.T) {
 	// Module declares 2 pages of memory; limit of 1 page must reject it.
 	twoPageMod := buildMultiPageMemoryHookWasm(2)
 	if _, err := wasmhook.New(
-		wasmhook.WithBytes(twoPageMod),
+		wasmFileOpt(t, twoPageMod),
 		wasmhook.WithMemoryLimitPages(1),
 	); err == nil {
 		t.Fatal("expected error when module exceeds memory limit pages")
@@ -384,7 +401,7 @@ func TestWasmHookMemoryLimitAndMaxPoolSize(t *testing.T) {
 
 	// With 2 pages allowed, the same module succeeds.
 	h, err := wasmhook.New(
-		wasmhook.WithBytes(twoPageMod),
+		wasmFileOpt(t, twoPageMod),
 		wasmhook.WithMemoryLimitPages(2),
 		wasmhook.WithMaxPoolSize(2),
 	)
@@ -392,7 +409,7 @@ func TestWasmHookMemoryLimitAndMaxPoolSize(t *testing.T) {
 		t.Fatalf("New with 2 pages allowed: %v", err)
 	}
 	defer func() { _ = h.Close() }()
-	if act, err := h.Run(context.Background(), hook.NewEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context()); err != nil || act != hook.Allow {
+	if act, err := h.Run(context.Background(), newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m").Context()); err != nil || act != hook.Allow {
 		t.Fatalf("Run = (%v, %v); want (Allow, nil)", act, err)
 	}
 }
@@ -507,16 +524,13 @@ func buildMultiPageMemoryHookWasm(minPages uint32) []byte {
 
 func TestWasmHookValidationAndClose(t *testing.T) {
 	if _, err := wasmhook.New(); err == nil {
-		t.Fatal("expected error when neither bytes nor file is set")
+		t.Fatal("expected error when file is not set")
 	}
-	if _, err := wasmhook.New(wasmhook.WithBytes([]byte{0}), wasmhook.WithFile("a.wasm")); err == nil {
-		t.Fatal("expected error when both bytes and file are set")
-	}
-	if _, err := wasmhook.New(wasmhook.WithBytes([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})); err == nil {
+	if _, err := wasmhook.New(wasmFileOpt(t, []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})); err == nil {
 		t.Fatal("expected error for module missing hook export")
 	}
 
-	h, err := wasmhook.New(wasmhook.WithBytes(buildConstReturnHookWasm(0)))
+	h, err := wasmhook.New(wasmFileOpt(t, buildConstReturnHookWasm(0)))
 	if err != nil {
 		t.Fatalf("New const hook: %v", err)
 	}
@@ -524,12 +538,12 @@ func TestWasmHookValidationAndClose(t *testing.T) {
 		t.Fatal("expected error for nil context")
 	}
 	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
-	act, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context())
+	act, err := h.Run(context.Background(), newTestEvent(evSpec, "m").Context())
 	if err != nil || act != hook.Allow {
 		t.Fatalf("Run const 0 = (%v, %v); want (Allow, nil)", act, err)
 	}
 	_ = h.Close()
-	if _, err := h.Run(context.Background(), hook.NewEvent(evSpec, "m").Context()); err == nil {
+	if _, err := h.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err == nil {
 		t.Fatal("expected error after Close")
 	}
 }
