@@ -53,7 +53,7 @@ func buildEchoSpec(cfg echoConfig) *config.Spec {
 	replyOut := config.EndpointRef{Module: "udp-in", Port: "reply"}
 	spec.Chains["echo"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "udp-in"}},
-		Transforms: []config.TransformRef{{Ref: "echo"}},
+		Transforms: []config.ModuleRef{{Ref: "echo"}},
 		To:         &replyOut,
 	}
 

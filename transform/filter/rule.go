@@ -344,14 +344,6 @@ func (r *Rule) PacketCount() uint64 {
 	return r.packetCount.Load()
 }
 
-func (r *Rule) ResetPacketCount() {
-	r.packetCount.Store(0)
-}
-
 func (r *Rule) ByteCount() uint64 {
 	return r.byteCount.Load()
-}
-
-func (r *Rule) ResetByteCount() {
-	r.byteCount.Store(0)
 }

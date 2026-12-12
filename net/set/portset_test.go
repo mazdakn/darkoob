@@ -61,91 +61,10 @@ func TestPortSetAdd(t *testing.T) {
 	}
 }
 
-func TestPortSetDelete(t *testing.T) {
+func TestPortSetAddUnsupportedType(t *testing.T) {
 	ps := NewPortSet()
-
-	err := ps.Add(uint16(80))
-	if err != nil {
-		t.Fatalf("ps.Add(80) unexpected error: %v", err)
-	}
-	err = ps.Add(uint16(443))
-	if err != nil {
-		t.Fatalf("ps.Add(443) unexpected error: %v", err)
-	}
-	if !ps.Match(uint16(80)) {
-		t.Errorf("expected match for 80")
-	}
-
-	if err := ps.Delete(uint16(80)); err != nil {
-		t.Fatalf("ps.Delete(80) unexpected error: %v", err)
-	}
-	if ps.Match(uint16(80)) {
-		t.Errorf("expected no match for 80 after delete")
-	}
-	if !ps.Match(uint16(443)) {
-		t.Errorf("expected match for 443")
-	}
-}
-
-func TestPortSetDeleteRange(t *testing.T) {
-	ps := NewPortSet()
-	if err := ps.Add(uint16(80)); err != nil {
-		t.Fatalf("ps.Add(80) unexpected error: %v", err)
-	}
-	if err := ps.Add("1024-65535"); err != nil {
-		t.Fatalf("ps.Add(1024-65535) unexpected error: %v", err)
-	}
-	if !ps.Match(uint16(8080)) {
-		t.Errorf("expected match for 8080")
-	}
-
-	if err := ps.Delete(port.Port{Number: 1024, End: 65535}); err != nil {
-		t.Fatalf("ps.Delete unexpected error: %v", err)
-	}
-	if ps.Match(uint16(8080)) {
-		t.Errorf("expected no match for 8080 after delete")
-	}
-	if !ps.Match(uint16(80)) {
-		t.Errorf("expected match for 80")
-	}
-}
-
-func TestPortSetDeleteRangeString(t *testing.T) {
-	ps := NewPortSet()
-	if err := ps.Add("1024-65535"); err != nil {
-		t.Fatalf("ps.Add unexpected error: %v", err)
-	}
-	if !ps.Match(uint16(8080)) {
-		t.Errorf("expected match for 8080")
-	}
-
-	if err := ps.Delete("1024-65535"); err != nil {
-		t.Fatalf("ps.Delete unexpected error: %v", err)
-	}
-	if ps.Match(uint16(8080)) {
-		t.Errorf("expected no match for 8080 after delete")
-	}
-}
-
-func TestPortSetDeleteUnsupportedType(t *testing.T) {
-	ps := NewPortSet()
-	if err := ps.Delete(3.14); err == nil {
-		t.Fatal("ps.Delete(3.14) expected error, got nil")
-	}
-}
-
-func TestPortSetDeleteMissing(t *testing.T) {
-	ps := NewPortSet()
-	if err := ps.Add(uint16(80)); err != nil {
-		t.Fatalf("ps.Add(80) unexpected error: %v", err)
-	}
-
-	// Deleting a value that was never added is a no-op, not an error.
-	if err := ps.Delete(uint16(443)); err != nil {
-		t.Fatalf("ps.Delete(443) unexpected error: %v", err)
-	}
-	if !ps.Match(uint16(80)) {
-		t.Errorf("expected match for 80")
+	if err := ps.Add(3.14); err == nil {
+		t.Fatal("ps.Add(3.14) expected error, got nil")
 	}
 }
 

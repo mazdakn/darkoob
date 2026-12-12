@@ -84,52 +84,29 @@ func (e *endpointHandle) portMethod(_ *starlark.Thread, _ *starlark.Builtin, arg
 	}, nil
 }
 
-// transformHandle is a first-class Starlark value representing either a named
-// transformer or an inline transformer specification.
-type transformHandle struct {
-	ref config.TransformRef
+// moduleRefHandle is a first-class Starlark value representing either a named
+// module reference or an inline module specification (transform or hook).
+type moduleRefHandle struct {
+	kind string
+	ref  config.ModuleRef
 }
 
-var _ starlark.Value = (*transformHandle)(nil)
+var _ starlark.Value = (*moduleRefHandle)(nil)
 
-func (t *transformHandle) String() string {
-	if t.ref.Inline != nil {
-		return fmt.Sprintf("inline_transform(%s)", t.ref.Inline.Type)
+func (m *moduleRefHandle) String() string {
+	if m.ref.Inline != nil {
+		return fmt.Sprintf("inline_%s(%s)", m.kind, m.ref.Inline.Type)
 	}
-	return t.ref.Ref
+	return m.ref.Ref
 }
-func (t *transformHandle) Type() string         { return "transform" }
-func (t *transformHandle) Freeze()              {}
-func (t *transformHandle) Truth() starlark.Bool { return starlark.True }
-func (t *transformHandle) Hash() (uint32, error) {
-	if t.ref.Inline != nil {
-		return 0, fmt.Errorf("unhashable type: inline transform")
+func (m *moduleRefHandle) Type() string         { return m.kind }
+func (m *moduleRefHandle) Freeze()              {}
+func (m *moduleRefHandle) Truth() starlark.Bool { return starlark.True }
+func (m *moduleRefHandle) Hash() (uint32, error) {
+	if m.ref.Inline != nil {
+		return 0, fmt.Errorf("unhashable type: inline %s", m.kind)
 	}
-	return hashString("transform:" + t.ref.Ref), nil
-}
-
-// hookHandle is a first-class Starlark value representing either a named hook
-// or an inline hook specification.
-type hookHandle struct {
-	ref config.HookRef
-}
-
-var _ starlark.Value = (*hookHandle)(nil)
-
-func (h *hookHandle) String() string {
-	if h.ref.Inline != nil {
-		return fmt.Sprintf("inline_hook(%s)", h.ref.Inline.Type)
-	}
-	return h.ref.Ref
-}
-func (h *hookHandle) Type() string         { return "hook" }
-func (h *hookHandle) Freeze()              {}
-func (h *hookHandle) Truth() starlark.Bool { return starlark.True }
-func (h *hookHandle) Hash() (uint32, error) {
-	if h.ref.Inline != nil {
-		return 0, fmt.Errorf("unhashable type: inline hook")
-	}
-	return hashString("hook:" + h.ref.Ref), nil
+	return hashString(m.kind + ":" + m.ref.Ref), nil
 }
 
 // routeHandle represents a single route entry created by route(...) for a
@@ -198,43 +175,26 @@ func dictToInlineModuleSpec(d *starlark.Dict, kind string) (*config.ModuleSpec, 
 	}, nil
 }
 
-func toTransformRef(v starlark.Value) (config.TransformRef, error) {
+func toModuleRef(v starlark.Value, kind string) (config.ModuleRef, error) {
 	switch x := v.(type) {
-	case *transformHandle:
+	case *moduleRefHandle:
+		if x.kind != kind {
+			return config.ModuleRef{}, fmt.Errorf("expected %s handle, string, or inline dict, got %s", kind, v.Type())
+		}
 		return x.ref, nil
 	case starlark.String:
 		if string(x) == "" {
-			return config.TransformRef{}, fmt.Errorf("transform name must not be empty")
+			return config.ModuleRef{}, fmt.Errorf("%s name must not be empty", kind)
 		}
-		return config.TransformRef{Ref: string(x)}, nil
+		return config.ModuleRef{Ref: string(x)}, nil
 	case *starlark.Dict:
-		spec, err := dictToInlineModuleSpec(x, "transform")
+		spec, err := dictToInlineModuleSpec(x, kind)
 		if err != nil {
-			return config.TransformRef{}, err
+			return config.ModuleRef{}, err
 		}
-		return config.TransformRef{Inline: spec}, nil
+		return config.ModuleRef{Inline: spec}, nil
 	default:
-		return config.TransformRef{}, fmt.Errorf("expected transform handle, string, or inline dict, got %s", v.Type())
-	}
-}
-
-func toHookRef(v starlark.Value) (config.HookRef, error) {
-	switch x := v.(type) {
-	case *hookHandle:
-		return x.ref, nil
-	case starlark.String:
-		if string(x) == "" {
-			return config.HookRef{}, fmt.Errorf("hook name must not be empty")
-		}
-		return config.HookRef{Ref: string(x)}, nil
-	case *starlark.Dict:
-		spec, err := dictToInlineModuleSpec(x, "hook")
-		if err != nil {
-			return config.HookRef{}, err
-		}
-		return config.HookRef{Inline: spec}, nil
-	default:
-		return config.HookRef{}, fmt.Errorf("expected hook handle, string, or inline dict, got %s", v.Type())
+		return config.ModuleRef{}, fmt.Errorf("expected %s handle, string, or inline dict, got %s", kind, v.Type())
 	}
 }
 

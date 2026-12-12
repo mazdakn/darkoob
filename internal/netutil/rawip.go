@@ -1,3 +1,5 @@
+// Package netutil provides small networking helpers shared across darkoob I/O
+// packages.
 package netutil
 
 import (
@@ -10,6 +12,12 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+// NormalizeAddrPort unmaps IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
+// so address comparisons and map keys remain canonical.
+func NormalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
 
 // LinkTypeRaw is the libpcap LINKTYPE/DLT value for Raw IP (IPv4/IPv6 without
 // link-layer headers).

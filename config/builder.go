@@ -258,7 +258,7 @@ func (b *builder) instantiateHook(name string, ms ModuleSpec) (hook.Hook, error)
 	return h, nil
 }
 
-func (b *builder) buildContextWithHooks(ownerName string, hookRefs map[string][]HookRef) (BuildContext, error) {
+func (b *builder) buildContextWithHooks(ownerName string, hookRefs map[string][]ModuleRef) (BuildContext, error) {
 	ctx := b.ctx
 	if len(hookRefs) == 0 {
 		return ctx, nil

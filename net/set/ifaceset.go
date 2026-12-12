@@ -47,14 +47,9 @@ func validateIfaceName(name string) error {
 	return nil
 }
 
-// Delete removes iface from the set.
-func (s *IfaceSet) Delete(iface string) {
-	s.set.Delete(iface)
-}
-
 // Match reports whether iface is present in the set.
 func (s *IfaceSet) Match(iface string) bool {
-	return s.Exists(iface)
+	return s.exists(iface)
 }
 
 // MatchEndpoint implements EndpointSet by matching against iface.

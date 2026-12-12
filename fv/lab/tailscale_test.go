@@ -7,24 +7,14 @@ import (
 )
 
 func TestBuildHeadscaleConfig(t *testing.T) {
-	cfg := &headscaleConfig{
-		serverAddr: "172.28.10.254",
-		port:       DefaultHeadscalePort,
-		ipv4Prefix: "100.64.0.0/10",
-		ipv6Prefix: "fd7a:115c:a1e0::/48",
-		baseDomain: "tailnet.local",
-	}
-	WithHeadscalePort(8081)(cfg)
-	WithHeadscaleBaseDomain("lab.internal")(cfg)
-
-	yaml := buildHeadscaleConfig(cfg, "/var/run/headscale/headscale.sock")
+	yaml := buildHeadscaleConfig("172.28.10.254", "/var/run/headscale/headscale.sock")
 
 	expectedSnippets := []string{
-		"server_url: http://172.28.10.254:8081",
-		"listen_addr: 0.0.0.0:8081",
+		"server_url: http://172.28.10.254:8080",
+		"listen_addr: 0.0.0.0:8080",
 		"v4: 100.64.0.0/10",
 		"ipv4: 172.28.10.254",
-		"base_domain: lab.internal",
+		"base_domain: tailnet.local",
 		"unix_socket: /var/run/headscale/headscale.sock",
 	}
 	for _, snippet := range expectedSnippets {
@@ -44,8 +34,6 @@ func TestBuildTailscaleUpArgs(t *testing.T) {
 		WithLoginServer("http://172.28.10.254:8080"),
 		WithAuthKey("secret-preauth-key"),
 		WithHostname("ts-node-a"),
-		WithAcceptRoutes(true),
-		WithAdvertiseRoutes("172.28.10.0/24", "10.0.0.0/24"),
 	} {
 		opt(cfg)
 	}
@@ -62,8 +50,6 @@ func TestBuildTailscaleUpArgs(t *testing.T) {
 		"--login-server=http://172.28.10.254:8080",
 		"--auth-key=secret-preauth-key",
 		"--hostname=ts-node-a",
-		"--accept-routes",
-		"--advertise-routes=172.28.10.0/24,10.0.0.0/24",
 	}
 	if !slices.Equal(args, expected) {
 		t.Fatalf("buildTailscaleUpArgs() = %v, want %v", args, expected)

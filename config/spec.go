@@ -50,33 +50,42 @@ type EngineSpec struct {
 
 // ModuleSpec describes a typed module instance (an I/O module, Transformer, or Hook).
 type ModuleSpec struct {
-	Type   string               `json:"type"`
-	Config map[string]any       `json:"config,omitempty"`
-	Hooks  map[string][]HookRef `json:"hooks,omitempty"`
+	Type   string                 `json:"type"`
+	Config map[string]any         `json:"config,omitempty"`
+	Hooks  map[string][]ModuleRef `json:"hooks,omitempty"`
 }
 
-// HookRef references either a named hook in Spec.Hooks or an inline ModuleSpec
-// attached to a module event.
-type HookRef struct {
+// ModuleRef references either a named module (in Spec.Transforms or Spec.Hooks)
+// or an inline ModuleSpec.
+type ModuleRef struct {
 	Ref    string
 	Inline *ModuleSpec
 }
 
-// MarshalJSON encodes a named hook reference as a JSON string and an inline
-// hook as a ModuleSpec object.
-func (h HookRef) MarshalJSON() ([]byte, error) {
-	return marshalModuleRef(h.Ref, h.Inline)
+// MarshalJSON encodes a named module reference as a JSON string and an inline
+// module as a ModuleSpec object.
+func (r ModuleRef) MarshalJSON() ([]byte, error) {
+	if r.Inline != nil {
+		return json.Marshal(r.Inline)
+	}
+	return json.Marshal(r.Ref)
 }
 
 // UnmarshalJSON decodes either a JSON string (named reference) or a JSON object
 // (inline ModuleSpec).
-func (h *HookRef) UnmarshalJSON(data []byte) error {
-	ref, inline, err := unmarshalModuleRef(data, "hook")
-	if err != nil {
-		return err
+func (r *ModuleRef) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		r.Ref = s
+		r.Inline = nil
+		return nil
 	}
-	h.Ref = ref
-	h.Inline = inline
+	var m ModuleSpec
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("module ref must be a string or module object: %w", err)
+	}
+	r.Ref = ""
+	r.Inline = &m
 	return nil
 }
 
@@ -133,50 +142,6 @@ func (r *EndpointRef) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// TransformRef references either a named transformer in Spec.Transforms or an
-// inline ModuleSpec owned by a single Chain.
-type TransformRef struct {
-	Ref    string
-	Inline *ModuleSpec
-}
-
-// MarshalJSON encodes a named reference as a JSON string and an inline
-// transformer as a ModuleSpec object.
-func (t TransformRef) MarshalJSON() ([]byte, error) {
-	return marshalModuleRef(t.Ref, t.Inline)
-}
-
-// UnmarshalJSON decodes either a JSON string (named reference) or a JSON object
-// (inline ModuleSpec).
-func (t *TransformRef) UnmarshalJSON(data []byte) error {
-	ref, inline, err := unmarshalModuleRef(data, "transform")
-	if err != nil {
-		return err
-	}
-	t.Ref = ref
-	t.Inline = inline
-	return nil
-}
-
-func marshalModuleRef(ref string, inline *ModuleSpec) ([]byte, error) {
-	if inline != nil {
-		return json.Marshal(inline)
-	}
-	return json.Marshal(ref)
-}
-
-func unmarshalModuleRef(data []byte, kind string) (string, *ModuleSpec, error) {
-	var s string
-	if err := json.Unmarshal(data, &s); err == nil {
-		return s, nil, nil
-	}
-	var m ModuleSpec
-	if err := json.Unmarshal(data, &m); err != nil {
-		return "", nil, fmt.Errorf("%s ref must be a string or module object: %w", kind, err)
-	}
-	return "", &m, nil
-}
-
 // RouteSpec defines a single match-based routing entry in a routed FanOut.
 type RouteSpec struct {
 	Name  string         `json:"name,omitempty"`
@@ -216,7 +181,7 @@ type ChainSpec struct {
 	From            []EndpointRef  `json:"from,omitempty"`
 	FanIn           bool           `json:"fan_in,omitempty"`
 	FanInBufferSize int            `json:"fan_in_buffer_size,omitempty"`
-	Transforms      []TransformRef `json:"transforms,omitempty"`
+	Transforms      []ModuleRef    `json:"transforms,omitempty"`
 	To              *EndpointRef   `json:"to,omitempty"`
 }
 

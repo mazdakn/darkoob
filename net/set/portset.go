@@ -37,7 +37,7 @@ func NewPortSet() *PortSet {
 	return &PortSet{*newSet[uint16](), nil}
 }
 
-func toPortRange(op string, v any) (portRange, error) {
+func toPortRange(v any) (portRange, error) {
 	switch val := v.(type) {
 	case uint16:
 		return portRange{val, val}, nil
@@ -60,7 +60,7 @@ func toPortRange(op string, v any) (portRange, error) {
 		}
 		return portRange{parsed.Number, parsed.Number}, nil
 	default:
-		return portRange{}, fmt.Errorf("%s: unsupported type %T", op, v)
+		return portRange{}, fmt.Errorf("PortSet.Add: unsupported type %T", v)
 	}
 }
 
@@ -68,31 +68,14 @@ func toPortRange(op string, v any) (portRange, error) {
 // (optionally representing a range), or a string representation of a port
 // number, well-known port name (e.g. "http"), or port range (e.g. "1024-65535").
 func (p *PortSet) Add(v any) error {
-	r, err := toPortRange("PortSet.Add", v)
+	r, err := toPortRange(v)
 	if err != nil {
 		return err
 	}
 	if r.start == r.end {
 		p.set.Add(r.start)
-	} else {
+	} else if !slices.Contains(p.ranges, r) {
 		p.ranges = append(p.ranges, r)
-	}
-	return nil
-}
-
-// Delete removes a value from the set. v accepts the same types as Add: a
-// uint16 port number, a port.Port (optionally representing a range), or a
-// string representation of a port number, well-known port name (e.g. "http"),
-// or port range (e.g. "1024-65535").
-func (p *PortSet) Delete(v any) error {
-	r, err := toPortRange("PortSet.Delete", v)
-	if err != nil {
-		return err
-	}
-	if r.start == r.end {
-		p.set.Delete(r.start)
-	} else if i := slices.Index(p.ranges, r); i >= 0 {
-		p.ranges = slices.Delete(p.ranges, i, i+1)
 	}
 	return nil
 }
@@ -100,7 +83,7 @@ func (p *PortSet) Delete(v any) error {
 // Match reports whether port is present in the set or falls within any stored
 // range.
 func (p *PortSet) Match(port uint16) bool {
-	if p.Exists(port) {
+	if p.exists(port) {
 		return true
 	}
 	for _, r := range p.ranges {

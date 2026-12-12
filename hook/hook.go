@@ -115,19 +115,6 @@ func (e *Event) WithField(key string, val any) *Event {
 	return e
 }
 
-// WithFields copies all entries from fields into the event's initial fields and
-// returns e for chaining. Initial fields are not recorded in ChangedKeys.
-func (e *Event) WithFields(fields map[string]any) *Event {
-	if e == nil || len(fields) == 0 {
-		return e
-	}
-	if e.fields == nil {
-		e.fields = make(map[string]any, len(fields))
-	}
-	maps.Copy(e.fields, fields)
-	return e
-}
-
 // WithMeta seeds the event's initial metadata with a deep copy of meta and
 // returns e for chaining.
 func (e *Event) WithMeta(meta map[string]any) *Event {
@@ -138,7 +125,7 @@ func (e *Event) WithMeta(meta map[string]any) *Event {
 		e.meta = nil
 		return e
 	}
-	e.meta = CloneMap(meta)
+	e.meta = clone.Map(meta)
 	return e
 }
 
@@ -183,29 +170,7 @@ func (e *Event) Meta() map[string]any {
 	if e == nil || len(e.meta) == 0 {
 		return nil
 	}
-	return CloneMap(e.meta)
-}
-
-// MetaKeys returns the sorted keys present in the event's metadata.
-func (e *Event) MetaKeys() []string {
-	if e == nil || len(e.meta) == 0 {
-		return nil
-	}
-	return slices.Sorted(maps.Keys(e.meta))
-}
-
-// Clone returns an independent deep copy of e.
-func (e *Event) Clone() *Event {
-	if e == nil {
-		return nil
-	}
-	return &Event{
-		compiled:    e.compiled,
-		module:      e.module,
-		fields:      CloneMap(e.fields),
-		meta:        CloneMap(e.meta),
-		changedKeys: slices.Clone(e.changedKeys),
-	}
+	return clone.Map(e.meta)
 }
 
 // Context returns a capability-scoped *Context view backed by e, suitable for
@@ -337,17 +302,6 @@ func (c *Context) HasCapability(required Capability) bool {
 	return c.caps.Has(required)
 }
 
-// CanWriteField reports whether this Context permits writing key.
-func (c *Context) CanWriteField(key string) bool {
-	if c == nil || !c.caps.Has(CapWrite) || key == "" {
-		return false
-	}
-	if c.writableAll {
-		return true
-	}
-	return c.writableSet[key]
-}
-
 // WritableFields returns the sorted list of writable field keys when a field
 // allowlist is active (returning a non-nil empty slice when the allowlist
 // permits no fields), or nil when CapWrite is not granted or all fields are
@@ -372,7 +326,7 @@ func (c *Context) Field(key string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	return cloneValue(v), true
+	return clone.Value(v), true
 }
 
 // Fields returns a deep-cloned snapshot of all event fields if CapRead is
@@ -381,7 +335,7 @@ func (c *Context) Fields() map[string]any {
 	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
 		return nil
 	}
-	return CloneMap(c.ev.fields)
+	return clone.Map(c.ev.fields)
 }
 
 // HasField reports whether key exists in the event's fields (requires CapRead).
@@ -416,7 +370,7 @@ func (c *Context) SetField(key string, val any) error {
 	if !c.writableAll && !c.writableSet[key] {
 		return FieldNotWritableError(key, c.Event())
 	}
-	c.ev.setFieldInternal(key, cloneValue(val))
+	c.ev.setFieldInternal(key, clone.Value(val))
 	return nil
 }
 
@@ -430,7 +384,7 @@ func (c *Context) GetMeta(key string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	return cloneValue(v), true
+	return clone.Value(v), true
 }
 
 // Meta returns a deep-cloned snapshot of event metadata if CapRead is granted,
@@ -439,15 +393,7 @@ func (c *Context) Meta() map[string]any {
 	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
 		return nil
 	}
-	return CloneMap(c.ev.meta)
-}
-
-// MetaKeys returns the sorted metadata keys if CapRead is granted.
-func (c *Context) MetaKeys() []string {
-	if c == nil || c.ev == nil || !c.caps.Has(CapRead) {
-		return nil
-	}
-	return c.ev.MetaKeys()
+	return clone.Map(c.ev.meta)
 }
 
 // SetMeta stores a metadata value under key if CapMeta is granted.
@@ -464,7 +410,7 @@ func (c *Context) SetMeta(key string, val any) error {
 	if c.ev.meta == nil {
 		c.ev.meta = make(map[string]any)
 	}
-	c.ev.meta[key] = cloneValue(val)
+	c.ev.meta[key] = clone.Value(val)
 	return nil
 }
 
@@ -483,16 +429,6 @@ func (c *Context) DelMeta(key string) error {
 	return nil
 }
 
-// CloneMap returns a deep copy of a string-keyed metadata/field map.
-// Returns nil when src is empty.
-func CloneMap(src map[string]any) map[string]any {
-	return clone.Map(src)
-}
-
-func cloneValue(v any) any {
-	return clone.Value(v)
-}
-
 // Hook executes user-defined logic at a module lifecycle or event point.
 // Implementations must be safe for concurrent use if attached to modules that
 // fire hooks from multiple goroutines. Hooks that hold resources (such as a
@@ -500,13 +436,6 @@ func cloneValue(v any) any {
 type Hook interface {
 	Name() string
 	Run(ctx context.Context, hctx *Context) (Action, error)
-}
-
-// Hookable is an optional interface implemented by modules that expose named
-// hook event points and their capability specifications.
-type Hookable interface {
-	SupportedHooks() []string
-	HookSpecs() []EventSpec
 }
 
 // Func adapts a plain Go function to the Hook interface.
@@ -681,29 +610,6 @@ func (r *Runner) Has(event string) bool {
 	has := len(r.hooks[event]) > 0
 	r.mu.RUnlock()
 	return has
-}
-
-// SupportedEvents returns the sorted list of allowed event names configured on
-// this Runner, or nil if all event names are allowed.
-func (r *Runner) SupportedEvents() []string {
-	if r == nil || len(r.specs) == 0 {
-		return nil
-	}
-	return slices.Sorted(maps.Keys(r.specs))
-}
-
-// EventSpecs returns the sorted list of EventSpec declarations configured on
-// this Runner, or nil if no specs were declared.
-func (r *Runner) EventSpecs() []EventSpec {
-	if r == nil || len(r.specs) == 0 {
-		return nil
-	}
-	names := slices.Sorted(maps.Keys(r.specs))
-	out := make([]EventSpec, len(names))
-	for i, name := range names {
-		out[i] = r.specs[name].spec.Clone()
-	}
-	return out
 }
 
 // Run executes all hooks registered for ev.Event() sequentially in registration

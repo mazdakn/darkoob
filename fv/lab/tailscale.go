@@ -23,10 +23,6 @@ type HeadscaleOption func(*headscaleConfig)
 
 type headscaleConfig struct {
 	serverAddr string
-	port       int
-	ipv4Prefix string
-	ipv6Prefix string
-	baseDomain string
 }
 
 // WithHeadscaleServerAddr sets the IPv4 address advertised by Headscale in its server_url
@@ -34,20 +30,6 @@ type headscaleConfig struct {
 func WithHeadscaleServerAddr(addr string) HeadscaleOption {
 	return func(c *headscaleConfig) {
 		c.serverAddr = addr
-	}
-}
-
-// WithHeadscalePort sets the HTTP port on which Headscale listens (defaults to 8080).
-func WithHeadscalePort(port int) HeadscaleOption {
-	return func(c *headscaleConfig) {
-		c.port = port
-	}
-}
-
-// WithHeadscaleBaseDomain overrides the MagicDNS base domain (defaults to "tailnet.local").
-func WithHeadscaleBaseDomain(domain string) HeadscaleOption {
-	return func(c *headscaleConfig) {
-		c.baseDomain = domain
 	}
 }
 
@@ -79,12 +61,7 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 		return nil, err
 	}
 
-	cfg := &headscaleConfig{
-		port:       DefaultHeadscalePort,
-		ipv4Prefix: "100.64.0.0/10",
-		ipv6Prefix: "fd7a:115c:a1e0::/48",
-		baseDomain: "tailnet.local",
-	}
+	cfg := &headscaleConfig{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
@@ -98,7 +75,7 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 	pidFile := "/var/run/headscale.pid"
 	logFile := "/var/log/headscale.log"
 
-	configYAML := buildHeadscaleConfig(cfg, socketPath)
+	configYAML := buildHeadscaleConfig(cfg.serverAddr, socketPath)
 
 	if out, err := n.startDaemon(ctx, daemonSpec{
 		mkdirs:     []string{"/etc/headscale", "/var/lib/headscale", "/var/run/headscale", "/var/log"},
@@ -117,7 +94,7 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 	hs := &Headscale{
 		node:       n,
 		serverAddr: cfg.serverAddr,
-		port:       cfg.port,
+		port:       DefaultHeadscalePort,
 		configPath: configPath,
 		proc:       n.newManagedProcess("headscale", pidFile, "TERM", "0.05"),
 	}
@@ -209,7 +186,7 @@ func defaultNodeIP(n *Node) string {
 	return n.IPs[slices.Sorted(maps.Keys(n.IPs))[0]]
 }
 
-func buildHeadscaleConfig(cfg *headscaleConfig, socketPath string) string {
+func buildHeadscaleConfig(serverAddr, socketPath string) string {
 	return fmt.Sprintf(`---
 server_url: http://%s:%d
 listen_addr: 0.0.0.0:%d
@@ -219,8 +196,8 @@ grpc_allow_insecure: false
 noise:
   private_key_path: /var/lib/headscale/noise_private.key
 prefixes:
-  v4: %s
-  v6: %s
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
   allocation: sequential
 derp:
   server:
@@ -254,7 +231,7 @@ policy:
   path: ""
 dns:
   magic_dns: true
-  base_domain: %s
+  base_domain: tailnet.local
   override_local_dns: false
   nameservers:
     global: []
@@ -266,20 +243,18 @@ unix_socket_permission: "0770"
 logtail:
   enabled: false
 randomize_client_port: false
-`, cfg.serverAddr, cfg.port, cfg.port, cfg.ipv4Prefix, cfg.ipv6Prefix, cfg.serverAddr, cfg.baseDomain, socketPath)
+`, serverAddr, DefaultHeadscalePort, DefaultHeadscalePort, serverAddr, socketPath)
 }
 
 // TailscaleOption configures a Tailscale daemon and client session on a Node.
 type TailscaleOption func(*tailscaleConfig)
 
 type tailscaleConfig struct {
-	loginServer     string
-	authKey         string
-	hostname        string
-	port            int
-	iface           string
-	acceptRoutes    bool
-	advertiseRoutes []string
+	loginServer string
+	authKey     string
+	hostname    string
+	port        int
+	iface       string
 }
 
 // WithLoginServer specifies the coordination server URL (e.g. hs.URL()).
@@ -307,20 +282,6 @@ func WithHostname(hostname string) TailscaleOption {
 func WithTailscalePort(port int) TailscaleOption {
 	return func(c *tailscaleConfig) {
 		c.port = port
-	}
-}
-
-// WithAcceptRoutes enables accepting subnet routes advertised by other tailnet nodes.
-func WithAcceptRoutes(accept bool) TailscaleOption {
-	return func(c *tailscaleConfig) {
-		c.acceptRoutes = accept
-	}
-}
-
-// WithAdvertiseRoutes configures CIDR routes advertised by this Node to the tailnet.
-func WithAdvertiseRoutes(routes ...string) TailscaleOption {
-	return func(c *tailscaleConfig) {
-		c.advertiseRoutes = append(c.advertiseRoutes, routes...)
 	}
 }
 
@@ -455,12 +416,6 @@ func buildTailscaleUpArgs(socketPath string, cfg *tailscaleConfig) []string {
 	}
 	if cfg.hostname != "" {
 		args = append(args, "--hostname="+cfg.hostname)
-	}
-	if cfg.acceptRoutes {
-		args = append(args, "--accept-routes")
-	}
-	if len(cfg.advertiseRoutes) > 0 {
-		args = append(args, "--advertise-routes="+strings.Join(cfg.advertiseRoutes, ","))
 	}
 	return args
 }

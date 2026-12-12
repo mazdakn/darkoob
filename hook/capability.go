@@ -117,8 +117,3 @@ func (s EventSpec) Clone() EventSpec {
 		WritableFields: slices.Clone(s.WritableFields),
 	}
 }
-
-// HasCapability reports whether s grants required.
-func (s EventSpec) HasCapability(required Capability) bool {
-	return s.Capabilities.Has(required)
-}

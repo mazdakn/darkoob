@@ -245,11 +245,6 @@ def hook(ctx):
 	}
 	defer func() { _ = srv.Close() }()
 
-	specs := srv.HookSpecs()
-	if len(specs) != 1 || specs[0].Name != udpserver.EventClientAccept || specs[0].HasCapability(hook.CapWrite) {
-		t.Fatalf("HookSpecs() = %+v; want ClientAcceptSpec without CapWrite", specs)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

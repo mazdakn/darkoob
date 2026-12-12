@@ -32,12 +32,6 @@ func TestIPSetAddAddr(t *testing.T) {
 	if !s.Match(addr) {
 		t.Errorf("expected match for 10.1.2.3")
 	}
-	if err := s.Delete(addr); err != nil {
-		t.Fatalf("s.Delete(addr) unexpected error: %v", err)
-	}
-	if s.Match(addr) {
-		t.Errorf("expected no match for 10.1.2.3 after delete")
-	}
 }
 
 func TestIPSetAddInvalidPrefixOrAddr(t *testing.T) {
@@ -48,11 +42,11 @@ func TestIPSetAddInvalidPrefixOrAddr(t *testing.T) {
 	if err := s.Add(netip.Addr{}); err == nil {
 		t.Error("expected error adding invalid netip.Addr")
 	}
-	if err := s.Delete(netip.Prefix{}); err == nil {
-		t.Error("expected error deleting invalid netip.Prefix")
+	if err := s.Add("not-a-cidr"); err == nil {
+		t.Error("expected error adding invalid CIDR string")
 	}
-	if err := s.Delete(netip.Addr{}); err == nil {
-		t.Error("expected error deleting invalid netip.Addr")
+	if err := s.Add(42); err == nil {
+		t.Error("expected error adding unsupported type")
 	}
 }
 
@@ -63,64 +57,6 @@ func TestIPSetAddZeroPrefix(t *testing.T) {
 	}
 	if !s.Match(netip.MustParseAddr("203.0.113.1")) {
 		t.Errorf("expected match for 203.0.113.1")
-	}
-}
-
-func TestIPSetDelete(t *testing.T) {
-	s := NewIPSet()
-	net1, err := netip.ParsePrefix("10.0.0.0/8")
-	if err != nil {
-		t.Fatalf("ParsePrefix(10.0.0.0/8) unexpected error: %v", err)
-	}
-	net2, err := netip.ParsePrefix("192.168.0.0/16")
-	if err != nil {
-		t.Fatalf("ParsePrefix(192.168.0.0/16) unexpected error: %v", err)
-	}
-	if err := s.Add(net1); err != nil {
-		t.Fatalf("s.Add(net1) unexpected error: %v", err)
-	}
-	if err := s.Add(net2); err != nil {
-		t.Fatalf("s.Add(net2) unexpected error: %v", err)
-	}
-	if !s.Match(netip.MustParseAddr("10.1.2.3")) {
-		t.Errorf("expected match for 10.1.2.3")
-	}
-
-	if err := s.Delete(net1); err != nil {
-		t.Fatalf("s.Delete(net1) unexpected error: %v", err)
-	}
-	if s.Match(netip.MustParseAddr("10.1.2.3")) {
-		t.Errorf("expected no match for 10.1.2.3 after delete")
-	}
-	if !s.Match(netip.MustParseAddr("192.168.1.1")) {
-		t.Errorf("expected match for 192.168.1.1")
-	}
-}
-
-func TestIPSetDeleteString(t *testing.T) {
-	s := NewIPSet()
-	if err := s.Add("10.0.0.0/8"); err != nil {
-		t.Fatalf("s.Add(10.0.0.0/8) unexpected error: %v", err)
-	}
-	if !s.Match(netip.MustParseAddr("10.1.2.3")) {
-		t.Errorf("expected match for 10.1.2.3")
-	}
-
-	if err := s.Delete("10.0.0.0/8"); err != nil {
-		t.Fatalf("s.Delete(10.0.0.0/8) unexpected error: %v", err)
-	}
-	if s.Match(netip.MustParseAddr("10.1.2.3")) {
-		t.Errorf("expected no match for 10.1.2.3 after delete")
-	}
-}
-
-func TestIPSetDeleteInvalid(t *testing.T) {
-	s := NewIPSet()
-	if err := s.Delete("not-a-cidr"); err == nil {
-		t.Fatal("s.Delete(not-a-cidr) expected error, got nil")
-	}
-	if err := s.Delete(42); err == nil {
-		t.Fatal("s.Delete(42) expected error, got nil")
 	}
 }
 
@@ -227,23 +163,6 @@ func TestIPSetAddSingleIP(t *testing.T) {
 	}
 	if s.Match(netip.MustParseAddr("2001:db8::2")) {
 		t.Errorf("expected no match for 2001:db8::2")
-	}
-}
-
-func TestIPSetDeleteSingleIP(t *testing.T) {
-	s := NewIPSet()
-	if err := s.Add("10.0.0.1"); err != nil {
-		t.Fatalf("s.Add(10.0.0.1) unexpected error: %v", err)
-	}
-	if !s.Match(netip.MustParseAddr("10.0.0.1")) {
-		t.Errorf("expected match for 10.0.0.1")
-	}
-
-	if err := s.Delete("10.0.0.1"); err != nil {
-		t.Fatalf("s.Delete(10.0.0.1) unexpected error: %v", err)
-	}
-	if s.Match(netip.MustParseAddr("10.0.0.1")) {
-		t.Errorf("expected no match for 10.0.0.1 after delete")
 	}
 }
 

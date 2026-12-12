@@ -403,20 +403,6 @@ func TestRulePacketCounter(t *testing.T) {
 	if got := rule.PacketCount(); got != 2 {
 		t.Errorf("rule.PacketCount() = %d; want 2", got)
 	}
-
-	// Reset counter
-	rule.ResetPacketCount()
-	if got := rule.PacketCount(); got != 0 {
-		t.Errorf("rule.PacketCount() = %d; want 0", got)
-	}
-
-	// Match after reset should increment from 0
-	if !rule.Match(pktMatch) {
-		t.Error("expected match")
-	}
-	if got := rule.PacketCount(); got != 1 {
-		t.Errorf("rule.PacketCount() = %d; want 1", got)
-	}
 }
 
 func TestRulePacketCounterConcurrency(t *testing.T) {
@@ -490,20 +476,6 @@ func TestRuleByteCounter(t *testing.T) {
 	}
 	if got := rule.ByteCount(); got != 148 {
 		t.Errorf("rule.ByteCount() = %d; want 148", got)
-	}
-
-	// Reset counter
-	rule.ResetByteCount()
-	if got := rule.ByteCount(); got != 0 {
-		t.Errorf("rule.ByteCount() = %d; want 0", got)
-	}
-
-	// Match after reset should accumulate from 0
-	if !rule.Match(pktMatch) {
-		t.Error("expected match")
-	}
-	if got := rule.ByteCount(); got != 74 {
-		t.Errorf("rule.ByteCount() = %d; want 74", got)
 	}
 }
 

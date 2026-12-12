@@ -18,27 +18,6 @@ func TestIfaceSetAdd(t *testing.T) {
 	}
 }
 
-func TestIfaceSetDelete(t *testing.T) {
-	s := NewIfaceSet()
-	if err := s.Add("eth0"); err != nil {
-		t.Fatalf("s.Add(eth0) unexpected error: %v", err)
-	}
-	if err := s.Add("eth1"); err != nil {
-		t.Fatalf("s.Add(eth1) unexpected error: %v", err)
-	}
-	if !s.Match("eth0") {
-		t.Errorf("s.Match(eth0) = false; want true")
-	}
-
-	s.Delete("eth0")
-	if s.Match("eth0") {
-		t.Errorf("s.Match(eth0) = true; want false after delete")
-	}
-	if !s.Match("eth1") {
-		t.Errorf("s.Match(eth1) = false; want true")
-	}
-}
-
 func TestIfaceSetMatch(t *testing.T) {
 	s := NewIfaceSet()
 

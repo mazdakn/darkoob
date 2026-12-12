@@ -348,7 +348,7 @@ func validateModuleRef(
 	}
 }
 
-func (s *Spec) validateModuleHooks(owner string, hooks map[string][]HookRef) error {
+func (s *Spec) validateModuleHooks(owner string, hooks map[string][]ModuleRef) error {
 	for _, event := range slices.Sorted(maps.Keys(hooks)) {
 		if event == "" {
 			return fmt.Errorf("%s: hook event name must not be empty", owner)
@@ -383,7 +383,7 @@ func (s *Spec) Reachable() ReachableSet {
 		Chains:     make(map[string]bool),
 	}
 
-	markHooks := func(hooks map[string][]HookRef) {
+	markHooks := func(hooks map[string][]ModuleRef) {
 		for _, refs := range hooks {
 			for _, hr := range refs {
 				if hr.Ref != "" {

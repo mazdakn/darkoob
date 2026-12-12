@@ -9,44 +9,26 @@ func TestSetAdd(t *testing.T) {
 	s := newSet[string]()
 
 	s.Add("foo")
-	if !s.Exists("foo") {
+	if !s.exists("foo") {
 		t.Error("expected foo to exist in set")
 	}
-	if s.Exists("bar") {
+	if s.exists("bar") {
 		t.Error("expected bar to not exist in set")
-	}
-}
-
-func TestSetDelete(t *testing.T) {
-	s := newSet[int]()
-
-	s.Add(1)
-	s.Add(2)
-	if !s.Exists(1) {
-		t.Error("expected 1 to exist in set")
-	}
-
-	s.Delete(1)
-	if s.Exists(1) {
-		t.Error("expected 1 to not exist after delete")
-	}
-	if !s.Exists(2) {
-		t.Error("expected 2 to exist in set")
 	}
 }
 
 func TestSetExists(t *testing.T) {
 	s := newSet[string]()
 
-	if s.Exists("missing") {
+	if s.exists("missing") {
 		t.Error("expected missing to not exist in set")
 	}
 
 	s.Add("present")
-	if !s.Exists("present") {
+	if !s.exists("present") {
 		t.Error("expected present to exist in set")
 	}
-	if s.Exists("missing") {
+	if s.exists("missing") {
 		t.Error("expected missing to not exist in set")
 	}
 }

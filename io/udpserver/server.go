@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -192,7 +193,6 @@ type Server struct {
 var (
 	_ module.Input       = (*Server)(nil)
 	_ module.OutputPorts = (*Server)(nil)
-	_ hook.Hookable      = (*Server)(nil)
 )
 
 // New binds a UDP listener and returns a ready-to-run Server.
@@ -256,17 +256,6 @@ func (s *Server) Addr() netip.AddrPort {
 // Workers returns the configured number of reader worker goroutines.
 func (s *Server) Workers() int {
 	return s.workers
-}
-
-// SupportedHooks returns the list of hook event names supported by Server.
-func (s *Server) SupportedHooks() []string {
-	return s.hooks.SupportedEvents()
-}
-
-// HookSpecs returns the capability specifications of all hook events supported
-// by Server.
-func (s *Server) HookSpecs() []hook.EventSpec {
-	return s.hooks.EventSpecs()
 }
 
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
@@ -386,7 +375,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			Proto:   proto.UDP,
 			Payload: payload,
 			Size:    uint32(n),
-			Meta:    hook.CloneMap(clientMeta),
+			Meta:    clone.Map(clientMeta),
 		}
 
 		if err := emit(ctx, pkt); err != nil {

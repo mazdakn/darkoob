@@ -101,7 +101,6 @@ type Transformer struct {
 
 var (
 	_ module.Transformer = (*Transformer)(nil)
-	_ hook.Hookable      = (*Transformer)(nil)
 	_ io.Closer          = (*Transformer)(nil)
 )
 
@@ -133,17 +132,6 @@ func New(opts ...Option) (*Transformer, error) {
 // Name returns the transformer's module name.
 func (t *Transformer) Name() string {
 	return t.name
-}
-
-// SupportedHooks returns the hook event names supported by Transformer.
-func (t *Transformer) SupportedHooks() []string {
-	return t.hooks.SupportedEvents()
-}
-
-// HookSpecs returns the capability specifications of all hook events supported
-// by Transformer.
-func (t *Transformer) HookSpecs() []hook.EventSpec {
-	return t.hooks.EventSpecs()
 }
 
 // Close closes any closable hooks attached to the transformer.

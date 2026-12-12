@@ -109,7 +109,7 @@ func buildProxySpec(cfg proxyConfig) (*config.Spec, error) {
 	outRef := config.EndpointRef{Module: "udp-out"}
 	spec.Chains["forward"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "udp-in"}},
-		Transforms: []config.TransformRef{{Ref: "forward-filter"}},
+		Transforms: []config.ModuleRef{{Ref: "forward-filter"}},
 		To:         &outRef,
 	}
 

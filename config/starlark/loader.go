@@ -254,7 +254,7 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 
 type starlarkBuiltinFn = func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error)
 
-func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, map[string][]config.HookRef, error) {
+func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, map[string][]config.ModuleRef, error) {
 	hooks, cfgKwargs, err := e.extractHooksKwarg(kwargs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
@@ -296,7 +296,7 @@ func extractModuleHeader(fnName, fixedType string, args starlark.Tuple, kwargs [
 
 func (e *scriptEnv) moduleBuiltin(
 	fixedType string,
-	register func(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error),
+	register func(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error),
 ) starlarkBuiltinFn {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		name, typeName, restKwargs, err := extractModuleHeader(fn.Name(), fixedType, args, kwargs)
@@ -311,7 +311,7 @@ func (e *scriptEnv) moduleBuiltin(
 	}
 }
 
-func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) error {
+func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) error {
 	if name == "" {
 		return fmt.Errorf("%s name must not be empty", kind)
 	}
@@ -329,7 +329,7 @@ func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName s
 	return nil
 }
 
-func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
+func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error) {
 	if err := registerModuleSpec(e.spec.IO, "io", name, typeName, cfg, hooks); err != nil {
 		return nil, err
 	}
@@ -438,8 +438,9 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	if err != nil {
 		return nil, err
 	}
-	return &transformHandle{
-		ref: config.TransformRef{
+	return &moduleRefHandle{
+		kind: "transform",
+		ref: config.ModuleRef{
 			Inline: &config.ModuleSpec{
 				Type:   typeName,
 				Config: cfg,
@@ -449,12 +450,13 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	}, nil
 }
 
-func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any, hooks map[string][]config.HookRef) (starlark.Value, error) {
+func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error) {
 	if err := registerModuleSpec(e.spec.Transforms, "transform", name, typeName, cfg, hooks); err != nil {
 		return nil, err
 	}
-	return &transformHandle{
-		ref: config.TransformRef{Ref: name},
+	return &moduleRefHandle{
+		kind: "transform",
+		ref:  config.ModuleRef{Ref: name},
 	}, nil
 }
 
@@ -471,8 +473,9 @@ func (e *scriptEnv) hookBuiltin(fixedType string) starlarkBuiltinFn {
 		if err := registerModuleSpec(e.spec.Hooks, "hook", name, typeName, cfg, nil); err != nil {
 			return nil, err
 		}
-		return &hookHandle{
-			ref: config.HookRef{Ref: name},
+		return &moduleRefHandle{
+			kind: "hook",
+			ref:  config.ModuleRef{Ref: name},
 		}, nil
 	}
 }
@@ -490,8 +493,9 @@ func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, 
 	if err != nil {
 		return nil, err
 	}
-	return &hookHandle{
-		ref: config.HookRef{
+	return &moduleRefHandle{
+		kind: "hook",
+		ref: config.ModuleRef{
 			Inline: &config.ModuleSpec{
 				Type:   typeName,
 				Config: cfg,
@@ -500,7 +504,7 @@ func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, 
 	}, nil
 }
 
-func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]config.HookRef, []starlark.Tuple, error) {
+func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]config.ModuleRef, []starlark.Tuple, error) {
 	var hooksVal starlark.Value
 	var rest []starlark.Tuple
 	for _, kv := range kwargs {
@@ -522,7 +526,7 @@ func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]con
 		return nil, rest, nil
 	}
 
-	out := make(map[string][]config.HookRef, d.Len())
+	out := make(map[string][]config.ModuleRef, d.Len())
 	for _, item := range d.Items() {
 		evKey, ok := item[0].(starlark.String)
 		if !ok {
@@ -541,17 +545,17 @@ func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]con
 	return out, rest, nil
 }
 
-func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.HookRef, error) {
-	return unpackSequence(v, true, "hook or list of hooks", func(item starlark.Value) (config.HookRef, error) {
-		ref, err := toHookRef(item)
+func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.ModuleRef, error) {
+	return unpackSequence(v, true, "hook or list of hooks", func(item starlark.Value) (config.ModuleRef, error) {
+		ref, err := toModuleRef(item, "hook")
 		if err != nil {
-			return config.HookRef{}, err
+			return config.ModuleRef{}, err
 		}
 		// Raw inline dicts bypass hook.inline, so resolve sandboxed file paths here.
 		if _, isDict := item.(*starlark.Dict); isDict && ref.Inline != nil &&
 			isFileAwareHookType(ref.Inline.Type) {
 			if err := e.resolveFileField(ref.Inline.Config); err != nil {
-				return config.HookRef{}, err
+				return config.ModuleRef{}, err
 			}
 		}
 		return ref, nil
@@ -849,8 +853,10 @@ func unpackEndpointList(v starlark.Value) ([]config.EndpointRef, error) {
 	return unpackSequence(v, true, "endpoint or list of endpoints", toEndpointRef)
 }
 
-func unpackTransformList(v starlark.Value) ([]config.TransformRef, error) {
-	return unpackSequence(v, true, "transform or list of transforms", toTransformRef)
+func unpackTransformList(v starlark.Value) ([]config.ModuleRef, error) {
+	return unpackSequence(v, true, "transform or list of transforms", func(item starlark.Value) (config.ModuleRef, error) {
+		return toModuleRef(item, "transform")
+	})
 }
 
 func unpackRouteList(v starlark.Value) ([]config.RouteSpec, error) {

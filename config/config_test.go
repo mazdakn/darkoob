@@ -51,13 +51,13 @@ func TestEndpointRefParseAndJSON(t *testing.T) {
 	}
 }
 
-func TestTransformRefJSONRoundTrip(t *testing.T) {
-	named := config.TransformRef{Ref: "ingress"}
+func TestModuleRefJSONRoundTrip(t *testing.T) {
+	named := config.ModuleRef{Ref: "ingress"}
 	b, err := json.Marshal(named)
 	if err != nil {
 		t.Fatalf("marshal named: %v", err)
 	}
-	var gotNamed config.TransformRef
+	var gotNamed config.ModuleRef
 	if err := json.Unmarshal(b, &gotNamed); err != nil {
 		t.Fatalf("unmarshal named: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestTransformRefJSONRoundTrip(t *testing.T) {
 		t.Fatalf("gotNamed = %+v", gotNamed)
 	}
 
-	inline := config.TransformRef{
+	inline := config.ModuleRef{
 		Inline: &config.ModuleSpec{
 			Type:   "echo",
 			Config: map[string]any{"prefix": "hi:"},
@@ -75,7 +75,7 @@ func TestTransformRefJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal inline: %v", err)
 	}
-	var gotInline config.TransformRef
+	var gotInline config.ModuleRef
 	if err := json.Unmarshal(b, &gotInline); err != nil {
 		t.Fatalf("unmarshal inline: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestSpecValidateErrors(t *testing.T) {
 		s.IO["in"] = config.ModuleSpec{Type: "udp_server"}
 		s.Chains["c"] = config.ChainSpec{
 			From:       []config.EndpointRef{{Module: "in"}},
-			Transforms: []config.TransformRef{{Ref: "missing"}},
+			Transforms: []config.ModuleRef{{Ref: "missing"}},
 		}
 		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "unknown transform") {
 			t.Fatalf("expected unknown transform error, got %v", err)
@@ -228,7 +228,7 @@ func TestBuildSelectiveInstantiationAndCleanup(t *testing.T) {
 	replyOut := config.EndpointRef{Module: "active", Port: "reply"}
 	spec.Chains["echo"] = config.ChainSpec{
 		From: []config.EndpointRef{{Module: "active"}},
-		Transforms: []config.TransformRef{
+		Transforms: []config.ModuleRef{
 			{Inline: &config.ModuleSpec{Type: "echo"}},
 		},
 		To: &replyOut,
@@ -407,46 +407,13 @@ func (f *fakeCloserInput) Close() error {
 }
 func (f *fakeCloserInput) Write(_ context.Context, _ *packet.Packet) error { return nil }
 
-func TestHookRefJSONRoundTrip(t *testing.T) {
-	named := config.HookRef{Ref: "auth"}
-	b, err := json.Marshal(named)
-	if err != nil {
-		t.Fatalf("marshal named: %v", err)
-	}
-	var gotNamed config.HookRef
-	if err := json.Unmarshal(b, &gotNamed); err != nil {
-		t.Fatalf("unmarshal named: %v", err)
-	}
-	if gotNamed.Ref != "auth" || gotNamed.Inline != nil {
-		t.Fatalf("gotNamed = %+v", gotNamed)
-	}
-
-	inline := config.HookRef{
-		Inline: &config.ModuleSpec{
-			Type:   "starlark",
-			Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
-		},
-	}
-	b, err = json.Marshal(inline)
-	if err != nil {
-		t.Fatalf("marshal inline: %v", err)
-	}
-	var gotInline config.HookRef
-	if err := json.Unmarshal(b, &gotInline); err != nil {
-		t.Fatalf("unmarshal inline: %v", err)
-	}
-	if gotInline.Inline == nil || gotInline.Inline.Type != "starlark" || gotInline.Inline.Config["code"] != "def hook(ctx): return ALLOW" {
-		t.Fatalf("gotInline = %+v", gotInline)
-	}
-}
-
 func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	// Unknown hook reference fails validation.
 	spec := config.NewSpec()
 	spec.IO["srv"] = config.ModuleSpec{
 		Type:   "udp_server",
 		Config: map[string]any{"listen": "127.0.0.1:0"},
-		Hooks:  map[string][]config.HookRef{"client_accept": {{Ref: "missing"}}},
+		Hooks:  map[string][]config.ModuleRef{"client_accept": {{Ref: "missing"}}},
 	}
 	spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
 	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "unknown hook") {
@@ -461,7 +428,7 @@ func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	spec.IO["srv"] = config.ModuleSpec{
 		Type:   "udp_server",
 		Config: map[string]any{"listen": "127.0.0.1:0"},
-		Hooks:  map[string][]config.HookRef{"bad_event": {{Ref: "h"}}},
+		Hooks:  map[string][]config.ModuleRef{"bad_event": {{Ref: "h"}}},
 	}
 	if _, err := config.Build(spec); err == nil || !strings.Contains(err.Error(), "unsupported hook event") {
 		t.Fatalf("expected unsupported hook event error, got %v", err)
@@ -479,11 +446,11 @@ func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	}
 	spec2.Transforms["ec"] = config.ModuleSpec{
 		Type:  "echo",
-		Hooks: map[string][]config.HookRef{"any": {{Ref: "h"}}},
+		Hooks: map[string][]config.ModuleRef{"any": {{Ref: "h"}}},
 	}
 	spec2.Chains["c"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "srv"}},
-		Transforms: []config.TransformRef{{Ref: "ec"}},
+		Transforms: []config.ModuleRef{{Ref: "ec"}},
 	}
 	if _, err := config.Build(spec2); err == nil || !strings.Contains(err.Error(), "does not support hooks") {
 		t.Fatalf("expected does not support hooks error, got %v", err)
@@ -515,7 +482,7 @@ func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
 	spec3.Hooks["unused"] = config.ModuleSpec{Type: "unused_test"}
 	spec3.IO["in"] = config.ModuleSpec{
 		Type: "custom_in",
-		Hooks: map[string][]config.HookRef{
+		Hooks: map[string][]config.ModuleRef{
 			"on_custom": {
 				{Ref: "used"},
 				{Inline: &config.ModuleSpec{Type: "starlark", Config: map[string]any{"code": "def hook(ctx): return ALLOW"}}},

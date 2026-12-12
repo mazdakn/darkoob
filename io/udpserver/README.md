@@ -29,7 +29,7 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
 - **Multi-worker scaling**: When `workers > 1` on Unix with `WithListenAddr`, each worker binds its own `SO_REUSEPORT` socket to the same address so the kernel hashes flows across worker goroutines.
 - **Reply port**: Implements `module.OutputPorts` exposing `"reply"` (`srv.ReplyOutput()`), which sends `pkt.Payload` back to `pkt.Dst` from the listener socket.
 - **Client admission hooks (`EventClientAccept = "client_accept"`)**: Invoked when a datagram arrives from a previously unseen or expired client address. Granted `ClientAcceptSpec` (`CapRead | CapMeta | CapVerdict`): hooks can inspect client/datagram fields, attach session metadata copied onto emitted packets from that client, or return `Deny` to reject the client.
-- **Lifecycle**: Implements `module.Input`, `module.OutputPorts`, `hook.Hookable`, and `io.Closer`.
+- **Lifecycle**: Implements `module.Input`, `module.OutputPorts`, and `io.Closer`.
 
 ## Hook Context Fields (`client_accept`)
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -30,12 +29,6 @@ func TestPassthroughNoHooks(t *testing.T) {
 
 	if tx.Name() != "wire" {
 		t.Fatalf("Name() = %q; want wire", tx.Name())
-	}
-	if got := tx.SupportedHooks(); !slices.Equal(got, []string{passthrough.EventPacket}) {
-		t.Fatalf("SupportedHooks() = %v; want [packet]", got)
-	}
-	if specs := tx.HookSpecs(); len(specs) != 1 || specs[0].Name != passthrough.EventPacket || specs[0].Capabilities != hook.CapAll {
-		t.Fatalf("HookSpecs() = %+v; want PacketSpec", specs)
 	}
 
 	pkt, _ := packet.New(

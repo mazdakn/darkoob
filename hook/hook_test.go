@@ -41,16 +41,14 @@ func TestCapabilitiesParsingAndFormatting(t *testing.T) {
 	}
 }
 
-func TestEventFieldsMetaAndClone(t *testing.T) {
+func TestEventFieldsAndMeta(t *testing.T) {
 	spec := hook.EventSpec{Name: "client_accept", Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict}
 	ev := hook.NewEvent(spec, "edge").
 		WithField("client_ip", "127.0.0.1").
-		WithFields(map[string]any{
-			"client_port": 12345,
-			"payload":     []byte("hi"),
-			"nested":      map[string]any{"k": "v"},
-			"tags":        []string{"a", "b"},
-		})
+		WithField("client_port", 12345).
+		WithField("payload", []byte("hi")).
+		WithField("nested", map[string]any{"k": "v"}).
+		WithField("tags", []string{"a", "b"})
 
 	hctx := ev.Context()
 	if hctx.Event() != "client_accept" || hctx.Module() != "edge" {
@@ -88,25 +86,8 @@ func TestEventFieldsMetaAndClone(t *testing.T) {
 	if _, ok := hctx.GetMeta("temp"); ok {
 		t.Fatal("expected temp meta to be deleted")
 	}
-	if got := hctx.MetaKeys(); !slices.Equal(got, []string{"role"}) {
-		t.Fatalf("MetaKeys = %v", got)
-	}
-
-	cloned := ev.Clone()
-	clonedPayload, _ := cloned.Field("payload")
-	clonedPayload.([]byte)[0] = 'X'
-	clonedNested, _ := cloned.Field("nested")
-	clonedNested.(map[string]any)["k"] = "mutated"
-	_ = cloned.Context().SetMeta("role", "guest")
-
-	if orig, _ := ev.Field("payload"); string(orig.([]byte)) != "hi" {
-		t.Fatal("Clone did not deep-copy []byte field")
-	}
-	if orig, _ := ev.Field("nested"); orig.(map[string]any)["k"] != "v" {
-		t.Fatal("Clone did not deep-copy nested map")
-	}
-	if v, _ := ev.GetMeta("role"); v != "vip" {
-		t.Fatal("Clone did not copy Meta map")
+	if v, ok := ev.GetMeta("role"); !ok || v != "vip" {
+		t.Fatalf("ev.GetMeta(role) = (%v, %v)", v, ok)
 	}
 }
 
@@ -147,9 +128,6 @@ func TestContextCapabilityEnforcement(t *testing.T) {
 	}, "tx").WithField("src", "1.2.3.4:1").WithField("payload", []byte("hi"))
 	pktCtx := pktEv.Context()
 
-	if !pktCtx.CanWriteField("payload") || pktCtx.CanWriteField("src") {
-		t.Fatalf("unexpected CanWriteField results: payload=%v src=%v", pktCtx.CanWriteField("payload"), pktCtx.CanWriteField("src"))
-	}
 	if err := pktCtx.SetField("payload", []byte("bye")); err != nil {
 		t.Fatalf("SetField(payload): %v", err)
 	}
@@ -188,12 +166,6 @@ func TestRunnerOrderShortCircuitCapsAndClose(t *testing.T) {
 	}
 	if err := r.Add("unknown_event", hook.NewFunc("a", nil)); err == nil {
 		t.Fatal("expected error for unsupported event")
-	}
-	if got := r.SupportedEvents(); !slices.Equal(got, []string{"client_accept", "client_close"}) {
-		t.Fatalf("SupportedEvents = %v", got)
-	}
-	if specs := r.EventSpecs(); len(specs) != 2 || specs[0].Capabilities != (hook.CapRead|hook.CapMeta|hook.CapVerdict) || specs[1].Capabilities != hook.CapRead {
-		t.Fatalf("EventSpecs = %+v", specs)
 	}
 
 	if r.Has("client_accept") {
@@ -329,7 +301,7 @@ func TestRunnerConcurrency(t *testing.T) {
 func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 	// Nil Event builders must be safe no-ops.
 	var nilEv *hook.Event
-	if nilEv.WithField("k", "v") != nil || nilEv.WithFields(map[string]any{"k": "v"}) != nil || nilEv.WithMeta(map[string]any{"k": "v"}) != nil {
+	if nilEv.WithField("k", "v") != nil || nilEv.WithMeta(map[string]any{"k": "v"}) != nil {
 		t.Fatal("nil Event With* builders must return nil")
 	}
 

@@ -21,60 +21,13 @@ func TestProtoSetAdd(t *testing.T) {
 	}
 }
 
-func TestProtoSetDelete(t *testing.T) {
+func TestProtoSetAddInvalid(t *testing.T) {
 	ps := NewProtoSet()
-
-	err := ps.Add(proto.TCP)
-	if err != nil {
-		t.Fatalf("ps.Add(TCP) unexpected error: %v", err)
+	if err := ps.Add("not-a-protocol"); err == nil {
+		t.Fatal("ps.Add(not-a-protocol) expected error, got nil")
 	}
-	err = ps.Add(proto.UDP)
-	if err != nil {
-		t.Fatalf("ps.Add(UDP) unexpected error: %v", err)
-	}
-	if !ps.Match(proto.TCP) {
-		t.Errorf("expected match for TCP")
-	}
-
-	if err := ps.Delete(proto.TCP); err != nil {
-		t.Fatalf("ps.Delete(TCP) unexpected error: %v", err)
-	}
-	if ps.Match(proto.TCP) {
-		t.Errorf("expected no match for TCP after delete")
-	}
-	if !ps.Match(proto.UDP) {
-		t.Errorf("expected match for UDP")
-	}
-}
-
-func TestProtoSetDeleteString(t *testing.T) {
-	ps := NewProtoSet()
-	if err := ps.Add(proto.TCP); err != nil {
-		t.Fatalf("ps.Add(TCP) unexpected error: %v", err)
-	}
-	if !ps.Match(proto.TCP) {
-		t.Errorf("expected match for TCP")
-	}
-
-	if err := ps.Delete("tcp"); err != nil {
-		t.Fatalf("ps.Delete(tcp) unexpected error: %v", err)
-	}
-	if ps.Match(proto.TCP) {
-		t.Errorf("expected no match for TCP after delete")
-	}
-}
-
-func TestProtoSetDeleteInvalidString(t *testing.T) {
-	ps := NewProtoSet()
-	if err := ps.Delete("not-a-protocol"); err == nil {
-		t.Fatal("ps.Delete(not-a-protocol) expected error, got nil")
-	}
-}
-
-func TestProtoSetDeleteUnsupportedType(t *testing.T) {
-	ps := NewProtoSet()
-	if err := ps.Delete(3.14); err == nil {
-		t.Fatal("ps.Delete(3.14) expected error, got nil")
+	if err := ps.Add(3.14); err == nil {
+		t.Fatal("ps.Add(3.14) expected error, got nil")
 	}
 }
 

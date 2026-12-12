@@ -34,16 +34,16 @@ func NewIPSet() *IPSet {
 	}
 }
 
-func toPrefix(op string, v any) (netip.Prefix, error) {
+func toPrefix(v any) (netip.Prefix, error) {
 	switch val := v.(type) {
 	case netip.Prefix:
 		if !val.IsValid() {
-			return netip.Prefix{}, fmt.Errorf("%s: netip.Prefix must be valid", op)
+			return netip.Prefix{}, fmt.Errorf("IPSet.Add: netip.Prefix must be valid")
 		}
 		return val.Masked(), nil
 	case netip.Addr:
 		if !val.IsValid() {
-			return netip.Prefix{}, fmt.Errorf("%s: netip.Addr must be valid", op)
+			return netip.Prefix{}, fmt.Errorf("IPSet.Add: netip.Addr must be valid")
 		}
 		return netip.PrefixFrom(val, val.BitLen()), nil
 	case string:
@@ -53,7 +53,7 @@ func toPrefix(op string, v any) (netip.Prefix, error) {
 		}
 		return parsed, nil
 	default:
-		return netip.Prefix{}, fmt.Errorf("%s: unsupported type %T", op, v)
+		return netip.Prefix{}, fmt.Errorf("IPSet.Add: unsupported type %T", v)
 	}
 }
 
@@ -61,7 +61,7 @@ func toPrefix(op string, v any) (netip.Prefix, error) {
 // netip.Addr, or a string representing an IP address (e.g. "10.0.0.1") or a
 // CIDR block (e.g. "10.0.0.0/8").
 func (s *IPSet) Add(v any) error {
-	prefix, err := toPrefix("IPSet.Add", v)
+	prefix, err := toPrefix(v)
 	if err != nil {
 		return err
 	}
@@ -75,27 +75,9 @@ func (s *IPSet) Add(v any) error {
 	return nil
 }
 
-// Delete removes a value from the set. v accepts the same types as Add: a
-// netip.Prefix, a netip.Addr, or a string representing an IP address or CIDR
-// block.
-func (s *IPSet) Delete(v any) error {
-	prefix, err := toPrefix("IPSet.Delete", v)
-	if err != nil {
-		return err
-	}
-	if prefix.IsSingleIP() {
-		s.set.Delete(prefix.Addr())
-		return nil
-	}
-	if i := slices.Index(s.nets, prefix); i >= 0 {
-		s.nets = slices.Delete(s.nets, i, i+1)
-	}
-	return nil
-}
-
 // Match reports whether ip is contained in any address or network in the set.
 func (s *IPSet) Match(ip netip.Addr) bool {
-	if s.Exists(ip) {
+	if s.exists(ip) {
 		return true
 	}
 	for _, prefix := range s.nets {

@@ -54,7 +54,7 @@ func NewIPPortSet() *IPPortSet {
 // v must be a netip.AddrPort or a string in the form "ip-or-cidr,port-or-range"
 // or "ip:port" / "[ipv6]:port".
 func (s *IPPortSet) Add(v any) error {
-	member, err := toIPPortMember("IPPortSet.Add", v)
+	member, err := toIPPortMember(v)
 	if err != nil {
 		return err
 	}
@@ -68,40 +68,23 @@ func (s *IPPortSet) Add(v any) error {
 	return nil
 }
 
-// Delete removes a value from the set. v accepts the same types as Add: a
-// netip.AddrPort or a string in the "ip-or-cidr,port-or-range" or "ip:port" form.
-func (s *IPPortSet) Delete(v any) error {
-	member, err := toIPPortMember("IPPortSet.Delete", v)
-	if err != nil {
-		return err
-	}
-	if member.isExact() {
-		s.set.Delete(member.addrPort())
-		return nil
-	}
-	if i := slices.Index(s.members, member); i >= 0 {
-		s.members = slices.Delete(s.members, i, i+1)
-	}
-	return nil
-}
-
-func toIPPortMember(op string, v any) (ipPortMember, error) {
+func toIPPortMember(v any) (ipPortMember, error) {
 	switch val := v.(type) {
 	case netip.AddrPort:
 		if !val.IsValid() {
-			return ipPortMember{}, fmt.Errorf("%s: netip.AddrPort must be valid", op)
+			return ipPortMember{}, fmt.Errorf("IPPortSet.Add: netip.AddrPort must be valid")
 		}
 		return exactIPPortMember(val), nil
 	case string:
 		return parseIPPortMember(val)
 	default:
-		return ipPortMember{}, fmt.Errorf("%s: unsupported type %T", op, v)
+		return ipPortMember{}, fmt.Errorf("IPPortSet.Add: unsupported type %T", v)
 	}
 }
 
 // Match reports whether ap is contained in the set.
 func (s *IPPortSet) Match(ap netip.AddrPort) bool {
-	if s.Exists(ap) {
+	if s.exists(ap) {
 		return true
 	}
 	ip := ap.Addr()
