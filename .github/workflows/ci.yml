@@ -17,18 +17,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: golangci/golangci-lint-action@v6
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@v9
         with:
           version: latest
-          skip-pkg-cache: true
-          only-new-issues: false
-          args: run ./...
+          install-only: true
 
-      - name: Lint fv module
-        working-directory: fv
-        run: golangci-lint run ./...
-
-      - name: Vet, test, and build
+      - name: Vet, lint, test, and build
         run: make all
 
   fv:
