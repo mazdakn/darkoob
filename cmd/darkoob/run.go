@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -20,8 +19,10 @@ import (
 )
 
 type runConfig struct {
-	configPath string
-	vars       []string
+	configPath  string
+	vars        []string
+	logLevel    string
+	logLevelSet bool
 }
 
 func newRunCmd(logLevel *string) *cobra.Command {
@@ -41,8 +42,9 @@ func newRunCmd(logLevel *string) *cobra.Command {
 			if cfg.configPath == "" {
 				return fmt.Errorf("--config (or a positional config path) is required")
 			}
-			logger := newLogger(*logLevel)
-			return runConfigFile(cmd.Context(), cfg, logger)
+			cfg.logLevel = *logLevel
+			cfg.logLevelSet = cmd.Flags().Changed("log-level")
+			return runConfigFile(cmd.Context(), cfg)
 		},
 	}
 
@@ -53,28 +55,42 @@ func newRunCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func loadStarlarkConfig(path string, varEntries []string, logger *slog.Logger) (*config.Spec, error) {
+func loadStarlarkConfig(path string, varEntries []string, logLevel string, logLevelSet bool) (*config.Spec, error) {
+	loadLogger, err := config.NewLogger(logLevel)
+	if err != nil {
+		return nil, err
+	}
 	vars, err := parseVars(varEntries)
 	if err != nil {
 		return nil, err
 	}
-	return darkoobstarlark.LoadFile(
+	spec, err := darkoobstarlark.LoadFile(
 		path,
 		darkoobstarlark.WithVars(vars),
 		darkoobstarlark.WithPrint(func(msg string) {
-			logger.Debug("starlark print", "msg", msg)
+			loadLogger.Debug("starlark print", "msg", msg)
 		}),
 	)
+	if err != nil {
+		return nil, err
+	}
+	if logLevelSet {
+		spec.Engine.LogLevel = strings.ToLower(logLevel)
+		if err := spec.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	return spec, nil
 }
 
-func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) error {
-	spec, err := loadStarlarkConfig(cfg.configPath, cfg.vars, logger)
+func runConfigFile(ctx context.Context, cfg runConfig) error {
+	spec, err := loadStarlarkConfig(cfg.configPath, cfg.vars, cfg.logLevel, cfg.logLevelSet)
 	if err != nil {
 		return err
 	}
 
-	return runSpec(ctx, spec, logger, func(res *config.BuildResult) {
-		logger.Info("darkoob started",
+	return runSpec(ctx, spec, func(res *config.BuildResult) {
+		res.Logger.Info("darkoob started",
 			"config", cfg.configPath,
 			"io_modules", len(res.IO),
 			"chains", len(spec.Chains),
@@ -82,22 +98,22 @@ func runConfigFile(ctx context.Context, cfg runConfig, logger *slog.Logger) erro
 		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
 			switch mod := res.IO[name].(type) {
 			case *udpserver.Server:
-				logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
+				res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
 			case *afpacket.Capture:
-				logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
+				res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
 			case *pcap.Writer:
-				logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
+				res.Logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
 			case *tun.Device:
-				logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
+				res.Logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
 			case *wireguard.Tunnel:
-				logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
+				res.Logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
 			}
 		}
 	})
 }
 
-func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuilt func(*config.BuildResult)) error {
-	res, err := config.Build(spec, config.WithLogger(logger))
+func runSpec(ctx context.Context, spec *config.Spec, onBuilt func(*config.BuildResult)) error {
+	res, err := config.Build(spec)
 	if err != nil {
 		return err
 	}
@@ -112,7 +128,7 @@ func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuil
 	stats := res.Engine.Stats()
 	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
 		cs := stats.Chains[name]
-		logger.Info("chain stats",
+		res.Logger.Info("chain stats",
 			"chain", name,
 			"in", cs.PacketsIn,
 			"out", cs.PacketsOut,
@@ -122,7 +138,7 @@ func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuil
 	}
 	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
 		fs := stats.FanOuts[name]
-		logger.Info("fanout stats",
+		res.Logger.Info("fanout stats",
 			"fanout", name,
 			"in", fs.PacketsIn,
 			"dispatched", fs.Dispatched,
@@ -133,7 +149,7 @@ func runSpec(ctx context.Context, spec *config.Spec, logger *slog.Logger, onBuil
 	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
 		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
 			if dropped := wg.DroppedReplies(); dropped > 0 {
-				logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
+				res.Logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
 			}
 		}
 	}

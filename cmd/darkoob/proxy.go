@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -21,6 +20,7 @@ type proxyConfig struct {
 	dropSrc        []string
 	dropPayload    []string
 	defaultAction  string
+	logLevel       string
 }
 
 func newProxyCmd(logLevel *string) *cobra.Command {
@@ -30,8 +30,8 @@ func newProxyCmd(logLevel *string) *cobra.Command {
 		Use:   "proxy",
 		Short: "Run a quick UDP forwarding proxy with optional packet filtering",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			logger := newLogger(*logLevel)
-			return runProxy(cmd.Context(), cfg, logger)
+			cfg.logLevel = *logLevel
+			return runProxy(cmd.Context(), cfg)
 		},
 	}
 
@@ -55,6 +55,7 @@ func buildProxySpec(cfg proxyConfig) (*config.Spec, error) {
 	}
 
 	spec := config.NewSpec()
+	spec.Engine.LogLevel = cfg.logLevel
 	spec.IO["udp-in"] = config.ModuleSpec{
 		Type:   "udp_server",
 		Config: map[string]any{"listen": cfg.listenAddr},
@@ -64,7 +65,7 @@ func buildProxySpec(cfg proxyConfig) (*config.Spec, error) {
 		Config: map[string]any{
 			"remote":          cfg.remoteAddr,
 			"bidirectional":   cfg.bidirectional,
-			"session_timeout": cfg.sessionTimeout,
+			"session_timeout": cfg.sessionTimeout.String(),
 		},
 	}
 
@@ -124,18 +125,18 @@ func buildProxySpec(cfg proxyConfig) (*config.Spec, error) {
 	return spec, nil
 }
 
-func runProxy(ctx context.Context, cfg proxyConfig, logger *slog.Logger) error {
+func runProxy(ctx context.Context, cfg proxyConfig) error {
 	spec, err := buildProxySpec(cfg)
 	if err != nil {
 		return err
 	}
 
-	return runSpec(ctx, spec, logger, func(res *config.BuildResult) {
+	return runSpec(ctx, spec, func(res *config.BuildResult) {
 		listen := cfg.listenAddr
 		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
 			listen = srv.Addr().String()
 		}
-		logger.Info("darkoob proxy started",
+		res.Logger.Info("darkoob proxy started",
 			"listen", listen,
 			"remote", cfg.remoteAddr,
 			"bidirectional", cfg.bidirectional,

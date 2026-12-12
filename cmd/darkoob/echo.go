@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/spf13/cobra"
 
@@ -13,6 +12,7 @@ import (
 type echoConfig struct {
 	listenAddr string
 	prefix     string
+	logLevel   string
 }
 
 func newEchoCmd(logLevel *string) *cobra.Command {
@@ -22,8 +22,8 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 		Use:   "echo",
 		Short: "Run a UDP server that echoes packets back to senders",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			logger := newLogger(*logLevel)
-			return runEcho(cmd.Context(), cfg, logger)
+			cfg.logLevel = *logLevel
+			return runEcho(cmd.Context(), cfg)
 		},
 	}
 
@@ -36,6 +36,7 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 
 func buildEchoSpec(cfg echoConfig) *config.Spec {
 	spec := config.NewSpec()
+	spec.Engine.LogLevel = cfg.logLevel
 	spec.IO["udp-in"] = config.ModuleSpec{
 		Type:   "udp_server",
 		Config: map[string]any{"listen": cfg.listenAddr},
@@ -60,14 +61,14 @@ func buildEchoSpec(cfg echoConfig) *config.Spec {
 	return spec
 }
 
-func runEcho(ctx context.Context, cfg echoConfig, logger *slog.Logger) error {
+func runEcho(ctx context.Context, cfg echoConfig) error {
 	spec := buildEchoSpec(cfg)
-	return runSpec(ctx, spec, logger, func(res *config.BuildResult) {
+	return runSpec(ctx, spec, func(res *config.BuildResult) {
 		listen := cfg.listenAddr
 		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
 			listen = srv.Addr().String()
 		}
-		logger.Info("darkoob echo started",
+		res.Logger.Info("darkoob echo started",
 			"listen", listen,
 			"prefix", cfg.prefix,
 		)

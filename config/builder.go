@@ -19,23 +19,14 @@ type BuildOption func(*buildOptions)
 
 type buildOptions struct {
 	registry *Registry
-	logger   *slog.Logger
-}
-
-// WithLogger sets the structured logger passed to built modules and the Engine.
-func WithLogger(logger *slog.Logger) BuildOption {
-	return func(o *buildOptions) {
-		if logger != nil {
-			o.logger = logger
-		}
-	}
 }
 
 // BuildResult holds the compiled Engine along with the instantiated reachable
-// I/O modules (useful for inspecting bound addresses or test assertions).
+// I/O modules and the logger constructed from Spec.Engine.LogLevel.
 type BuildResult struct {
 	Engine  *engine.Engine
 	IO      map[string]any
+	Logger  *slog.Logger
 	closers []io.Closer
 }
 
@@ -72,9 +63,7 @@ func Build(spec *Spec, opts ...BuildOption) (*BuildResult, error) {
 		return nil, err
 	}
 
-	bo := buildOptions{
-		logger: slog.Default(),
-	}
+	var bo buildOptions
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&bo)
@@ -84,10 +73,15 @@ func Build(spec *Spec, opts ...BuildOption) (*BuildResult, error) {
 		bo.registry = DefaultRegistry()
 	}
 
+	logger, err := NewLogger(spec.Engine.LogLevel)
+	if err != nil {
+		return nil, err
+	}
+
 	b := &builder{
 		spec:       spec,
 		reg:        bo.registry,
-		ctx:        BuildContext{Logger: bo.logger},
+		ctx:        BuildContext{Logger: logger},
 		reachable:  spec.Reachable(),
 		hookInsts:  make(map[string]hook.Hook),
 		ioInsts:    make(map[string]any),
@@ -96,7 +90,7 @@ func Build(spec *Spec, opts ...BuildOption) (*BuildResult, error) {
 		foInsts:    make(map[string]*engine.FanOut),
 	}
 
-	res, err := b.build(bo)
+	res, err := b.build()
 	if err != nil {
 		b.cleanup()
 		return nil, err
@@ -130,7 +124,7 @@ func (b *builder) cleanup() {
 	}
 }
 
-func (b *builder) build(bo buildOptions) (*BuildResult, error) {
+func (b *builder) build() (*BuildResult, error) {
 	// 0. Instantiate reachable named Hooks.
 	for _, name := range slices.Sorted(maps.Keys(b.reachable.Hooks)) {
 		ms := b.spec.Hooks[name]
@@ -179,7 +173,7 @@ func (b *builder) build(bo buildOptions) (*BuildResult, error) {
 
 	// 4. Construct and wire Engine.
 	var engOpts []engine.Option
-	engOpts = append(engOpts, engine.WithLogger(bo.logger))
+	engOpts = append(engOpts, engine.WithLogger(b.ctx.Logger))
 	if b.spec.Engine.DefaultBufferSize > 0 {
 		engOpts = append(engOpts, engine.WithBufferSize(b.spec.Engine.DefaultBufferSize))
 	}
@@ -220,6 +214,7 @@ func (b *builder) build(bo buildOptions) (*BuildResult, error) {
 	return &BuildResult{
 		Engine:  eng,
 		IO:      b.ioInsts,
+		Logger:  b.ctx.Logger,
 		closers: b.closers,
 	}, nil
 }

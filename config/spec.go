@@ -10,6 +10,8 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 )
 
@@ -45,7 +47,35 @@ func NewSpec() *Spec {
 
 // EngineSpec holds engine-wide configuration options.
 type EngineSpec struct {
-	DefaultBufferSize int `json:"default_buffer_size,omitempty"`
+	DefaultBufferSize int    `json:"default_buffer_size,omitempty"`
+	LogLevel          string `json:"log_level,omitempty"`
+}
+
+// ParseLogLevel parses a canonical log level name ("debug", "info", "warn",
+// "error"). An empty string defaults to slog.LevelInfo.
+func ParseLogLevel(level string) (slog.Level, error) {
+	switch strings.ToLower(level) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid log level %q (supported: debug, info, warn, error)", level)
+	}
+}
+
+// NewLogger constructs a structured text logger writing to stderr at the given
+// level (empty defaults to "info").
+func NewLogger(level string) (*slog.Logger, error) {
+	lvl, err := ParseLogLevel(level)
+	if err != nil {
+		return nil, err
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})), nil
 }
 
 // ModuleSpec describes a typed module instance (an I/O module, Transformer, or Hook).

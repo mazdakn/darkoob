@@ -1057,3 +1057,31 @@ chain("c", input = edge)
 		}
 	})
 }
+
+func TestStarlarkEngineOptions(t *testing.T) {
+	script := `
+engine(default_buffer_size = 128)
+engine(log_level = "debug")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	spec, err := darkoobstarlark.Load("engine.star", script)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if spec.Engine.DefaultBufferSize != 128 {
+		t.Fatalf("DefaultBufferSize = %d; want 128", spec.Engine.DefaultBufferSize)
+	}
+	if spec.Engine.LogLevel != "debug" {
+		t.Fatalf("LogLevel = %q; want debug", spec.Engine.LogLevel)
+	}
+
+	bad := `
+engine(log_level = "trace")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	if _, err := darkoobstarlark.Load("bad_engine.star", bad); err == nil {
+		t.Fatal("expected error for invalid engine log_level")
+	}
+}

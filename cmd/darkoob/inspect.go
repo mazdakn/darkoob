@@ -22,8 +22,7 @@ func newInspectCmd(logLevel *string) *cobra.Command {
 			if configPath == "" {
 				return fmt.Errorf("--config is required")
 			}
-			logger := newLogger(*logLevel)
-			spec, err := loadStarlarkConfig(configPath, varEntries, logger)
+			spec, err := loadStarlarkConfig(configPath, varEntries, *logLevel, cmd.Flags().Changed("log-level"))
 			if err != nil {
 				return err
 			}

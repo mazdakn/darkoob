@@ -196,10 +196,10 @@ func TestProxyCmdDropPayloadPreservesCommas(t *testing.T) {
 }
 
 func TestRunSpecClosesResourcesWhenEngineStartFails(t *testing.T) {
-	spec := buildEchoSpec(echoConfig{listenAddr: "127.0.0.1:0"})
+	spec := buildEchoSpec(echoConfig{listenAddr: "127.0.0.1:0", logLevel: "error"})
 	var srv *udpserver.Server
 
-	err := runSpec(context.Background(), spec, newLogger("error"), func(res *config.BuildResult) {
+	err := runSpec(context.Background(), spec, func(res *config.BuildResult) {
 		srv = res.IO["udp-in"].(*udpserver.Server)
 		// Start engine before Run so res.Engine.Run fails immediately in Start.
 		_ = res.Engine.Start(context.Background())
@@ -225,5 +225,92 @@ func TestRunSpecClosesResourcesWhenEngineStartFails(t *testing.T) {
 	}
 	if c != nil {
 		_ = c.Close()
+	}
+}
+
+func TestProxySpecJSONRoundTripAndLogLevelInIR(t *testing.T) {
+	spec, err := buildProxySpec(proxyConfig{
+		listenAddr:     "127.0.0.1:0",
+		remoteAddr:     "127.0.0.1:9999",
+		bidirectional:  true,
+		sessionTimeout: 45 * time.Second,
+		defaultAction:  "accept",
+		logLevel:       "warn",
+	})
+	if err != nil {
+		t.Fatalf("buildProxySpec: %v", err)
+	}
+	if spec.Engine.LogLevel != "warn" {
+		t.Fatalf("Engine.LogLevel = %q; want warn", spec.Engine.LogLevel)
+	}
+	if got, ok := spec.IO["udp-out"].Config["session_timeout"].(string); !ok || got != "45s" {
+		t.Fatalf("session_timeout = %#v; want \"45s\"", spec.IO["udp-out"].Config["session_timeout"])
+	}
+
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("Marshal proxy spec: %v", err)
+	}
+	var roundTripped config.Spec
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatalf("Unmarshal proxy spec: %v", err)
+	}
+	res, err := config.Build(&roundTripped)
+	if err != nil {
+		t.Fatalf("Build round-tripped proxy spec: %v", err)
+	}
+	_ = res.Close()
+}
+
+func TestCLIAndStarlarkLogLevelInIR(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pipeline.star")
+	script := `
+engine(log_level = "warn")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	if err := os.WriteFile(cfgPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// Without --log-level flag, Starlark engine.log_level is preserved in IR.
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"inspect", "--config", cfgPath})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	var spec config.Spec
+	if err := json.Unmarshal(out.Bytes(), &spec); err != nil {
+		t.Fatalf("unmarshal inspect json: %v", err)
+	}
+	if spec.Engine.LogLevel != "warn" {
+		t.Fatalf("spec.Engine.LogLevel = %q; want warn", spec.Engine.LogLevel)
+	}
+
+	// Explicit --log-level overrides Starlark engine.log_level in IR.
+	out.Reset()
+	cmd2 := newRootCmd()
+	cmd2.SetOut(&out)
+	cmd2.SetArgs([]string{"inspect", "--config", cfgPath, "--log-level", "debug"})
+	if err := cmd2.Execute(); err != nil {
+		t.Fatalf("inspect with --log-level: %v", err)
+	}
+	var spec2 config.Spec
+	if err := json.Unmarshal(out.Bytes(), &spec2); err != nil {
+		t.Fatalf("unmarshal inspect json: %v", err)
+	}
+	if spec2.Engine.LogLevel != "debug" {
+		t.Fatalf("spec2.Engine.LogLevel = %q; want debug", spec2.Engine.LogLevel)
+	}
+
+	// Invalid --log-level returns an error.
+	cmd3 := newRootCmd()
+	cmd3.SetErr(&bytes.Buffer{})
+	cmd3.SetArgs([]string{"inspect", "--config", cfgPath, "--log-level", "bogus"})
+	if err := cmd3.Execute(); err == nil {
+		t.Fatal("expected error for invalid --log-level")
 	}
 }

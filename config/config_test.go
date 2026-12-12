@@ -601,3 +601,24 @@ func TestBuildPCAPAndAFPacketValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestEngineLogLevelValidation(t *testing.T) {
+	spec := config.NewSpec()
+	spec.Engine.LogLevel = "verbose"
+	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "engine.log_level") {
+		t.Fatalf("expected engine.log_level validation error, got %v", err)
+	}
+
+	spec.Engine.LogLevel = "debug"
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build with debug log_level: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if res.Logger == nil {
+		t.Fatal("expected non-nil BuildResult.Logger")
+	}
+}

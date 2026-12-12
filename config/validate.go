@@ -26,6 +26,11 @@ func (s *Spec) Validate() error {
 	if s.Engine.DefaultBufferSize < 0 {
 		return fmt.Errorf("engine.default_buffer_size must be non-negative, got %d", s.Engine.DefaultBufferSize)
 	}
+	if s.Engine.LogLevel != "" {
+		if _, err := ParseLogLevel(s.Engine.LogLevel); err != nil {
+			return fmt.Errorf("engine.log_level: %w", err)
+		}
+	}
 
 	if err := s.validateNamesAndTypes(); err != nil {
 		return err

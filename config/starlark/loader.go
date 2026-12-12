@@ -213,14 +213,36 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 }
 
 func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var defaultBuf int
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "default_buffer_size?", &defaultBuf); err != nil {
+	var defaultBufVal starlark.Value
+	var logLevelVal starlark.Value
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"default_buffer_size?", &defaultBufVal,
+		"log_level?", &logLevelVal,
+	); err != nil {
 		return nil, err
 	}
-	if defaultBuf < 0 {
-		return nil, fmt.Errorf("engine: default_buffer_size must be non-negative, got %d", defaultBuf)
+	if defaultBufVal != nil && defaultBufVal != starlark.None {
+		iv, ok := defaultBufVal.(starlark.Int)
+		if !ok {
+			return nil, fmt.Errorf("engine: default_buffer_size must be an integer, got %s", defaultBufVal.Type())
+		}
+		n, ok := iv.Int64()
+		if !ok || n < 0 {
+			return nil, fmt.Errorf("engine: default_buffer_size must be non-negative, got %s", iv.String())
+		}
+		e.spec.Engine.DefaultBufferSize = int(n)
 	}
-	e.spec.Engine.DefaultBufferSize = defaultBuf
+	if logLevelVal != nil && logLevelVal != starlark.None {
+		s, ok := logLevelVal.(starlark.String)
+		if !ok {
+			return nil, fmt.Errorf("engine: log_level must be a string, got %s", logLevelVal.Type())
+		}
+		level := strings.ToLower(string(s))
+		if _, err := config.ParseLogLevel(level); err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+		e.spec.Engine.LogLevel = level
+	}
 	return starlark.None, nil
 }
 
