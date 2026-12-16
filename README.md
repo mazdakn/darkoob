@@ -137,6 +137,7 @@ Flags (`darkoob proxy`):
 | `config` | Format-agnostic pipeline Graph IR (`Spec`), static DAG validator, `Registry`, DOT exporter, and `Engine` builder |
 | `config/starlark` | Sandboxed Starlark frontend compiling pipeline scripts into `config.Spec` |
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
+| `flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, lifecycle hooks) |
 | `hook` | Capability-based module hook abstraction (`Capability`, `EventSpec`, `Event`, `Context`, `Hook`, `Runner`) |
 | `hook/starlark` | Sandboxed Starlark hook runtime for any module event context |
 | `module` | Core `Input`, `Transformer`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |

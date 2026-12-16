@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	"github.com/mazdakn/darkoob/internal/conv"
@@ -80,6 +81,9 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 	opts := []udpclient.Option{
 		udpclient.WithName(name),
 		udpclient.WithLogger(ctx.Logger),
+	}
+	if ctx.Flows != nil {
+		opts = append(opts, udpclient.WithFlowTable(ctx.Flows))
 	}
 	r.nonEmptyStr("remote", func(s string) { opts = append(opts, udpclient.WithRemoteAddr(s)) })
 	r.boolVal("use_packet_dst", func(b bool) { opts = append(opts, udpclient.WithUsePacketDst(b)) })
@@ -413,6 +417,10 @@ var ruleMatchers = []ruleMatcher{
 	listMatcher("not_src_iface", parseStringList, filter.WithNotSrcIface),
 	listMatcher("dst_iface", parseStringList, filter.WithDstIface),
 	listMatcher("not_dst_iface", parseStringList, filter.WithNotDstIface),
+	listMatcher("state", parseFlowStateList, filter.WithState),
+	listMatcher("not_state", parseFlowStateList, filter.WithNotState),
+	listMatcher("direction", parseFlowDirectionList, filter.WithDirection),
+	listMatcher("not_direction", parseFlowDirectionList, filter.WithNotDirection),
 }
 
 func parseRuleMatchOptions(r *cfgReader) []filter.RuleOption {
@@ -697,6 +705,38 @@ func parseProtoList(key string, v any) ([]proto.Proto, error) {
 	default:
 		return parseListOrSingle(val, key, parseOne)
 	}
+}
+
+func parseFlowStateList(key string, v any) ([]flow.State, error) {
+	names, err := parseStringList(key, v)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]flow.State, len(names))
+	for i, name := range names {
+		st, err := flow.ParseState(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+		}
+		out[i] = st
+	}
+	return out, nil
+}
+
+func parseFlowDirectionList(key string, v any) ([]flow.Direction, error) {
+	names, err := parseStringList(key, v)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]flow.Direction, len(names))
+	for i, name := range names {
+		dir, err := flow.ParseDirection(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+		}
+		out[i] = dir
+	}
+	return out, nil
 }
 
 func toMapSlice(v any) ([]map[string]any, error) {

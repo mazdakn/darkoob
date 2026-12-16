@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -22,9 +24,11 @@ type buildOptions struct {
 }
 
 // BuildResult holds the compiled Engine along with the instantiated reachable
-// I/O modules and the logger constructed from Spec.Engine.LogLevel.
+// I/O modules, optional flow Table, and the logger constructed from
+// Spec.Engine.LogLevel.
 type BuildResult struct {
 	Engine  *engine.Engine
+	Flows   *flow.Table
 	IO      map[string]any
 	Logger  *slog.Logger
 	closers []io.Closer
@@ -104,6 +108,7 @@ type builder struct {
 	ctx       BuildContext
 	reachable ReachableSet
 
+	flows      *flow.Table
 	hookInsts  map[string]hook.Hook
 	ioInsts    map[string]any
 	txInsts    map[string]module.Transformer
@@ -133,6 +138,17 @@ func (b *builder) build() (*BuildResult, error) {
 			return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
 		}
 		b.hookInsts[name] = h
+	}
+
+	// 0.5. Instantiate optional pipeline-wide flow Table.
+	if b.spec.Flows.IsEnabled() {
+		tbl, err := b.buildFlowTable(b.spec.Flows)
+		if err != nil {
+			return nil, fmt.Errorf("flows: %w", err)
+		}
+		b.flows = tbl
+		b.ctx.Flows = tbl
+		b.trackCloser(tbl)
 	}
 
 	// 1. Instantiate reachable I/O modules.
@@ -174,6 +190,9 @@ func (b *builder) build() (*BuildResult, error) {
 	// 4. Construct and wire Engine.
 	var engOpts []engine.Option
 	engOpts = append(engOpts, engine.WithLogger(b.ctx.Logger))
+	if b.flows != nil {
+		engOpts = append(engOpts, engine.WithFlowTable(b.flows))
+	}
 	if b.spec.Engine.DefaultBufferSize > 0 {
 		engOpts = append(engOpts, engine.WithBufferSize(b.spec.Engine.DefaultBufferSize))
 	}
@@ -213,10 +232,52 @@ func (b *builder) build() (*BuildResult, error) {
 
 	return &BuildResult{
 		Engine:  eng,
+		Flows:   b.flows,
 		IO:      b.ioInsts,
 		Logger:  b.ctx.Logger,
 		closers: b.closers,
 	}, nil
+}
+
+func (b *builder) buildFlowTable(fs *FlowSpec) (*flow.Table, error) {
+	flowCtx, err := b.buildContextWithHooks("flows", fs.Hooks)
+	if err != nil {
+		return nil, err
+	}
+	opts := []flow.Option{
+		flow.WithLogger(b.ctx.Logger),
+	}
+	if fs.MaxFlows > 0 {
+		opts = append(opts, flow.WithMaxFlows(fs.MaxFlows))
+	}
+	parseOpt := func(raw string, fn func(time.Duration) flow.Option) error {
+		if raw == "" {
+			return nil
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, fn(d))
+		return nil
+	}
+	if err := parseOpt(fs.DefaultTimeout, flow.WithDefaultTimeout); err != nil {
+		return nil, fmt.Errorf("default_timeout: %w", err)
+	}
+	if err := parseOpt(fs.UDPTimeout, flow.WithUDPTimeout); err != nil {
+		return nil, fmt.Errorf("udp_timeout: %w", err)
+	}
+	if err := parseOpt(fs.TCPTimeout, flow.WithTCPTimeout); err != nil {
+		return nil, fmt.Errorf("tcp_timeout: %w", err)
+	}
+	if err := parseOpt(fs.ICMPTimeout, flow.WithICMPTimeout); err != nil {
+		return nil, fmt.Errorf("icmp_timeout: %w", err)
+	}
+	if err := parseOpt(fs.ClosingTimeout, flow.WithClosingTimeout); err != nil {
+		return nil, fmt.Errorf("closing_timeout: %w", err)
+	}
+	opts = appendHooks(opts, flowCtx.Hooks, flow.WithHook)
+	return flow.NewTable(opts...)
 }
 
 func (b *builder) instantiateHook(name string, ms ModuleSpec) (hook.Hook, error) {
@@ -327,6 +388,9 @@ func (b *builder) buildChain(name string) (*engine.Chain, error) {
 			return nil, fmt.Errorf("chain %q output %q: %w", name, cs.To.String(), err)
 		}
 		opts = append(opts, engine.WithOutput(out))
+	}
+	if !cs.TracksFlows() {
+		opts = append(opts, engine.WithFlowTracking(false))
 	}
 
 	ch, err := engine.NewChain(name, opts...)

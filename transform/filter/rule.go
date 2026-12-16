@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/net/set"
@@ -275,6 +276,53 @@ func WithNotSrcIface(iface string) RuleOption { return withIface(iface, false, t
 func WithDstIface(iface string) RuleOption    { return withIface(iface, true, false) }
 func WithNotDstIface(iface string) RuleOption { return withIface(iface, true, true) }
 
+// Flow state and direction options (require pipeline flow tracking).
+
+func withFlowState(s flow.State, negate bool) RuleOption {
+	return func(r *Rule) error {
+		if s > flow.StateClosed {
+			return fmt.Errorf("invalid flow state %v", s)
+		}
+		bit := uint8(1 << uint(s))
+		if negate {
+			r.notStates |= bit
+		} else {
+			r.states |= bit
+		}
+		return nil
+	}
+}
+
+// WithState matches tracked packets whose Flow is currently in state s.
+// Multiple WithState options match if the flow is in any of the listed states.
+// Packets with a nil Flow do not match.
+func WithState(s flow.State) RuleOption { return withFlowState(s, false) }
+
+// WithNotState rejects tracked packets whose Flow is in state s.
+func WithNotState(s flow.State) RuleOption { return withFlowState(s, true) }
+
+func withFlowDirection(d flow.Direction, negate bool) RuleOption {
+	return func(r *Rule) error {
+		if d > flow.DirReverse {
+			return fmt.Errorf("invalid flow direction %v", d)
+		}
+		bit := uint8(1 << uint(d))
+		if negate {
+			r.notDirs |= bit
+		} else {
+			r.dirs |= bit
+		}
+		return nil
+	}
+}
+
+// WithDirection matches tracked packets travelling in flow direction d.
+// Packets with a nil Flow do not match.
+func WithDirection(d flow.Direction) RuleOption { return withFlowDirection(d, false) }
+
+// WithNotDirection rejects tracked packets travelling in flow direction d.
+func WithNotDirection(d flow.Direction) RuleOption { return withFlowDirection(d, true) }
+
 func NewRule(opts ...RuleOption) (*Rule, error) {
 	var r Rule
 	for _, o := range opts {
@@ -300,6 +348,10 @@ type Rule struct {
 	dst       *endpointFilter
 	notDst    *endpointFilter
 	payload   *regexp.Regexp
+	states    uint8
+	notStates uint8
+	dirs      uint8
+	notDirs   uint8
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
@@ -332,6 +384,22 @@ func (r *Rule) match(pkt *packet.Packet) bool {
 		return false
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
+		return false
+	}
+	if r.states != 0 {
+		if pkt.Flow == nil || (r.states&(1<<uint(pkt.Flow.State()))) == 0 {
+			return false
+		}
+	}
+	if r.notStates != 0 && pkt.Flow != nil && (r.notStates&(1<<uint(pkt.Flow.State()))) != 0 {
+		return false
+	}
+	if r.dirs != 0 {
+		if pkt.Flow == nil || (r.dirs&(1<<uint(pkt.Direction))) == 0 {
+			return false
+		}
+	}
+	if r.notDirs != 0 && pkt.Flow != nil && (r.notDirs&(1<<uint(pkt.Direction))) != 0 {
 		return false
 	}
 	// All conditions passed - increment packet and byte counters

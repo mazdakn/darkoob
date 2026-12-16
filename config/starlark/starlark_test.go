@@ -889,3 +889,57 @@ chain("c", input = srv)
 		t.Fatal("expected error for invalid engine log_level")
 	}
 }
+
+func TestStarlarkFlowsConfig(t *testing.T) {
+	script := `
+admit = hook.starlark("admit", code = """
+def hook(ctx):
+    ctx.set_meta("tier", "gold")
+    return ALLOW
+""")
+
+flows(
+    max_flows = 2048,
+    udp_timeout = "45s",
+    tcp_timeout = 300,
+    hooks = {"flow_create": [admit]},
+)
+
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+fw = transform.filter(
+    "fw",
+    default_action = "drop",
+    rules = [
+        rule(name = "allow-new", state = "new", direction = "forward", action = "accept"),
+    ],
+)
+
+chain("main", input = srv, transforms = [fw])
+chain("raw", input = srv, track_flows = False)
+`
+	spec, err := darkoobstarlark.Load("flows.star", script)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if spec.Flows == nil || !spec.Flows.IsEnabled() {
+		t.Fatalf("expected enabled Flows spec, got %+v", spec.Flows)
+	}
+	if spec.Flows.MaxFlows != 2048 || spec.Flows.UDPTimeout != "45s" || spec.Flows.TCPTimeout != "5m0s" {
+		t.Fatalf("unexpected Flows spec: %+v", spec.Flows)
+	}
+	if spec.Chains["raw"].TracksFlows() {
+		t.Fatal("expected raw chain TrackFlows == false")
+	}
+	if !spec.Chains["main"].TracksFlows() {
+		t.Fatal("expected main chain TrackFlows == true")
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("config.Build: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if res.Flows == nil {
+		t.Fatal("expected BuildResult.Flows != nil")
+	}
+}

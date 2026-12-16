@@ -74,16 +74,31 @@ func compileEventSpec(spec EventSpec) *compiledSpec {
 	return cs
 }
 
+// FlowInfo is a read-only snapshot of pipeline flow attributes attached to an
+// Event when flow tracking is active.
+type FlowInfo struct {
+	ID         uint64
+	State      string
+	Direction  string
+	FwdPackets uint64
+	FwdBytes   uint64
+	RevPackets uint64
+	RevBytes   uint64
+}
+
 // Event is the host-owned event invocation built by a module before invoking
 // hooks and inspected afterward to read changed fields and metadata. Hooks
 // never receive *Event directly; instead they receive a capability-restricted
 // *Context view via Event.Context().
 type Event struct {
-	compiled    *compiledSpec
-	module      string
-	fields      map[string]any
-	meta        map[string]any
-	changedKeys []string
+	compiled        *compiledSpec
+	module          string
+	fields          map[string]any
+	meta            map[string]any
+	changedKeys     []string
+	flowInfo        *FlowInfo
+	flowMeta        map[string]any
+	flowMetaChanged bool
 }
 
 // Event returns the event name.
@@ -119,6 +134,42 @@ func (e *Event) WithMeta(meta map[string]any) *Event {
 	}
 	e.meta = clone.Map(meta)
 	return e
+}
+
+// WithFlow attaches a read-only FlowInfo snapshot and a deep copy of the flow's
+// metadata to the event, returning e for chaining.
+func (e *Event) WithFlow(info FlowInfo, meta map[string]any) *Event {
+	if e == nil {
+		return nil
+	}
+	cp := info
+	e.flowInfo = &cp
+	if len(meta) == 0 {
+		e.flowMeta = nil
+	} else {
+		e.flowMeta = clone.Map(meta)
+	}
+	e.flowMetaChanged = false
+	return e
+}
+
+// HasFlow reports whether flow context was attached to e.
+func (e *Event) HasFlow() bool {
+	return e != nil && e.flowInfo != nil
+}
+
+// FlowMeta returns a deep-cloned snapshot of the event's flow metadata map (or
+// nil when empty).
+func (e *Event) FlowMeta() map[string]any {
+	if e == nil || len(e.flowMeta) == 0 {
+		return nil
+	}
+	return clone.Map(e.flowMeta)
+}
+
+// FlowMetaChanged reports whether any hook mutated the event's flow metadata.
+func (e *Event) FlowMetaChanged() bool {
+	return e != nil && e.flowMetaChanged
 }
 
 // Field returns the host-visible value of key regardless of hook capabilities.
@@ -421,6 +472,87 @@ func (c *Context) DelMeta(key string) error {
 	return nil
 }
 
+// HasFlow reports whether flow context is attached to this event.
+func (c *Context) HasFlow() bool {
+	return c != nil && c.ev != nil && c.ev.flowInfo != nil
+}
+
+// FlowInfo returns the read-only flow attributes if CapRead is granted and a
+// flow is attached.
+func (c *Context) FlowInfo() (FlowInfo, bool) {
+	if c == nil || c.ev == nil || c.ev.flowInfo == nil || !c.caps.Has(CapRead) {
+		return FlowInfo{}, false
+	}
+	return *c.ev.flowInfo, true
+}
+
+// GetFlowMeta returns a cloned copy of the flow metadata value under key if
+// CapRead is granted, a flow is attached, and key exists.
+func (c *Context) GetFlowMeta(key string) (any, bool) {
+	if c == nil || c.ev == nil || c.ev.flowInfo == nil || !c.caps.Has(CapRead) || c.ev.flowMeta == nil {
+		return nil, false
+	}
+	v, ok := c.ev.flowMeta[key]
+	if !ok {
+		return nil, false
+	}
+	return clone.Value(v), true
+}
+
+// FlowMeta returns a deep-cloned snapshot of flow metadata if CapRead is
+// granted and a flow is attached, or nil otherwise.
+func (c *Context) FlowMeta() map[string]any {
+	if c == nil || c.ev == nil || c.ev.flowInfo == nil || !c.caps.Has(CapRead) {
+		return nil
+	}
+	return clone.Map(c.ev.flowMeta)
+}
+
+// SetFlowMeta stores a metadata value on the attached flow if CapMeta is
+// granted and a flow is attached.
+func (c *Context) SetFlowMeta(key string, val any) error {
+	if c == nil || c.ev == nil {
+		return fmt.Errorf("hook context must not be nil")
+	}
+	if !c.caps.Has(CapMeta) {
+		return DeniedError(CapMeta, c.Event())
+	}
+	if c.ev.flowInfo == nil {
+		return fmt.Errorf("no flow attached to event %q", c.Event())
+	}
+	if key == "" {
+		return fmt.Errorf("flow meta key must not be empty")
+	}
+	if c.ev.flowMeta == nil {
+		c.ev.flowMeta = make(map[string]any)
+	}
+	c.ev.flowMeta[key] = clone.Value(val)
+	c.ev.flowMetaChanged = true
+	return nil
+}
+
+// DelFlowMeta removes key from the attached flow's metadata if CapMeta is
+// granted and a flow is attached.
+func (c *Context) DelFlowMeta(key string) error {
+	if c == nil || c.ev == nil {
+		return fmt.Errorf("hook context must not be nil")
+	}
+	if !c.caps.Has(CapMeta) {
+		return DeniedError(CapMeta, c.Event())
+	}
+	if c.ev.flowInfo == nil {
+		return fmt.Errorf("no flow attached to event %q", c.Event())
+	}
+	if c.ev.flowMeta == nil {
+		return nil
+	}
+	if _, ok := c.ev.flowMeta[key]; ok {
+		delete(c.ev.flowMeta, key)
+		c.ev.flowMetaChanged = true
+	}
+	return nil
+}
+
 // Hook executes user-defined logic at a module lifecycle or event point.
 // Implementations must be safe for concurrent use if attached to modules that
 // fire hooks from multiple goroutines. Hooks that hold resources may also
@@ -428,6 +560,29 @@ func (c *Context) DelMeta(key string) error {
 type Hook interface {
 	Name() string
 	Run(ctx context.Context, hctx *Context) (Action, error)
+}
+
+type funcHook struct {
+	name string
+	fn   func(context.Context, *Context) (Action, error)
+}
+
+func (f *funcHook) Name() string { return f.name }
+
+func (f *funcHook) Run(ctx context.Context, hctx *Context) (Action, error) {
+	if f.fn == nil {
+		return Allow, nil
+	}
+	return f.fn(ctx, hctx)
+}
+
+// Func adapts a Go function into a named Hook. If name is empty, "func" is
+// used. If fn is nil, Run returns (Allow, nil).
+func Func(name string, fn func(context.Context, *Context) (Action, error)) Hook {
+	if name == "" {
+		name = "func"
+	}
+	return &funcHook{name: name, fn: fn}
 }
 
 type restrictedHook struct {

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -506,4 +508,92 @@ func (r *reusableBlockingInput) Name() string { return r.name }
 func (r *reusableBlockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
 	<-ctx.Done()
 	return nil
+}
+
+func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
+	var expired atomic.Int32
+	tbl, err := flow.NewTable(
+		flow.WithHook(flow.EventFlowCreate, hook.Func("deny-blocked", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			if ip, _ := hctx.Field("src_ip"); ip == "10.0.0.9" {
+				return hook.Deny, nil
+			}
+			_ = hctx.SetMeta("admitted", true)
+			return hook.Allow, nil
+		})),
+		flow.WithHook(flow.EventFlowExpire, hook.Func("count-exp", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+			expired.Add(1)
+			return hook.Allow, nil
+		})),
+	)
+	if err != nil {
+		t.Fatalf("flow.NewTable: %v", err)
+	}
+
+	fwdPkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.1:4000"),
+		packet.WithDstAddrPort("10.0.0.2:8000"),
+		packet.WithPayload([]byte("req")),
+	)
+	revPkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.2:8000"),
+		packet.WithDstAddrPort("10.0.0.1:4000"),
+		packet.WithPayload([]byte("resp")),
+	)
+	deniedPkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.9:4000"),
+		packet.WithDstAddrPort("10.0.0.2:8000"),
+		packet.WithPayload([]byte("bad")),
+	)
+	untrackedPkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.9:4000"),
+		packet.WithDstAddrPort("10.0.0.2:8000"),
+		packet.WithPayload([]byte("raw")),
+	)
+
+	trackedOut := &captureOutput{name: "tracked-out"}
+	untrackedOut := &captureOutput{name: "untracked-out"}
+
+	trackedChain, _ := engine.NewChain("tracked", engine.WithOutput(trackedOut))
+	untrackedChain, _ := engine.NewChain("untracked",
+		engine.WithFlowTracking(false),
+		engine.WithOutput(untrackedOut),
+	)
+
+	eng := engine.New(engine.WithFlowTable(tbl))
+	_ = eng.AddChain(trackedChain)
+	_ = eng.AddChain(untrackedChain)
+	_ = eng.Bind(&sliceInput{name: "in-tracked", pkts: []*packet.Packet{fwdPkt, revPkt, deniedPkt}}, "tracked")
+	_ = eng.Bind(&sliceInput{name: "in-untracked", pkts: []*packet.Packet{untrackedPkt}}, "untracked")
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Engine.Run: %v", err)
+	}
+
+	gotTracked := trackedOut.packets()
+	if len(gotTracked) != 2 {
+		t.Fatalf("tracked packets = %d; want 2", len(gotTracked))
+	}
+	if gotTracked[0].Flow == nil || gotTracked[1].Flow != gotTracked[0].Flow {
+		t.Fatalf("expected both tracked packets to share the same Flow")
+	}
+	if gotTracked[0].Direction != flow.DirForward || gotTracked[1].Direction != flow.DirReverse {
+		t.Fatalf("unexpected directions: %v, %v", gotTracked[0].Direction, gotTracked[1].Direction)
+	}
+
+	gotUntracked := untrackedOut.packets()
+	if len(gotUntracked) != 1 || gotUntracked[0].Flow != nil {
+		t.Fatalf("expected 1 untracked packet with nil Flow, got %+v", gotUntracked)
+	}
+
+	stats := eng.Stats()
+	if stats.Flows == nil || stats.Flows.Created != 1 || stats.Flows.Denied != 1 || stats.Flows.Expired != 1 {
+		t.Fatalf("unexpected flow stats: %+v", stats.Flows)
+	}
+	if expired.Load() != 1 {
+		t.Fatalf("expired hook count = %d; want 1", expired.Load())
+	}
 }

@@ -27,11 +27,30 @@ const (
 // Spec is the top-level format-agnostic pipeline Intermediate Representation.
 type Spec struct {
 	Engine     EngineSpec            `json:"engine,omitempty"`
+	Flows      *FlowSpec             `json:"flows,omitempty"`
 	IO         map[string]ModuleSpec `json:"io,omitempty"`
 	Transforms map[string]ModuleSpec `json:"transforms,omitempty"`
 	Hooks      map[string]ModuleSpec `json:"hooks,omitempty"`
 	FanOuts    map[string]FanOutSpec `json:"fanouts,omitempty"`
 	Chains     map[string]ChainSpec  `json:"chains,omitempty"`
+}
+
+// FlowSpec configures the optional pipeline-wide flow/session table.
+type FlowSpec struct {
+	Enabled        *bool                  `json:"enabled,omitempty"`
+	MaxFlows       int                    `json:"max_flows,omitempty"`
+	DefaultTimeout string                 `json:"default_timeout,omitempty"`
+	UDPTimeout     string                 `json:"udp_timeout,omitempty"`
+	TCPTimeout     string                 `json:"tcp_timeout,omitempty"`
+	ICMPTimeout    string                 `json:"icmp_timeout,omitempty"`
+	ClosingTimeout string                 `json:"closing_timeout,omitempty"`
+	Hooks          map[string][]ModuleRef `json:"hooks,omitempty"`
+}
+
+// IsEnabled reports whether pipeline flow tracking is active (defaults to true
+// when FlowSpec is non-nil and Enabled is nil).
+func (f *FlowSpec) IsEnabled() bool {
+	return f != nil && (f.Enabled == nil || *f.Enabled)
 }
 
 // NewSpec creates an initialized empty pipeline Spec.
@@ -207,17 +226,24 @@ func (f FanOutSpec) EffectiveBackpressure() string {
 
 // ChainSpec describes a sequential processing Chain and its optional Input bindings.
 type ChainSpec struct {
-	Enabled         *bool          `json:"enabled,omitempty"`
-	From            []EndpointRef  `json:"from,omitempty"`
-	FanIn           bool           `json:"fan_in,omitempty"`
-	FanInBufferSize int            `json:"fan_in_buffer_size,omitempty"`
-	Transforms      []ModuleRef    `json:"transforms,omitempty"`
-	To              *EndpointRef   `json:"to,omitempty"`
+	Enabled         *bool         `json:"enabled,omitempty"`
+	TrackFlows      *bool         `json:"track_flows,omitempty"`
+	From            []EndpointRef `json:"from,omitempty"`
+	FanIn           bool          `json:"fan_in,omitempty"`
+	FanInBufferSize int           `json:"fan_in_buffer_size,omitempty"`
+	Transforms      []ModuleRef   `json:"transforms,omitempty"`
+	To              *EndpointRef  `json:"to,omitempty"`
 }
 
 // IsEnabled reports whether the Chain is active (defaults to true when Enabled is nil).
 func (c ChainSpec) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
+}
+
+// TracksFlows reports whether packets entering the Chain participate in the
+// pipeline flow table (defaults to true when TrackFlows is nil).
+func (c ChainSpec) TracksFlows() bool {
+	return c.TrackFlows == nil || *c.TrackFlows
 }
 
 // UsesFanIn reports whether the Chain should be bound via Engine.BindFanIn

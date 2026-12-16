@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/module"
 )
@@ -13,6 +14,9 @@ import (
 // pipeline construction.
 type BuildContext struct {
 	Logger *slog.Logger
+	// Flows is the pipeline-wide flow Table when Spec.Flows is enabled, or nil
+	// when flow tracking is not configured.
+	Flows *flow.Table
 	// Hooks contains resolved hooks attached to the module currently being
 	// constructed, keyed by event name.
 	Hooks map[string][]hook.Hook

@@ -622,3 +622,48 @@ func TestEngineLogLevelValidation(t *testing.T) {
 		t.Fatal("expected non-nil BuildResult.Logger")
 	}
 }
+
+func TestFlowSpecValidationAndBuild(t *testing.T) {
+	spec := config.NewSpec()
+	spec.Flows = &config.FlowSpec{
+		MaxFlows:       1024,
+		UDPTimeout:     "30s",
+		TCPTimeout:     "2m",
+		ClosingTimeout: "10s",
+	}
+	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.IO["cli"] = config.ModuleSpec{Type: "udp_client", Config: map[string]any{"remote": "127.0.0.1:9999", "bidirectional": true}}
+	spec.Transforms["fw"] = config.ModuleSpec{
+		Type: "filter",
+		Config: map[string]any{
+			"default_action": "drop",
+			"rules": []map[string]any{
+				{"name": "est", "state": "established", "direction": "reverse", "action": "accept"},
+			},
+		},
+	}
+	cliRef := config.EndpointRef{Module: "cli"}
+	spec.Chains["fwd"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "srv"}},
+		Transforms: []config.ModuleRef{{Ref: "fw"}},
+		To:         &cliRef,
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("Build with FlowSpec: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if res.Flows == nil || res.Engine.FlowTable() != res.Flows {
+		t.Fatal("expected BuildResult.Flows wired into Engine")
+	}
+
+	// Invalid duration rejected statically.
+	badSpec := config.NewSpec()
+	badSpec.Flows = &config.FlowSpec{UDPTimeout: "not-a-duration"}
+	badSpec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	badSpec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+	if err := badSpec.Validate(); err == nil || !strings.Contains(err.Error(), "flows.udp_timeout") {
+		t.Fatalf("expected flows.udp_timeout error, got %v", err)
+	}
+}

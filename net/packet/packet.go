@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/netip"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -142,6 +143,15 @@ func WithMeta(key string, val any) Option {
 	}
 }
 
+// WithFlow attaches a tracked pipeline flow and direction to the packet.
+func WithFlow(f *flow.Flow, dir flow.Direction) Option {
+	return func(p *Packet) error {
+		p.Flow = f
+		p.Direction = dir
+		return nil
+	}
+}
+
 func New(opts ...Option) (*Packet, error) {
 	var p Packet
 	for _, o := range opts {
@@ -174,6 +184,14 @@ type Packet struct {
 	// Meta holds extensible per-packet pipeline metadata (e.g., filter traces,
 	// session identifiers, or module-specific tags).
 	Meta map[string]any
+
+	// Flow points to the bidirectional pipeline flow/session associated with
+	// this packet when Engine flow tracking is enabled (nil when untracked).
+	// Cloned packets intentionally share the same *flow.Flow pointer.
+	Flow *flow.Flow
+	// Direction indicates whether this packet is travelling forward (initiator
+	// to responder) or reverse within Flow.
+	Direction flow.Direction
 }
 
 // SetMeta stores a key/value entry on the packet, initializing Meta lazily.

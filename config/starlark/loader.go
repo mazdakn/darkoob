@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -198,6 +199,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 
 	return starlark.StringDict{
 		"engine":    starlark.NewBuiltin("engine", e.builtinEngine),
+		"flows":     starlark.NewBuiltin("flows", e.builtinFlows),
 		"io":        ioMod,
 		"transform": txMod,
 		"hook":      hookMod,
@@ -241,6 +243,123 @@ func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args
 			return nil, fmt.Errorf("engine: %w", err)
 		}
 		e.spec.Engine.LogLevel = level
+	}
+	return starlark.None, nil
+}
+
+func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
+	}
+	hooks, restKwargs, err := e.extractHooksKwarg(kwargs)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fn.Name(), err)
+	}
+
+	var (
+		maxFlowsVal       starlark.Value
+		defaultTimeoutVal starlark.Value
+		udpTimeoutVal     starlark.Value
+		tcpTimeoutVal     starlark.Value
+		icmpTimeoutVal    starlark.Value
+		closingTimeoutVal starlark.Value
+		enabled           = true
+		enabledSet        bool
+	)
+	for _, kv := range restKwargs {
+		if string(kv[0].(starlark.String)) == "enabled" {
+			enabledSet = true
+		}
+	}
+	if err := starlark.UnpackArgs(fn.Name(), nil, restKwargs,
+		"max_flows?", &maxFlowsVal,
+		"default_timeout?", &defaultTimeoutVal,
+		"udp_timeout?", &udpTimeoutVal,
+		"tcp_timeout?", &tcpTimeoutVal,
+		"icmp_timeout?", &icmpTimeoutVal,
+		"closing_timeout?", &closingTimeoutVal,
+		"enabled?", &enabled,
+	); err != nil {
+		return nil, err
+	}
+
+	if e.spec.Flows == nil {
+		e.spec.Flows = &config.FlowSpec{}
+	}
+	fs := e.spec.Flows
+	if enabledSet {
+		en := enabled
+		fs.Enabled = &en
+	}
+	if maxFlowsVal != nil && maxFlowsVal != starlark.None {
+		iv, ok := maxFlowsVal.(starlark.Int)
+		if !ok {
+			return nil, fmt.Errorf("flows: max_flows must be an integer, got %s", maxFlowsVal.Type())
+		}
+		n, ok := iv.Int64()
+		if !ok || n < 0 {
+			return nil, fmt.Errorf("flows: max_flows must be non-negative, got %s", iv.String())
+		}
+		fs.MaxFlows = int(n)
+	}
+	parseDur := func(name string, v starlark.Value, dst *string) error {
+		if v == nil || v == starlark.None {
+			return nil
+		}
+		switch x := v.(type) {
+		case starlark.String:
+			s := string(x)
+			if s == "" {
+				return nil
+			}
+			d, err := time.ParseDuration(s)
+			if err != nil {
+				return fmt.Errorf("flows: %s: invalid duration %q: %w", name, s, err)
+			}
+			if d <= 0 {
+				return fmt.Errorf("flows: %s must be positive, got %v", name, d)
+			}
+			*dst = s
+			return nil
+		case starlark.Int:
+			n, ok := x.Int64()
+			if !ok || n <= 0 {
+				return fmt.Errorf("flows: %s must be positive, got %s", name, x.String())
+			}
+			*dst = (time.Duration(n) * time.Second).String()
+			return nil
+		case starlark.Float:
+			if float64(x) <= 0 {
+				return fmt.Errorf("flows: %s must be positive, got %v", name, float64(x))
+			}
+			*dst = time.Duration(float64(x) * float64(time.Second)).String()
+			return nil
+		default:
+			return fmt.Errorf("flows: %s must be a duration string or seconds, got %s", name, v.Type())
+		}
+	}
+	if err := parseDur("default_timeout", defaultTimeoutVal, &fs.DefaultTimeout); err != nil {
+		return nil, err
+	}
+	if err := parseDur("udp_timeout", udpTimeoutVal, &fs.UDPTimeout); err != nil {
+		return nil, err
+	}
+	if err := parseDur("tcp_timeout", tcpTimeoutVal, &fs.TCPTimeout); err != nil {
+		return nil, err
+	}
+	if err := parseDur("icmp_timeout", icmpTimeoutVal, &fs.ICMPTimeout); err != nil {
+		return nil, err
+	}
+	if err := parseDur("closing_timeout", closingTimeoutVal, &fs.ClosingTimeout); err != nil {
+		return nil, err
+	}
+	if len(hooks) > 0 {
+		if fs.Hooks == nil {
+			fs.Hooks = make(map[string][]config.ModuleRef, len(hooks))
+		}
+		for ev, refs := range hooks {
+			fs.Hooks[ev] = append(fs.Hooks[ev], refs...)
+		}
 	}
 	return starlark.None, nil
 }
@@ -703,6 +822,7 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 		fanIn         bool
 		bufferSize    int
 		enabled       = true
+		trackFlows    = true
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
@@ -713,6 +833,7 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"fan_in?", &fanIn,
 		"buffer_size?", &bufferSize,
 		"enabled?", &enabled,
+		"track_flows?", &trackFlows,
 	); err != nil {
 		return nil, err
 	}
@@ -734,6 +855,10 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if !enabled {
 		f := false
 		cs.Enabled = &f
+	}
+	if !trackFlows {
+		f := false
+		cs.TrackFlows = &f
 	}
 
 	if inputVal != nil && inputVal != starlark.None {

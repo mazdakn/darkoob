@@ -1,9 +1,12 @@
 package filter
 
 import (
+	"context"
 	"fmt"
+	"net/netip"
 	"testing"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -261,5 +264,82 @@ func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
 	}
 	if len(result.Trace) != 0 {
 		t.Errorf("len(result.Trace) = %d; want 0", len(result.Trace))
+	}
+}
+
+func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("flow.NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	flt := mustNewFilter(t, WithDefaultAction(Drop))
+	allowEst, err := NewRule(
+		WithName("allow-est-rev"),
+		WithOrder(1),
+		WithState(flow.StateEstablished),
+		WithDirection(flow.DirReverse),
+		WithAction(Accept),
+	)
+	if err != nil {
+		t.Fatalf("NewRule allowEst: %v", err)
+	}
+	allowNewDNS, err := NewRule(
+		WithName("allow-new-dns"),
+		WithOrder(2),
+		WithProto(proto.UDP),
+		WithDstPort(53),
+		WithState(flow.StateNew),
+		WithNotDirection(flow.DirReverse),
+		WithAction(Accept),
+	)
+	if err != nil {
+		t.Fatalf("NewRule allowNewDNS: %v", err)
+	}
+	_ = flt.AddRule(allowEst)
+	_ = flt.AddRule(allowNewDNS)
+
+	ctx := context.Background()
+	fwdTup := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:50000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}
+	f, dir, _, err := tbl.Track(ctx, fwdTup, 20, nil)
+	if err != nil {
+		t.Fatalf("Track fwd: %v", err)
+	}
+
+	// Untracked packet does not match stateful rules -> Undecided.
+	untracked := mustNewPacket(t, packet.WithProto(proto.UDP), packet.WithSrcAddrPort("10.0.0.1:50000"), packet.WithDstAddrPort("10.0.0.2:53"))
+	if res, err := flt.Evaluate(untracked); err != nil || res.Verdict != Undecided {
+		t.Fatalf("untracked verdict = (%v, %v); want (Undecided, nil)", res.Verdict, err)
+	}
+
+	// Tracked new forward DNS query matches allow-new-dns.
+	fwdPkt := mustNewPacket(t,
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.1:50000"),
+		packet.WithDstAddrPort("10.0.0.2:53"),
+		packet.WithFlow(f, dir),
+	)
+	if res, err := flt.Evaluate(fwdPkt); err != nil || res.Verdict != Accept {
+		t.Fatalf("fwd new verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
+	}
+
+	// Reverse packet transitions flow to StateEstablished and matches allow-est-rev.
+	fRev, dirRev, _, err := tbl.Track(ctx, fwdTup.Reverse(), 40, nil)
+	if err != nil {
+		t.Fatalf("Track rev: %v", err)
+	}
+	revPkt := mustNewPacket(t,
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.2:53"),
+		packet.WithDstAddrPort("10.0.0.1:50000"),
+		packet.WithFlow(fRev, dirRev),
+	)
+	if res, err := flt.Evaluate(revPkt); err != nil || res.Verdict != Accept {
+		t.Fatalf("rev established verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
 	}
 }

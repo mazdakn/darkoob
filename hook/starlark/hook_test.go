@@ -390,3 +390,67 @@ def hook(ctx):
 	}
 	wg.Wait()
 }
+
+func TestStarlarkHookFlowContext(t *testing.T) {
+	h, err := starlarkhook.New(
+		starlarkhook.WithName("flow-rw"),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    if not ctx.flow:
+        ctx.set_meta("had_flow", False)
+        return ALLOW
+    tier = ctx.flow.get_meta("tier", "none")
+    ctx.set_meta("seen_id", ctx.flow.id)
+    ctx.set_meta("seen_state", ctx.flow.state)
+    ctx.set_meta("seen_dir", ctx.flow.direction)
+    ctx.set_meta("seen_tier", tier)
+    ctx.flow.set_meta("reply_tag", tier + ":" + ctx.flow.direction)
+    ctx.flow.del_meta("drop_me")
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("starlarkhook.New: %v", err)
+	}
+
+	r := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapAll})
+
+	// Without flow attached, ctx.flow evaluates to None.
+	evNoFlow, _ := r.NewEvent("packet", "pt")
+	if act, err := h.Run(context.Background(), evNoFlow.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("Run(no flow) = (%v, %v)", act, err)
+	}
+	if v, _ := evNoFlow.GetMeta("had_flow"); v != false {
+		t.Fatalf("had_flow = %v; want false", v)
+	}
+
+	// With flow attached, attributes and flow meta mutations propagate.
+	ev, _ := r.NewEvent("packet", "pt")
+	ev.WithFlow(hook.FlowInfo{
+		ID:         42,
+		State:      "established",
+		Direction:  "reverse",
+		FwdPackets: 1,
+		RevPackets: 1,
+	}, map[string]any{"tier": "gold", "drop_me": "bye"})
+
+	if act, err := h.Run(context.Background(), ev.Context()); err != nil || act != hook.Allow {
+		t.Fatalf("Run(with flow) = (%v, %v)", act, err)
+	}
+	if !ev.FlowMetaChanged() {
+		t.Fatal("expected FlowMetaChanged() == true")
+	}
+	if fm := ev.FlowMeta(); fm["reply_tag"] != "gold:reverse" || fm["drop_me"] != nil {
+		t.Fatalf("unexpected flow meta: %v", fm)
+	}
+	if v, _ := ev.GetMeta("seen_state"); v != "established" {
+		t.Fatalf("seen_state = %v; want established", v)
+	}
+
+	// Capability check: CapRead-only context cannot call ctx.flow.set_meta.
+	evRO, _ := r.NewEvent("packet", "pt")
+	evRO.WithFlow(hook.FlowInfo{ID: 1, State: "new", Direction: "forward"}, nil)
+	if _, err := h.Run(context.Background(), evRO.Context().Restrict(hook.CapRead)); !errors.Is(err, hook.ErrCapabilityDenied) {
+		t.Fatalf("expected ErrCapabilityDenied on read-only flow.set_meta, got %v", err)
+	}
+}

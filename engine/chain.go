@@ -40,6 +40,15 @@ func WithOutput(out module.Output) ChainOption {
 	}
 }
 
+// WithFlowTracking controls whether packets entering this Chain participate in
+// the Engine's flow table when one is configured. Defaults to true.
+func WithFlowTracking(enabled bool) ChainOption {
+	return func(c *Chain) error {
+		c.trackFlows = enabled
+		return nil
+	}
+}
+
 // Chain evaluates an ordered sequence of Transformers synchronously in the
 // caller's goroutine and forwards surviving packets to its terminal Output.
 // Chain itself implements module.Output so chains can be composed or attached
@@ -48,6 +57,7 @@ type Chain struct {
 	name         string
 	transformers []module.Transformer
 	output       module.Output
+	trackFlows   bool
 
 	packetsIn      atomic.Uint64
 	packetsOut     atomic.Uint64
@@ -62,7 +72,10 @@ func NewChain(name string, opts ...ChainOption) (*Chain, error) {
 	if name == "" {
 		return nil, fmt.Errorf("chain name must not be empty")
 	}
-	c := &Chain{name: name}
+	c := &Chain{
+		name:       name,
+		trackFlows: true,
+	}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, fmt.Errorf("chain option must not be nil")
@@ -77,6 +90,12 @@ func NewChain(name string, opts ...ChainOption) (*Chain, error) {
 // Name returns the Chain's unique identifier.
 func (c *Chain) Name() string {
 	return c.name
+}
+
+// TracksFlows reports whether packets entering this Chain participate in the
+// Engine's flow table when configured.
+func (c *Chain) TracksFlows() bool {
+	return c.trackFlows
 }
 
 // AddTransformer appends t to the end of the Chain's transformer list.

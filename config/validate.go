@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ReachableSet records every named element reachable from enabled Chains that
@@ -33,6 +34,10 @@ func (s *Spec) Validate() error {
 	}
 
 	if err := s.validateNamesAndTypes(); err != nil {
+		return err
+	}
+
+	if err := s.validateFlows(); err != nil {
 		return err
 	}
 
@@ -65,6 +70,38 @@ func (s *Spec) Validate() error {
 	}
 
 	return nil
+}
+
+func (s *Spec) validateFlows() error {
+	if s.Flows == nil {
+		return nil
+	}
+	if s.Flows.MaxFlows < 0 {
+		return fmt.Errorf("flows.max_flows must be non-negative, got %d", s.Flows.MaxFlows)
+	}
+	timeouts := []struct {
+		name string
+		val  string
+	}{
+		{"default_timeout", s.Flows.DefaultTimeout},
+		{"udp_timeout", s.Flows.UDPTimeout},
+		{"tcp_timeout", s.Flows.TCPTimeout},
+		{"icmp_timeout", s.Flows.ICMPTimeout},
+		{"closing_timeout", s.Flows.ClosingTimeout},
+	}
+	for _, to := range timeouts {
+		if to.val == "" {
+			continue
+		}
+		d, err := time.ParseDuration(to.val)
+		if err != nil {
+			return fmt.Errorf("flows.%s: invalid duration %q: %w", to.name, to.val, err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("flows.%s must be positive, got %v", to.name, d)
+		}
+	}
+	return s.validateModuleHooks("flows", s.Flows.Hooks)
 }
 
 func (s *Spec) validateNamesAndTypes() error {
@@ -480,6 +517,9 @@ func (s *Spec) Reachable() ReachableSet {
 		if ch.IsEnabled() && len(ch.From) > 0 {
 			visitChain(name)
 		}
+	}
+	if s.Flows.IsEnabled() {
+		markHooks(s.Flows.Hooks)
 	}
 
 	return r

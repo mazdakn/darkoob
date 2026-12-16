@@ -102,6 +102,12 @@ var contextAttrs = map[string]contextAttrSpec{
 	}},
 	"set_meta": {cap: hook.CapMeta, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.set_meta", c.methodSetMeta) }},
 	"del_meta": {cap: hook.CapMeta, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.del_meta", c.methodDelMeta) }},
+	"flow": {get: func(c *starlarkContext) starlark.Value {
+		if !c.hctx.HasFlow() {
+			return starlark.None
+		}
+		return &starlarkFlow{parent: c}
+	}},
 }
 
 func (c *starlarkContext) AttrNames() []string {
@@ -265,6 +271,140 @@ func (c *starlarkContext) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin
 	}
 	if err := c.hctx.DelMeta(key); err != nil {
 		return nil, c.deny(err)
+	}
+	return starlark.None, nil
+}
+
+// starlarkFlow exposes an attached flow's read-only attributes and shared
+// metadata to Starlark hooks via ctx.flow, enforcing the parent Context's
+// CapRead and CapMeta capabilities.
+type starlarkFlow struct {
+	parent *starlarkContext
+}
+
+var (
+	_ starlark.Value    = (*starlarkFlow)(nil)
+	_ starlark.HasAttrs = (*starlarkFlow)(nil)
+)
+
+func (f *starlarkFlow) String() string {
+	if info, ok := f.parent.hctx.FlowInfo(); ok {
+		return fmt.Sprintf("flow(id=%d, state=%q, direction=%q)", info.ID, info.State, info.Direction)
+	}
+	return "flow()"
+}
+
+func (f *starlarkFlow) Type() string          { return "flow" }
+func (f *starlarkFlow) Freeze()               {}
+func (f *starlarkFlow) Truth() starlark.Bool  { return starlark.True }
+func (f *starlarkFlow) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: flow") }
+
+type flowAttrSpec struct {
+	cap hook.Capability
+	get func(*starlarkFlow) starlark.Value
+}
+
+var flowAttrs = map[string]flowAttrSpec{
+	"id": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.MakeUint64(info.ID)
+	}},
+	"state": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.String(info.State)
+	}},
+	"direction": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.String(info.Direction)
+	}},
+	"fwd_packets": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.MakeUint64(info.FwdPackets)
+	}},
+	"fwd_bytes": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.MakeUint64(info.FwdBytes)
+	}},
+	"rev_packets": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.MakeUint64(info.RevPackets)
+	}},
+	"rev_bytes": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value {
+		info, _ := f.parent.hctx.FlowInfo()
+		return starlark.MakeUint64(info.RevBytes)
+	}},
+	"meta":     {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value { return goMapToStarlarkDict(f.parent.hctx.FlowMeta()) }},
+	"get_meta": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.get_meta", f.methodGetMeta) }},
+	"set_meta": {cap: hook.CapMeta, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.set_meta", f.methodSetMeta) }},
+	"del_meta": {cap: hook.CapMeta, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.del_meta", f.methodDelMeta) }},
+}
+
+func (f *starlarkFlow) AttrNames() []string {
+	var out []string
+	for name, spec := range flowAttrs {
+		if spec.cap == hook.CapNone || f.parent.hctx.HasCapability(spec.cap) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (f *starlarkFlow) Attr(name string) (starlark.Value, error) {
+	spec, ok := flowAttrs[name]
+	if !ok {
+		return nil, starlark.NoSuchAttrError(fmt.Sprintf("flow has no attribute %q", name))
+	}
+	if spec.cap != hook.CapNone {
+		if err := f.parent.requireCap(spec.cap); err != nil {
+			return nil, err
+		}
+	}
+	return spec.get(f), nil
+}
+
+func (f *starlarkFlow) methodGetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var key string
+	var defVal starlark.Value = starlark.None
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
+		return nil, err
+	}
+	v, ok := f.parent.hctx.GetFlowMeta(key)
+	if !ok {
+		return defVal, nil
+	}
+	return goToStarlark(v), nil
+}
+
+func (f *starlarkFlow) methodSetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if f.parent.frozen {
+		return nil, fmt.Errorf("cannot modify frozen hook context")
+	}
+	var key string
+	var val starlark.Value
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
+		return nil, err
+	}
+	goVal, err := starlarkToGo(val)
+	if err != nil {
+		return nil, fmt.Errorf("flow.set_meta(%q): %w", key, err)
+	}
+	if err := f.parent.hctx.SetFlowMeta(key, goVal); err != nil {
+		return nil, f.parent.deny(err)
+	}
+	return starlark.None, nil
+}
+
+func (f *starlarkFlow) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if f.parent.frozen {
+		return nil, fmt.Errorf("cannot modify frozen hook context")
+	}
+	var key string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
+		return nil, err
+	}
+	if err := f.parent.hctx.DelFlowMeta(key); err != nil {
+		return nil, f.parent.deny(err)
 	}
 	return starlark.None, nil
 }

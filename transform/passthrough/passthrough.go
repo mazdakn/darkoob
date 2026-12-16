@@ -173,6 +173,18 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		WithField("name", pkt.Name).
 		WithMeta(pkt.Meta)
 
+	if pkt.Flow != nil {
+		ev.WithFlow(hook.FlowInfo{
+			ID:         uint64(pkt.Flow.ID()),
+			State:      pkt.Flow.State().String(),
+			Direction:  pkt.Direction.String(),
+			FwdPackets: pkt.Flow.FwdPackets(),
+			FwdBytes:   pkt.Flow.FwdBytes(),
+			RevPackets: pkt.Flow.RevPackets(),
+			RevBytes:   pkt.Flow.RevBytes(),
+		}, pkt.Flow.Meta())
+	}
+
 	origRaw, hadOrigRaw := pkt.GetMeta(packet.MetaCaptureRaw)
 
 	act, err := t.hooks.Run(ctx, ev)
@@ -189,6 +201,9 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 	}
 
 	pkt.Meta = ev.Meta()
+	if pkt.Flow != nil && ev.FlowMetaChanged() {
+		pkt.Flow.ReplaceMeta(ev.FlowMeta())
+	}
 	if wireChanged && hadOrigRaw {
 		if curRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok && sameCaptureRaw(origRaw, curRaw) {
 			pkt.InvalidateCaptureRaw()

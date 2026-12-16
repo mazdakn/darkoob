@@ -13,14 +13,17 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
-// Stats aggregates point-in-time counters across the Engine's Chains and FanOuts.
+// Stats aggregates point-in-time counters across the Engine's Chains, FanOuts,
+// and optional flow Table.
 type Stats struct {
 	Chains  map[string]ChainStats
 	FanOuts map[string]FanOutStats
+	Flows   *flow.Stats
 }
 
 // Option configures an Engine.
@@ -45,6 +48,16 @@ func WithBufferSize(n int) Option {
 	}
 }
 
+// WithFlowTable attaches a pipeline-wide flow Table to the Engine. When set,
+// Engine manages the table's idle-reaper lifecycle, tracks packets entering
+// bound Chains (unless a Chain disables tracking via WithFlowTracking(false)),
+// and closes the table during shutdown.
+func WithFlowTable(tbl *flow.Table) Option {
+	return func(e *Engine) {
+		e.flows = tbl
+	}
+}
+
 type inputBinding struct {
 	input     module.Input
 	chainName string
@@ -65,10 +78,11 @@ func (r *runState) fatalError() error {
 }
 
 // Engine encapsulates darkoob's Chains, Input bindings, FanIn/FanOut goroutine
-// boundaries, graceful shutdown, and statistics.
+// boundaries, optional flow tracking, graceful shutdown, and statistics.
 type Engine struct {
 	logger         *slog.Logger
 	defaultBufSize int
+	flows          *flow.Table
 
 	mu       sync.Mutex
 	chains   map[string]*Chain
@@ -91,6 +105,12 @@ func New(opts ...Option) *Engine {
 		}
 	}
 	return e
+}
+
+// FlowTable returns the Engine's attached flow Table, or nil if flow tracking is
+// not enabled.
+func (e *Engine) FlowTable() *flow.Table {
+	return e.flows
 }
 
 // AddChain registers a named Chain with the Engine. Chain names must be unique.
@@ -225,6 +245,14 @@ func (e *Engine) Start(ctx context.Context) error {
 		}
 	}
 
+	var reaperWG sync.WaitGroup
+	reaperCtx, cancelReaper := context.WithCancel(runCtx)
+	if e.flows != nil {
+		reaperWG.Go(func() {
+			e.flows.RunReaper(reaperCtx)
+		})
+	}
+
 	var inputWG sync.WaitGroup
 	var fanInWG sync.WaitGroup
 
@@ -236,6 +264,9 @@ func (e *Engine) Start(ctx context.Context) error {
 			err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
 				if emitCtx == nil {
 					emitCtx = runCtx
+				}
+				if !e.trackPacket(emitCtx, chain, pkt) {
+					return nil
 				}
 				if writeErr := chain.Write(emitCtx, pkt); writeErr != nil {
 					if !errors.Is(writeErr, context.Canceled) {
@@ -263,6 +294,9 @@ func (e *Engine) Start(ctx context.Context) error {
 
 		fanInWG.Go(func() {
 			for pkt := range ch {
+				if !e.trackPacket(runCtx, chain, pkt) {
+					continue
+				}
 				if writeErr := chain.Write(runCtx, pkt); writeErr != nil {
 					if !errors.Is(writeErr, context.Canceled) {
 						e.handleError(fmt.Sprintf("fanin:%s->%s", fiName, chain.Name()), writeErr)
@@ -312,9 +346,17 @@ func (e *Engine) Start(ctx context.Context) error {
 			}
 		}
 
+		cancelReaper()
+		reaperWG.Wait()
+
 		for _, c := range closers {
 			if err := c.Close(); err != nil && !errors.Is(err, context.Canceled) {
 				e.logger.Warn("error closing module", "err", err)
+			}
+		}
+		if e.flows != nil {
+			if err := e.flows.Close(); err != nil && !errors.Is(err, context.Canceled) {
+				e.logger.Warn("error closing flow table", "err", err)
 			}
 		}
 
@@ -366,7 +408,38 @@ func (e *Engine) Stats() Stats {
 			stats.FanOuts[fo.Name()] = fo.Stats()
 		}
 	}
+	if e.flows != nil {
+		fs := e.flows.Stats()
+		stats.Flows = &fs
+	}
 	return stats
+}
+
+func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Packet) bool {
+	if e.flows == nil || !chain.TracksFlows() || pkt == nil || pkt.Flow != nil {
+		return true
+	}
+	byteCount := int(pkt.Size)
+	if byteCount == 0 {
+		byteCount = len(pkt.Payload)
+	}
+	f, dir, allowed, err := e.flows.Track(ctx, flow.Tuple{
+		Proto: pkt.Proto,
+		Src:   pkt.Src,
+		Dst:   pkt.Dst,
+	}, byteCount, pkt.Payload)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			e.handleError("flows", err)
+		}
+		return false
+	}
+	if !allowed {
+		return false
+	}
+	pkt.Flow = f
+	pkt.Direction = dir
+	return true
 }
 
 func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx context.Context) {

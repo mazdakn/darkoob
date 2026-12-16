@@ -146,6 +146,15 @@ func runSpec(ctx context.Context, spec *config.Spec, onBuilt func(*config.BuildR
 			"errors", fs.Errors,
 		)
 	}
+	if stats.Flows != nil {
+		res.Logger.Info("flow stats",
+			"active", stats.Flows.Active,
+			"created", stats.Flows.Created,
+			"expired", stats.Flows.Expired,
+			"denied", stats.Flows.Denied,
+			"rejected", stats.Flows.Rejected,
+		)
+	}
 	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
 		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
 			if dropped := wg.DroppedReplies(); dropped > 0 {

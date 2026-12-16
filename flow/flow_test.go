@@ -1,0 +1,331 @@
+package flow_test
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/net/proto"
+)
+
+func mustTuple(p proto.Proto, src, dst string) flow.Tuple {
+	return flow.Tuple{
+		Proto: p,
+		Src:   netip.MustParseAddrPort(src),
+		Dst:   netip.MustParseAddrPort(dst),
+	}
+}
+
+func TestDirectionAndStateParsing(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want flow.Direction
+		str  string
+	}{
+		{"forward", flow.DirForward, "forward"},
+		{"FWD", flow.DirForward, "forward"},
+		{"reverse", flow.DirReverse, "reverse"},
+		{"rev", flow.DirReverse, "reverse"},
+	} {
+		got, err := flow.ParseDirection(tc.in)
+		if err != nil || got != tc.want || got.String() != tc.str {
+			t.Errorf("ParseDirection(%q) = (%v, %v), str=%q", tc.in, got, err, got.String())
+		}
+	}
+	if _, err := flow.ParseDirection("sideways"); err == nil {
+		t.Error("expected error for invalid direction")
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want flow.State
+		str  string
+	}{
+		{"new", flow.StateNew, "new"},
+		{"ESTABLISHED", flow.StateEstablished, "established"},
+		{"closing", flow.StateClosing, "closing"},
+		{"closed", flow.StateClosed, "closed"},
+	} {
+		got, err := flow.ParseState(tc.in)
+		if err != nil || got != tc.want || got.String() != tc.str {
+			t.Errorf("ParseState(%q) = (%v, %v), str=%q", tc.in, got, err, got.String())
+		}
+	}
+	if _, err := flow.ParseState("bogus"); err == nil {
+		t.Error("expected error for invalid state")
+	}
+}
+
+func TestTableSymmetricBidirectionalTracking(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	fwd := mustTuple(proto.UDP, "[::ffff:10.0.0.1]:50000", "10.0.0.2:53")
+	rev := mustTuple(proto.UDP, "10.0.0.2:53", "10.0.0.1:50000")
+
+	f1, dir1, allowed, err := tbl.Track(ctx, fwd, 64, []byte("query"))
+	if err != nil || !allowed || f1 == nil {
+		t.Fatalf("Track(fwd) = (%v, %v, %v, %v)", f1, dir1, allowed, err)
+	}
+	if dir1 != flow.DirForward || f1.State() != flow.StateNew {
+		t.Fatalf("dir=%v state=%v; want forward/new", dir1, f1.State())
+	}
+	if f1.FwdPackets() != 1 || f1.FwdBytes() != 64 || f1.RevPackets() != 0 {
+		t.Fatalf("unexpected forward counters: fwd=%d/%d rev=%d", f1.FwdPackets(), f1.FwdBytes(), f1.RevPackets())
+	}
+
+	// Flow metadata written on forward direction must be visible on reverse.
+	f1.SetMeta("tags", []string{"dns"})
+	f1.SetExt("parser", 42)
+
+	f2, dir2, allowed, err := tbl.Track(ctx, rev, 128, []byte("answer"))
+	if err != nil || !allowed || f2 != f1 {
+		t.Fatalf("Track(rev) = (%p, %v, %v, %v); want same flow %p", f2, dir2, allowed, err, f1)
+	}
+	if dir2 != flow.DirReverse || f2.State() != flow.StateEstablished {
+		t.Fatalf("dir=%v state=%v; want reverse/established", dir2, f2.State())
+	}
+	if f2.RevPackets() != 1 || f2.RevBytes() != 128 {
+		t.Fatalf("unexpected reverse counters: %d/%d", f2.RevPackets(), f2.RevBytes())
+	}
+	if v, ok := f2.GetExt("parser"); !ok || v != 42 {
+		t.Fatalf("GetExt(parser) = (%v, %v); want (42, true)", v, ok)
+	}
+
+	// Lookup should find both directions without mutating counters.
+	got, dir, ok := tbl.Lookup(rev)
+	if !ok || got != f1 || dir != flow.DirReverse || f1.RevPackets() != 1 {
+		t.Fatalf("Lookup(rev) = (%p, %v, %v), revPkts=%d", got, dir, ok, f1.RevPackets())
+	}
+	if tbl.Len() != 1 {
+		t.Fatalf("Len() = %d; want 1", tbl.Len())
+	}
+}
+
+func TestTableAsymmetricNATReplyTuple(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	// Client sends to gateway :9000; gateway forwards to upstream :9001.
+	clientToGW := mustTuple(proto.UDP, "192.168.1.10:40000", "192.168.1.1:9000")
+	upstreamToClient := mustTuple(proto.UDP, "10.0.0.50:9001", "192.168.1.10:40000")
+
+	f, dir, allowed, err := tbl.Track(ctx, clientToGW, 32, []byte("hi"))
+	if err != nil || !allowed || dir != flow.DirForward {
+		t.Fatalf("Track(clientToGW) failed: f=%v dir=%v allowed=%v err=%v", f, dir, allowed, err)
+	}
+	f.SetMeta("client_tier", "gold")
+
+	tbl.BindReplyTuple(f, upstreamToClient)
+	if f.ReplyTuple() != upstreamToClient {
+		t.Fatalf("ReplyTuple() = %v; want %v", f.ReplyTuple(), upstreamToClient)
+	}
+
+	fRev, dirRev, allowed, err := tbl.Track(ctx, upstreamToClient, 48, []byte("ack"))
+	if err != nil || !allowed || fRev != f || dirRev != flow.DirReverse {
+		t.Fatalf("Track(upstreamToClient) = (%p, %v, %v, %v); want (%p, reverse)", fRev, dirRev, allowed, err, f)
+	}
+	if fRev.State() != flow.StateEstablished {
+		t.Fatalf("state = %v; want established", fRev.State())
+	}
+	if tier, ok := fRev.GetMeta("client_tier"); !ok || tier != "gold" {
+		t.Fatalf("GetMeta(client_tier) = (%v, %v); want gold", tier, ok)
+	}
+
+	// Explicit removal cleans up both primary and alias entries.
+	tbl.Remove(ctx, f)
+	if tbl.Len() != 0 {
+		t.Fatalf("Len() after Remove = %d; want 0", tbl.Len())
+	}
+	if _, _, ok := tbl.Lookup(upstreamToClient); ok {
+		t.Fatal("alias tuple should be removed after Remove")
+	}
+}
+
+func TestTableLifecycleHooks(t *testing.T) {
+	var (
+		estCount   atomic.Int32
+		expCount   atomic.Int32
+		lastExpFwd atomic.Uint64
+		lastExpRev atomic.Uint64
+		lastExpTag atomic.Value
+	)
+
+	tbl, err := flow.NewTable(
+		flow.WithUDPTimeout(50*time.Millisecond),
+		flow.WithHook(flow.EventFlowCreate, hook.Func("admit", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			ip, _ := hctx.Field("src_ip")
+			if ip == "10.0.0.99" {
+				return hook.Deny, nil
+			}
+			if err := hctx.SetMeta("tier", "vip"); err != nil {
+				return hook.Deny, err
+			}
+			return hook.Allow, nil
+		})),
+		flow.WithHook(flow.EventFlowEstablished, hook.Func("est", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			estCount.Add(1)
+			if err := hctx.SetMeta("seen_reply", true); err != nil {
+				return hook.Deny, err
+			}
+			return hook.Allow, nil
+		})),
+		flow.WithHook(flow.EventFlowExpire, hook.Func("exp", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			expCount.Add(1)
+			if v, ok := hctx.Field("fwd_packets"); ok {
+				lastExpFwd.Store(v.(uint64))
+			}
+			if v, ok := hctx.Field("rev_packets"); ok {
+				lastExpRev.Store(v.(uint64))
+			}
+			if v, ok := hctx.GetMeta("tier"); ok {
+				lastExpTag.Store(v)
+			}
+			return hook.Allow, nil
+		})),
+	)
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// Denied client creates no flow.
+	deniedTuple := mustTuple(proto.UDP, "10.0.0.99:1000", "10.0.0.2:80")
+	f, _, allowed, err := tbl.Track(ctx, deniedTuple, 10, []byte("no"))
+	if err != nil || allowed || f != nil {
+		t.Fatalf("expected denied flow, got (%v, %v, %v)", f, allowed, err)
+	}
+	if tbl.Stats().Denied != 1 || tbl.Len() != 0 {
+		t.Fatalf("unexpected stats after deny: %+v", tbl.Stats())
+	}
+
+	// Admitted flow: create -> established -> expire.
+	fwd := mustTuple(proto.UDP, "10.0.0.1:2000", "10.0.0.2:80")
+	rev := fwd.Reverse()
+	f, _, allowed, err = tbl.Track(ctx, fwd, 20, []byte("hello"))
+	if err != nil || !allowed || f == nil {
+		t.Fatalf("Track(fwd) failed: %v %v %v", f, allowed, err)
+	}
+	if v, ok := f.GetMeta("tier"); !ok || v != "vip" {
+		t.Fatalf("expected tier=vip from flow_create hook, got (%v, %v)", v, ok)
+	}
+
+	// Two reverse packets should fire flow_established only once.
+	_, _, _, _ = tbl.Track(ctx, rev, 30, []byte("r1"))
+	_, _, _, _ = tbl.Track(ctx, rev, 40, []byte("r2"))
+	if estCount.Load() != 1 {
+		t.Fatalf("flow_established count = %d; want 1", estCount.Load())
+	}
+	if v, ok := f.GetMeta("seen_reply"); !ok || v != true {
+		t.Fatalf("expected seen_reply=true, got (%v, %v)", v, ok)
+	}
+
+	// Reap expired flows using a future timestamp.
+	reaped := tbl.ReapExpired(ctx, time.Now().Add(time.Second))
+	if reaped != 1 || tbl.Len() != 0 {
+		t.Fatalf("ReapExpired = %d, Len = %d; want 1, 0", reaped, tbl.Len())
+	}
+	if expCount.Load() != 1 || lastExpFwd.Load() != 1 || lastExpRev.Load() != 2 || lastExpTag.Load() != "vip" {
+		t.Fatalf("unexpected expire hook data: count=%d fwd=%d rev=%d tag=%v",
+			expCount.Load(), lastExpFwd.Load(), lastExpRev.Load(), lastExpTag.Load())
+	}
+
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestTableMaxFlowsAndTimeouts(t *testing.T) {
+	tbl, err := flow.NewTable(
+		flow.WithMaxFlows(2),
+		flow.WithUDPTimeout(200*time.Millisecond),
+		flow.WithClosingTimeout(40*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	f1, _, ok, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:1001", "10.0.0.2:53"), 10, nil)
+	if err != nil || !ok {
+		t.Fatalf("track f1: %v", err)
+	}
+	_, _, ok, err = tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:1002", "10.0.0.2:53"), 10, nil)
+	if err != nil || !ok {
+		t.Fatalf("track f2: %v", err)
+	}
+	// Third flow hits maxFlows.
+	if _, _, _, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:1003", "10.0.0.2:53"), 10, nil); err == nil {
+		t.Fatal("expected max flows error")
+	}
+	if tbl.Stats().Rejected != 1 {
+		t.Fatalf("Rejected = %d; want 1", tbl.Stats().Rejected)
+	}
+
+	// Marking f1 as Closing gives it the shorter closing timeout.
+	f1.SetState(flow.StateClosing)
+	reaped := tbl.ReapExpired(ctx, time.Now().Add(80*time.Millisecond))
+	if reaped != 1 || tbl.Len() != 1 {
+		t.Fatalf("reaped=%d len=%d; want 1, 1", reaped, tbl.Len())
+	}
+}
+
+func TestTableConcurrentAccess(t *testing.T) {
+	tbl, err := flow.NewTable(
+		flow.WithUDPTimeout(100*time.Millisecond),
+		flow.WithReapInterval(20*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var reaperWG sync.WaitGroup
+	reaperWG.Go(func() { tbl.RunReaper(ctx) })
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 100 {
+				src := fmt.Sprintf("10.0.%d.%d:%d", g, (i%50)+1, 10000+i)
+				dst := "10.1.0.1:9000"
+				tup := mustTuple(proto.UDP, src, dst)
+				f, _, allowed, err := tbl.Track(ctx, tup, 64, []byte("x"))
+				if err != nil || !allowed || f == nil {
+					t.Errorf("Track failed: %v %v %v", f, allowed, err)
+					return
+				}
+				f.SetMeta("g", g)
+				_, _ = f.GetMeta("g")
+				alias := mustTuple(proto.UDP, "10.2.0.1:9001", src)
+				tbl.BindReplyTuple(f, alias)
+				_, _, _, _ = tbl.Track(ctx, alias, 32, []byte("y"))
+			}
+		})
+	}
+	wg.Wait()
+	cancel()
+	reaperWG.Wait()
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if tbl.Len() != 0 {
+		t.Fatalf("Len after Close = %d; want 0", tbl.Len())
+	}
+}

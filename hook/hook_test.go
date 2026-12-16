@@ -412,3 +412,57 @@ func TestWritableFieldsEdgeCasesAndRestrict(t *testing.T) {
 		t.Fatalf("shared.closed = %d; want 1", shared.closed.Load())
 	}
 }
+
+func TestFuncHookAndFlowContext(t *testing.T) {
+	fh := hook.Func("", nil)
+	if fh.Name() != "func" {
+		t.Fatalf("default Func name = %q; want func", fh.Name())
+	}
+	if act, err := fh.Run(context.Background(), nil); err != nil || act != hook.Allow {
+		t.Fatalf("nil fn Run = (%v, %v); want (Allow, nil)", act, err)
+	}
+
+	r := hook.NewRunner(hook.EventSpec{Name: "packet", Capabilities: hook.CapRead | hook.CapMeta})
+	ev, err := r.NewEvent("packet", "pt")
+	if err != nil {
+		t.Fatalf("NewEvent: %v", err)
+	}
+	ev.WithFlow(hook.FlowInfo{
+		ID:         7,
+		State:      "established",
+		Direction:  "reverse",
+		FwdPackets: 3,
+		RevPackets: 2,
+	}, map[string]any{"tier": "gold"})
+
+	hctx := ev.Context()
+	if !hctx.HasFlow() {
+		t.Fatal("expected HasFlow() == true")
+	}
+	info, ok := hctx.FlowInfo()
+	if !ok || info.ID != 7 || info.State != "established" || info.Direction != "reverse" {
+		t.Fatalf("FlowInfo = (%+v, %v)", info, ok)
+	}
+	if v, ok := hctx.GetFlowMeta("tier"); !ok || v != "gold" {
+		t.Fatalf("GetFlowMeta(tier) = (%v, %v)", v, ok)
+	}
+	if err := hctx.SetFlowMeta("inspected", true); err != nil {
+		t.Fatalf("SetFlowMeta: %v", err)
+	}
+	if !ev.FlowMetaChanged() {
+		t.Fatal("expected FlowMetaChanged() == true")
+	}
+	if err := hctx.DelFlowMeta("tier"); err != nil {
+		t.Fatalf("DelFlowMeta: %v", err)
+	}
+	fm := ev.FlowMeta()
+	if fm["inspected"] != true || fm["tier"] != nil {
+		t.Fatalf("unexpected FlowMeta: %v", fm)
+	}
+
+	// Read-only context cannot mutate flow metadata.
+	ro := hctx.Restrict(hook.CapRead)
+	if err := ro.SetFlowMeta("k", "v"); !errors.Is(err, hook.ErrCapabilityDenied) {
+		t.Fatalf("expected ErrCapabilityDenied, got %v", err)
+	}
+}

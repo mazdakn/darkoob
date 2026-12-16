@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -39,6 +40,7 @@ type config struct {
 	maxSessions    int
 	readBuf        int
 	replyBuf       int
+	flows          *flow.Table
 	logger         *slog.Logger
 }
 
@@ -141,6 +143,16 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
+// WithFlowTable attaches the pipeline flow Table so bidirectional proxying
+// binds asymmetric upstream reply tuples to the originating Flow, allowing
+// reverse-chain replies to share the same Flow and metadata.
+func WithFlowTable(tbl *flow.Table) Option {
+	return func(c *config) error {
+		c.flows = tbl
+		return nil
+	}
+}
+
 type udpSession struct {
 	clientAddr   netip.AddrPort
 	upstreamConn *net.UDPConn
@@ -172,6 +184,7 @@ type Client struct {
 	sessionTimeout time.Duration
 	maxSessions    int
 	readBuf        int
+	flows          *flow.Table
 	logger         *slog.Logger
 
 	// Stateless mode socket.
@@ -231,6 +244,7 @@ func New(opts ...Option) (*Client, error) {
 		sessionTimeout: cfg.sessionTimeout,
 		maxSessions:    cfg.maxSessions,
 		readBuf:        cfg.readBuf,
+		flows:          cfg.flows,
 		logger:         cfg.logger,
 		done:           make(chan struct{}),
 	}
@@ -274,9 +288,18 @@ func (c *Client) Write(_ context.Context, pkt *packet.Packet) error {
 		return fmt.Errorf("udpclient %q: bidirectional mode requires valid pkt.Src", c.name)
 	}
 
-	sess, err := c.getOrCreateSession(netutil.NormalizeAddrPort(pkt.Src))
+	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
+	sess, err := c.getOrCreateSession(clientAddr)
 	if err != nil {
 		return err
+	}
+
+	if c.flows != nil && pkt.Flow != nil {
+		c.flows.BindReplyTuple(pkt.Flow, flow.Tuple{
+			Proto: proto.UDP,
+			Src:   target,
+			Dst:   clientAddr,
+		})
 	}
 
 	_, err = sess.upstreamConn.WriteToUDPAddrPort(pkt.Payload, target)
