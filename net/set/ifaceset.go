@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -12,13 +13,15 @@ import (
 const maxIfaceNameLen = 15
 
 // IfaceSet is a set of network interface name strings.
+// IfaceSet is safe for concurrent use.
 type IfaceSet struct {
+	mu sync.RWMutex
 	set[string]
 }
 
 // NewIfaceSet returns an empty IfaceSet.
 func NewIfaceSet() *IfaceSet {
-	return &IfaceSet{*newSet[string]()}
+	return &IfaceSet{set: *newSet[string]()}
 }
 
 // Add inserts an interface name into the set. iface must be non-empty, at most
@@ -27,7 +30,9 @@ func (s *IfaceSet) Add(iface string) error {
 	if err := validateIfaceName(iface); err != nil {
 		return err
 	}
-	s.set.Add(iface)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.add(iface)
 	return nil
 }
 
@@ -49,6 +54,8 @@ func validateIfaceName(name string) error {
 
 // Match reports whether iface is present in the set.
 func (s *IfaceSet) Match(iface string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.exists(iface)
 }
 
@@ -61,5 +68,7 @@ func (s *IfaceSet) MatchEndpoint(_ netip.AddrPort, iface string) bool {
 // A single-interface set renders as its name (e.g. "eth0").
 // A multi-interface set renders as a sorted brace-enclosed list (e.g. "{eth0,eth1}").
 func (s *IfaceSet) String() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return formatSortedStrings(s.keys())
 }

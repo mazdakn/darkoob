@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/mazdakn/darkoob/net/port"
 )
@@ -27,14 +28,16 @@ func (r portRange) String() string {
 }
 
 // PortSet is a set of uint16 port values and port ranges.
+// PortSet is safe for concurrent use.
 type PortSet struct {
+	mu sync.RWMutex
 	set[uint16]
 	ranges []portRange
 }
 
 // NewPortSet returns an empty PortSet.
 func NewPortSet() *PortSet {
-	return &PortSet{*newSet[uint16](), nil}
+	return &PortSet{set: *newSet[uint16]()}
 }
 
 func toPortRange(v any) (portRange, error) {
@@ -72,8 +75,10 @@ func (p *PortSet) Add(v any) error {
 	if err != nil {
 		return err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if r.start == r.end {
-		p.set.Add(r.start)
+		p.add(r.start)
 	} else if !slices.Contains(p.ranges, r) {
 		p.ranges = append(p.ranges, r)
 	}
@@ -83,6 +88,8 @@ func (p *PortSet) Add(v any) error {
 // Match reports whether port is present in the set or falls within any stored
 // range.
 func (p *PortSet) Match(port uint16) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if p.exists(port) {
 		return true
 	}
@@ -103,6 +110,8 @@ func (p *PortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
 // A single-entry set renders as its number or range (e.g. "80" or "1024-65535").
 // A multi-entry set renders as a sorted brace-enclosed list (e.g. "{80,443}").
 func (p *PortSet) String() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	entries := make([]portRange, 0, len(p.items)+len(p.ranges))
 	for port := range p.items {
 		entries = append(entries, portRange{port, port})

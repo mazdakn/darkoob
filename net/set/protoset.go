@@ -3,18 +3,21 @@ package set
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
 // ProtoSet is a set of Proto protocol values.
+// ProtoSet is safe for concurrent use.
 type ProtoSet struct {
+	mu sync.RWMutex
 	set[proto.Proto]
 }
 
 // NewProtoSet returns an empty ProtoSet.
 func NewProtoSet() *ProtoSet {
-	return &ProtoSet{*newSet[proto.Proto]()}
+	return &ProtoSet{set: *newSet[proto.Proto]()}
 }
 
 func toProto(v any) (proto.Proto, error) {
@@ -39,12 +42,16 @@ func (ps *ProtoSet) Add(v any) error {
 	if err != nil {
 		return err
 	}
-	ps.set.Add(p)
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.add(p)
 	return nil
 }
 
 // Match reports whether p is present in the set.
 func (ps *ProtoSet) Match(p proto.Proto) bool {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
 	return ps.exists(p)
 }
 
@@ -52,6 +59,8 @@ func (ps *ProtoSet) Match(p proto.Proto) bool {
 // A single-protocol set renders as its name or number (e.g. "tcp").
 // A multi-protocol set renders as a sorted brace-enclosed list (e.g. "{tcp,udp}").
 func (ps *ProtoSet) String() string {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
 	protos := ps.keys()
 	slices.Sort(protos)
 	return formatStringers(protos)

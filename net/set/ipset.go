@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sync"
 )
 
 func normalizePrefix(p netip.Prefix) netip.Prefix {
@@ -30,7 +31,9 @@ func parseCIDROrIP(v string) (netip.Prefix, error) {
 // IPSet is a set of IP addresses and CIDR blocks. Exact single-IP entries
 // (/32 for IPv4, /128 for IPv6) are stored in the embedded set[netip.Addr]
 // for O(1) lookup, while CIDR subnets are stored in nets.
+// IPSet is safe for concurrent use.
 type IPSet struct {
+	mu sync.RWMutex
 	set[netip.Addr]
 	nets []netip.Prefix
 }
@@ -74,8 +77,10 @@ func (s *IPSet) Add(v any) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if prefix.IsSingleIP() {
-		s.set.Add(prefix.Addr())
+		s.add(prefix.Addr())
 		return nil
 	}
 	if !slices.Contains(s.nets, prefix) {
@@ -87,6 +92,8 @@ func (s *IPSet) Add(v any) error {
 // Match reports whether ip is contained in any address or network in the set.
 func (s *IPSet) Match(ip netip.Addr) bool {
 	ip = ip.Unmap()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.exists(ip) {
 		return true
 	}
@@ -107,6 +114,8 @@ func (s *IPSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
 // A single-network set renders as its CIDR (e.g. "10.0.0.0/8").
 // A multi-network set renders as a sorted brace-enclosed list (e.g. "{10.0.0.0/8,192.168.0.0/16}").
 func (s *IPSet) String() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	cidrs := make([]string, 0, len(s.items)+len(s.nets))
 	for ip := range s.items {
 		cidrs = append(cidrs, netip.PrefixFrom(ip, ip.BitLen()).String())

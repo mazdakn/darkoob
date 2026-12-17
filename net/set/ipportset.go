@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mazdakn/darkoob/net/port"
 )
@@ -38,7 +39,9 @@ func (m ipPortMember) String() string {
 // IPPortSet matches an IP and port pair. Exact (single-IP, single-port)
 // entries are stored in the embedded set[netip.AddrPort] for O(1) lookup,
 // while CIDR or port-range entries are stored in members.
+// IPPortSet is safe for concurrent use.
 type IPPortSet struct {
+	mu sync.RWMutex
 	set[netip.AddrPort]
 	members []ipPortMember
 }
@@ -58,8 +61,10 @@ func (s *IPPortSet) Add(v any) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if member.isExact() {
-		s.set.Add(member.addrPort())
+		s.add(member.addrPort())
 		return nil
 	}
 	if !slices.Contains(s.members, member) {
@@ -86,6 +91,8 @@ func toIPPortMember(v any) (ipPortMember, error) {
 func (s *IPPortSet) Match(ap netip.AddrPort) bool {
 	ip := ap.Addr().Unmap()
 	p := ap.Port()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.exists(netip.AddrPortFrom(ip, p)) {
 		return true
 	}
@@ -104,6 +111,8 @@ func (s *IPPortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
 
 // String returns a human-readable representation of the IPPortSet.
 func (s *IPPortSet) String() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	memberStrings := make([]string, 0, len(s.items)+len(s.members))
 	for ap := range s.items {
 		memberStrings = append(memberStrings, exactIPPortMember(ap).String())

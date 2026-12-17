@@ -25,8 +25,11 @@ func newSet[T comparable]() *set[T] {
 	return &set[T]{items: make(map[T]struct{})}
 }
 
-// Add inserts item into the set.
-func (s *set[T]) Add(item T) {
+// add inserts item into the set.
+func (s *set[T]) add(item T) {
+	if s.items == nil {
+		s.items = make(map[T]struct{})
+	}
 	s.items[item] = struct{}{}
 }
 
