@@ -171,7 +171,7 @@ type Tunnel struct {
 
 	vtun   *virtualTUN
 	dev    *device.Device
-	uapiLn net.Listener
+	uapiLn io.Closer
 
 	closeOnce sync.Once
 }
@@ -228,7 +228,7 @@ func New(opts ...Option) (*Tunnel, error) {
 		return nil, fmt.Errorf("wireguard %q: bring device up: %w", cfg.name, err)
 	}
 
-	var uapiLn net.Listener
+	var uapiLn io.Closer
 	if cfg.uapiIface != "" {
 		uapiLn, err = openUAPIListener(cfg.uapiIface, dev)
 		if err != nil {

@@ -7,13 +7,88 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/ipc"
 )
 
-func openUAPIListener(iface string, dev *device.Device) (net.Listener, error) {
+const (
+	maxUAPIConns         = 32
+	uapiConnDeadline     = 10 * time.Second
+	maxUAPIResponseBytes = 4 << 20
+)
+
+type uapiServer struct {
+	ln  net.Listener
+	dev *device.Device
+
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+	wg     sync.WaitGroup
+}
+
+func newUAPIServer(ln net.Listener, dev *device.Device) *uapiServer {
+	s := &uapiServer{
+		ln:    ln,
+		dev:   dev,
+		conns: make(map[net.Conn]struct{}),
+	}
+	s.wg.Go(s.acceptLoop)
+	return s
+}
+
+func (s *uapiServer) acceptLoop() {
+	for {
+		c, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		if s.closed || len(s.conns) >= maxUAPIConns {
+			s.mu.Unlock()
+			_ = c.Close()
+			continue
+		}
+		s.conns[c] = struct{}{}
+		s.wg.Go(func() {
+			defer func() {
+				s.mu.Lock()
+				delete(s.conns, c)
+				s.mu.Unlock()
+				_ = c.Close()
+			}()
+			_ = c.SetDeadline(time.Now().Add(uapiConnDeadline))
+			s.dev.IpcHandle(c)
+		})
+		s.mu.Unlock()
+	}
+}
+
+func (s *uapiServer) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	active := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		active = append(active, c)
+	}
+	s.mu.Unlock()
+
+	err := s.ln.Close()
+	for _, c := range active {
+		_ = c.Close()
+	}
+	s.wg.Wait()
+	return err
+}
+
+func openUAPIListener(iface string, dev *device.Device) (io.Closer, error) {
 	if err := validateUAPIInterface(iface); err != nil {
 		return nil, fmt.Errorf("open UAPI socket %q: %w", iface, err)
 	}
@@ -26,16 +101,7 @@ func openUAPIListener(iface string, dev *device.Device) (net.Listener, error) {
 		_ = fileUAPI.Close()
 		return nil, fmt.Errorf("listen UAPI socket %q: %w", iface, err)
 	}
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go dev.IpcHandle(c)
-		}
-	}()
-	return ln, nil
+	return newUAPIServer(ln, dev), nil
 }
 
 // QueryUAPI connects to the standard WireGuard UAPI Unix socket for iface
@@ -72,6 +138,9 @@ func QueryUAPISocket(sockPath string) (string, error) {
 	for {
 		n, readErr := c.Read(tmp)
 		if n > 0 {
+			if buf.Len()+n > maxUAPIResponseBytes {
+				return "", fmt.Errorf("UAPI response exceeds maximum size (%d bytes)", maxUAPIResponseBytes)
+			}
 			buf.Write(tmp[:n])
 			if bytes.HasSuffix(buf.Bytes(), []byte("\n\n")) {
 				break

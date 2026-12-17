@@ -4,12 +4,12 @@ package wireguard
 
 import (
 	"fmt"
-	"net"
+	"io"
 
 	"golang.zx2c4.com/wireguard/device"
 )
 
-func openUAPIListener(string, *device.Device) (net.Listener, error) {
+func openUAPIListener(string, *device.Device) (io.Closer, error) {
 	return nil, fmt.Errorf("wireguard UAPI socket is not supported on this platform")
 }
 
