@@ -24,6 +24,10 @@ func htons(v uint16) uint16 {
 	return binary.NativeEndian.Uint16(b[:])
 }
 
+func isIPProtocol(proto uint16) bool {
+	return proto == htons(unix.ETH_P_IP) || proto == htons(unix.ETH_P_IPV6)
+}
+
 func openSocket(iface string) (packetSource, error) {
 	ifIndex := 0
 	if iface != defaultInterface {
@@ -95,6 +99,9 @@ func (s *linuxSocket) readPacket(buf []byte) (int, uint32, int, error) {
 	capLen := min(n, len(buf))
 	ifIndex := 0
 	if sll, ok := from.(*unix.SockaddrLinklayer); ok {
+		if !isIPProtocol(sll.Protocol) {
+			return 0, 0, 0, nil
+		}
 		ifIndex = sll.Ifindex
 	}
 	return capLen, uint32(n), ifIndex, nil
