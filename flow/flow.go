@@ -163,7 +163,7 @@ type Flow struct {
 	origTuple Tuple
 	createdAt time.Time
 
-	lastSeen   atomic.Int64
+	lastSeenOff atomic.Int64 // monotonic ns offset from createdAt
 	fwdPackets atomic.Uint64
 	fwdBytes   atomic.Uint64
 	revPackets atomic.Uint64
@@ -185,7 +185,7 @@ func newFlow(id ID, orig, reply Tuple, now time.Time, initialMeta map[string]any
 		createdAt:  now,
 		meta:       clone.Map(initialMeta),
 	}
-	f.lastSeen.Store(now.UnixNano())
+	f.lastSeenOff.Store(0)
 	f.state.Store(uint32(StateNew))
 	return f
 }
@@ -232,7 +232,7 @@ func (f *Flow) LastSeen() time.Time {
 	if f == nil {
 		return time.Time{}
 	}
-	return time.Unix(0, f.lastSeen.Load())
+	return f.createdAt.Add(time.Duration(f.lastSeenOff.Load()))
 }
 
 // State returns the flow's current lifecycle state.
@@ -412,8 +412,21 @@ func (f *Flow) DelExt(key any) {
 	f.mu.Unlock()
 }
 
+func (f *Flow) updateLastSeen(now time.Time) {
+	off := int64(now.Sub(f.createdAt))
+	for {
+		cur := f.lastSeenOff.Load()
+		if off <= cur {
+			return
+		}
+		if f.lastSeenOff.CompareAndSwap(cur, off) {
+			return
+		}
+	}
+}
+
 func (f *Flow) recordPacket(dir Direction, byteCount int, now time.Time) (becameEstablished bool) {
-	f.lastSeen.Store(now.UnixNano())
+	f.updateLastSeen(now)
 	if byteCount < 0 {
 		byteCount = 0
 	}

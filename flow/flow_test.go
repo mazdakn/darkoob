@@ -476,3 +476,32 @@ func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v; want created=%d active=%d", stats, limit, limit)
 	}
 }
+
+func TestFlowLastSeenMonotonicAndNonDecreasing(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := mustTuple(proto.UDP, "10.0.0.1:4000", "10.0.0.2:5000")
+	f, _, allowed, err := tbl.Track(context.Background(), tup, 32, nil)
+	if err != nil || !allowed {
+		t.Fatalf("Track: %v %v", allowed, err)
+	}
+	t0 := f.LastSeen()
+	if t0.Before(f.CreatedAt()) {
+		t.Fatalf("initial LastSeen %v before CreatedAt %v", t0, f.CreatedAt())
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	_, _, _, _ = tbl.Track(context.Background(), tup, 32, nil)
+	t1 := f.LastSeen()
+	if !t1.After(t0) {
+		t.Fatalf("expected LastSeen to advance: t0=%v t1=%v", t0, t1)
+	}
+	// Verify monotonic clock reading is preserved across LastSeen().
+	if d := time.Since(t1); d < 0 || d > 5*time.Second {
+		t.Fatalf("unexpected time.Since(LastSeen): %v", d)
+	}
+}
