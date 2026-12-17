@@ -166,6 +166,41 @@ func TestDecodeRawIPv6(t *testing.T) {
 	if fpkt.Proto != proto.Proto(60) || fpkt.Src.Port() != 0 || fpkt.Dst.Port() != 0 || !bytes.Equal(fpkt.Payload, fragPayload) {
 		t.Fatalf("unexpected IPv6 non-initial fragment: proto=%v src=%v dst=%v payload=%x", fpkt.Proto, fpkt.Src, fpkt.Dst, fpkt.Payload)
 	}
+
+	// IPv6 payloadLen == 0 with trailing link-layer padding must clamp payload to empty.
+	padded := make([]byte, 40+16)
+	padded[0] = 0x60
+	padded[6] = byte(proto.UDP)
+	copy(padded[8:24], src[:])
+	copy(padded[24:40], dst[:])
+	copy(padded[40:], bytes.Repeat([]byte{0xaa}, 16))
+	ppkt, ok := netutil.DecodeRawIP(padded, uint32(len(padded)), "eth0", time.Now())
+	if !ok || len(ppkt.Payload) != 0 || ppkt.Src.Port() != 0 || ppkt.Dst.Port() != 0 {
+		t.Fatalf("expected empty payload and zero ports for payloadLen=0 padded IPv6, got ok=%v pkt=%+v", ok, ppkt)
+	}
+
+	// IPv6 AH (51) extension header followed by UDP must decode UDP ports and payload.
+	ahLen := 16 // (hdrExtLen=2 + 2) * 4 = 16 bytes
+	udpPayload := []byte("ah-udp")
+	udpLen := 8 + len(udpPayload)
+	ahPkt := make([]byte, 40+ahLen+udpLen)
+	ahPkt[0] = 0x60
+	binary.BigEndian.PutUint16(ahPkt[4:6], uint16(ahLen+udpLen))
+	ahPkt[6] = 51 // AH
+	copy(ahPkt[8:24], src[:])
+	copy(ahPkt[24:40], dst[:])
+	ahPkt[40] = byte(proto.UDP)
+	ahPkt[41] = 2 // (2 + 2) * 4 = 16
+	udpOff := 40 + ahLen
+	binary.BigEndian.PutUint16(ahPkt[udpOff:udpOff+2], 4444)
+	binary.BigEndian.PutUint16(ahPkt[udpOff+2:udpOff+4], 5555)
+	binary.BigEndian.PutUint16(ahPkt[udpOff+4:udpOff+6], uint16(udpLen))
+	copy(ahPkt[udpOff+8:], udpPayload)
+
+	apkt, ok := netutil.DecodeRawIP(ahPkt, uint32(len(ahPkt)), "tun0", time.Now())
+	if !ok || apkt.Proto != proto.UDP || apkt.Src.Port() != 4444 || apkt.Dst.Port() != 5555 || string(apkt.Payload) != "ah-udp" {
+		t.Fatalf("unexpected IPv6+AH packet: ok=%v pkt=%+v", ok, apkt)
+	}
 }
 
 func TestDecodeRawIPInvalid(t *testing.T) {
@@ -174,7 +209,8 @@ func TestDecodeRawIPInvalid(t *testing.T) {
 		{},
 		{0x45, 0x00},                // truncated IPv4
 		{0x43, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // ihl < 20
-		{0x60, 0, 0, 0},             // truncated IPv6
+		{0x45, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // 0 < totLen < ihl
+		{0x60, 0, 0, 0},                                                  // truncated IPv6
 		{0x30, 0, 0, 0},             // unknown IP version
 	}
 	for i, raw := range cases {

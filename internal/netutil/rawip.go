@@ -32,6 +32,7 @@ const (
 	ipv6ExtHopByHop  = 0
 	ipv6ExtRouting   = 43
 	ipv6ExtFragment  = 44
+	ipv6ExtAuth      = 51
 	ipv6ExtDestOpts  = 60
 	ipv6FragHdrBytes = 8
 )
@@ -62,6 +63,9 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 			return nil, false
 		}
 		totLen := int(binary.BigEndian.Uint16(raw[2:4]))
+		if totLen > 0 && totLen < ihl {
+			return nil, false
+		}
 		l4End := len(raw)
 		if totLen >= ihl && totLen < l4End {
 			l4End = totLen
@@ -80,7 +84,7 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		}
 		payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
 		l4End := len(raw)
-		if payloadLen > 0 && ipv6HeaderLen+payloadLen < l4End {
+		if (payloadLen > 0 || raw[6] != ipv6ExtHopByHop) && ipv6HeaderLen+payloadLen < l4End {
 			l4End = ipv6HeaderLen + payloadLen
 		}
 		srcIP = netip.AddrFrom16([16]byte(raw[8:24]))
@@ -95,6 +99,16 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					goto doneExt
 				}
 				extLen := (int(raw[offset+1]) + 1) * 8
+				if offset+extLen > l4End {
+					goto doneExt
+				}
+				nextHdr = raw[offset]
+				offset += extLen
+			case ipv6ExtAuth:
+				if offset+2 > l4End {
+					goto doneExt
+				}
+				extLen := (int(raw[offset+1]) + 2) * 4
 				if offset+extLen > l4End {
 					goto doneExt
 				}
