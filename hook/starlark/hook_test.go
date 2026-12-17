@@ -344,6 +344,35 @@ def hook(ctx):
 	if _, err := badRet.Run(context.Background(), nil); err == nil {
 		t.Fatal("expected error for nil hook context")
 	}
+
+	// Zero or excessive max_steps rejected.
+	if _, err := starlarkhook.New(starlarkhook.WithCode(`def hook(ctx): return ALLOW`), starlarkhook.WithMaxSteps(0)); err == nil {
+		t.Fatal("expected error for max_steps == 0")
+	}
+	if _, err := starlarkhook.New(starlarkhook.WithCode(`def hook(ctx): return ALLOW`), starlarkhook.WithMaxSteps(100_000_000)); err == nil {
+		t.Fatal("expected error for excessive max_steps")
+	}
+
+	// Oversized builtin calls rejected.
+	oversizedCases := []struct {
+		name string
+		code string
+	}{
+		{"bytes", `def hook(ctx): return bytes([0] * 300000)`},
+		{"hex_encode", `def hook(ctx): return hex_encode("a" * 300000)`},
+		{"hex_decode", `def hook(ctx): return hex_decode("aa" * 300000)`},
+	}
+	for _, tc := range oversizedCases {
+		t.Run("oversized_"+tc.name, func(t *testing.T) {
+			hk, err := starlarkhook.New(starlarkhook.WithCode(tc.code))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if _, err := hk.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+				t.Fatalf("expected exceeds maximum error for %s, got %v", tc.name, err)
+			}
+		})
+	}
 }
 
 func TestHookConcurrency(t *testing.T) {

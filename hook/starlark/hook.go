@@ -16,7 +16,9 @@ import (
 const (
 	defaultEntry           = "hook"
 	defaultMaxSteps        = uint64(100_000)
+	maxAllowedSteps        = uint64(10_000_000)
 	defaultCompileMaxSteps = uint64(1_000_000)
+	maxBuiltinBytes        = 256 * 1024
 )
 
 // Option configures a Starlark Hook.
@@ -76,9 +78,12 @@ func WithEntry(fnName string) Option {
 }
 
 // WithMaxSteps sets the per-invocation Starlark execution step budget.
-// Defaults to 100,000. Pass 0 to disable the limit.
+// Defaults to 100,000. Must be in [1, 10_000_000].
 func WithMaxSteps(steps uint64) Option {
 	return func(o *options) error {
+		if steps == 0 || steps > maxAllowedSteps {
+			return fmt.Errorf("starlark hook max_steps must be in [1, %d], got %d", maxAllowedSteps, steps)
+		}
 		o.maxSteps = steps
 		return nil
 	}
@@ -205,9 +210,7 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 			h.logger.Debug("starlark hook print", "hook", h.name, "msg", msg)
 		},
 	}
-	if h.maxSteps > 0 {
-		thread.SetMaxExecutionSteps(h.maxSteps)
-	}
+	thread.SetMaxExecutionSteps(h.maxSteps)
 
 	sc := &starlarkContext{hctx: hctx}
 	ret, err := starlark.Call(thread, h.entryFn, starlark.Tuple{sc}, nil)
@@ -256,6 +259,9 @@ func builtinHexEncode(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tu
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "data", &data); err != nil {
 		return nil, err
 	}
+	if len(data) > maxBuiltinBytes {
+		return nil, fmt.Errorf("hex_encode: input length %d exceeds maximum %d bytes", len(data), maxBuiltinBytes)
+	}
 	return starlark.String(hex.EncodeToString([]byte(data))), nil
 }
 
@@ -263,6 +269,9 @@ func builtinHexDecode(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tu
 	var encoded string
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "data", &encoded); err != nil {
 		return nil, err
+	}
+	if len(encoded) > 2*maxBuiltinBytes {
+		return nil, fmt.Errorf("hex_decode: input length %d exceeds maximum %d hex characters", len(encoded), 2*maxBuiltinBytes)
 	}
 	raw, err := hex.DecodeString(encoded)
 	if err != nil {
@@ -291,12 +300,18 @@ func builtinBytes(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "values", &items); err != nil {
 		return nil, err
 	}
+	if idx, ok := items.(starlark.Indexable); ok && idx.Len() > maxBuiltinBytes {
+		return nil, fmt.Errorf("bytes: length %d exceeds maximum %d bytes", idx.Len(), maxBuiltinBytes)
+	}
 	iter := items.Iterate()
 	defer iter.Done()
 
 	var out []byte
 	var v starlark.Value
 	for i := 0; iter.Next(&v); i++ {
+		if i >= maxBuiltinBytes {
+			return nil, fmt.Errorf("bytes: length exceeds maximum %d bytes", maxBuiltinBytes)
+		}
 		iv, ok := v.(starlark.Int)
 		if !ok {
 			return nil, fmt.Errorf("bytes[%d]: expected int, got %s", i, v.Type())

@@ -302,8 +302,8 @@ func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.
 	r.str("file", func(s string) { opts = append(opts, starlarkhook.WithFile(s)) })
 	r.str("entry", func(s string) { opts = append(opts, starlarkhook.WithEntry(s)) })
 	r.intVal("max_steps", func(n int) {
-		if n < 0 {
-			r.fail(fmt.Errorf("max_steps must be non-negative, got %d", n))
+		if n <= 0 {
+			r.fail(fmt.Errorf("max_steps must be positive, got %d", n))
 			return
 		}
 		opts = append(opts, starlarkhook.WithMaxSteps(uint64(n)))
