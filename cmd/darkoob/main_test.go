@@ -452,3 +452,42 @@ func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
 		t.Fatal("expected error for negative --max-packets")
 	}
 }
+
+func TestCLIArgValidationConsistency(t *testing.T) {
+	// Positional config path works on inspect (matching run).
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "p.star")
+	if err := os.WriteFile(cfgPath, []byte(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	var out bytes.Buffer
+	ins := newRootCmd()
+	ins.SetOut(&out)
+	ins.SetArgs([]string{"inspect", cfgPath})
+	if err := ins.Execute(); err != nil {
+		t.Fatalf("inspect positional path failed: %v", err)
+	}
+
+	// Unexpected positional args and conflicting flags are rejected.
+	badInvocations := [][]string{
+		{"inspect", "-c", cfgPath, cfgPath},
+		{"inspect", cfgPath, "extra"},
+		{"echo", "extra"},
+		{"cat", "extra"},
+		{"version", "extra"},
+		{"proxy", "-r", "127.0.0.1:9999", "extra"},
+		{"wg", "status", "wg0", "--socket", "/tmp/wg0.sock"},
+	}
+	for _, argv := range badInvocations {
+		c := newRootCmd()
+		c.SetErr(&bytes.Buffer{})
+		c.SetOut(&bytes.Buffer{})
+		c.SetArgs(argv)
+		if err := c.Execute(); err == nil {
+			t.Errorf("expected error for args %v", argv)
+		}
+	}
+}

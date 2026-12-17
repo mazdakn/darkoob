@@ -21,6 +21,7 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "echo",
 		Short: "Run a UDP server that echoes packets back to senders",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.logLevel = *logLevel
 			return runEcho(cmd.Context(), cfg)

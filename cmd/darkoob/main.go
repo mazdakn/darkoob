@@ -14,6 +14,12 @@ var version = "dev"
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		// Restore default OS signal handling after the first signal so a second
+		// SIGINT/SIGTERM immediately aborts a hung shutdown.
+		stop()
+	}()
 
 	cmd := newRootCmd()
 	if err := cmd.ExecuteContext(ctx); err != nil {

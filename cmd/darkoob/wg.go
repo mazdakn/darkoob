@@ -25,6 +25,9 @@ func newWGCmd() *cobra.Command {
 				err error
 			)
 			if socketPath != "" {
+				if len(args) > 0 {
+					return fmt.Errorf("specify either --socket or an interface name, not both")
+				}
 				out, err = wireguard.QueryUAPISocket(socketPath)
 			} else {
 				iface := "wg0"

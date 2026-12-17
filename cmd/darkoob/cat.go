@@ -26,6 +26,7 @@ func newCatCmd(logLevel *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cat",
 		Short: "Listen for UDP packets and write payloads to stdout or a file",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.logLevel = *logLevel
 			return runCat(cmd.Context(), cfg)

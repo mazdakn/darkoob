@@ -29,6 +29,7 @@ func newProxyCmd(logLevel *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "proxy",
 		Short: "Run a quick UDP forwarding proxy with optional packet filtering",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.logLevel = *logLevel
 			return runProxy(cmd.Context(), cfg)
