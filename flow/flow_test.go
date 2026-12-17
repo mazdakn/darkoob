@@ -448,3 +448,31 @@ func TestTableProtectsOwnedTuplesAndCapsAliases(t *testing.T) {
 		t.Fatalf("expected alias beyond cap not to be bound to f2")
 	}
 }
+
+func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {
+	const limit = 16
+	tbl, err := flow.NewTable(flow.WithMaxFlows(limit))
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 50 {
+				tup := mustTuple(proto.UDP, fmt.Sprintf("10.%d.0.%d:%d", g, i+1, 1000+i), "10.99.0.1:9000")
+				_, _, _, _ = tbl.Track(context.Background(), tup, 64, nil)
+			}
+		})
+	}
+	wg.Wait()
+
+	if tbl.Len() > limit {
+		t.Fatalf("active flows = %d; exceeded maxFlows=%d", tbl.Len(), limit)
+	}
+	stats := tbl.Stats()
+	if stats.Created != limit || stats.Active != limit {
+		t.Fatalf("unexpected stats: %+v; want created=%d active=%d", stats, limit, limit)
+	}
+}

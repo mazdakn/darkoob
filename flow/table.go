@@ -405,7 +405,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 		t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
 		return existing.flow, existing.dir, true, nil
 	}
-	if t.maxFlows > 0 && t.active.Load() >= int64(t.maxFlows) {
+	if !t.reserveSlot() {
 		t.unlockTwoShards(idxOrig, idxReply)
 		t.rejected.Add(1)
 		return nil, DirForward, false, fmt.Errorf("flow table %q: max flows limit (%d) reached", t.name, t.maxFlows)
@@ -417,7 +417,6 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 			t.shards[idxReply].entries[reply] = tupleEntry{flow: f, dir: DirReverse}
 		}
 	}
-	t.active.Add(1)
 	t.created.Add(1)
 	t.unlockTwoShards(idxOrig, idxReply)
 
@@ -486,7 +485,7 @@ func (t *Table) ReapExpired(ctx context.Context, now time.Time) int {
 
 	reaped := 0
 	for _, f := range expired {
-		if t.expireFlow(ctx, f, now) {
+		if t.expireFlowIfIdle(ctx, f, now, true) {
 			reaped++
 		}
 	}
@@ -572,13 +571,36 @@ func (t *Table) Close() error {
 	return err
 }
 
+func (t *Table) reserveSlot() bool {
+	if t.maxFlows <= 0 {
+		t.active.Add(1)
+		return true
+	}
+	for {
+		cur := t.active.Load()
+		if cur >= int64(t.maxFlows) {
+			return false
+		}
+		if t.active.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
 func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) bool {
+	return t.expireFlowIfIdle(ctx, f, now, false)
+}
+
+func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {
 	// Atomically claim closure so concurrent reapers / stale lookups / Close
 	// expire each flow at most once.
 	var prevState State
 	for {
 		cur := State(f.state.Load())
 		if cur == StateClosed {
+			return false
+		}
+		if checkIdle && now.Sub(f.LastSeen()) <= t.timeoutFor(f) {
 			return false
 		}
 		if f.state.CompareAndSwap(uint32(cur), uint32(StateClosed)) {
