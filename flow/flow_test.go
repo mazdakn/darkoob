@@ -329,3 +329,33 @@ func TestTableConcurrentAccess(t *testing.T) {
 		t.Fatalf("Len after Close = %d; want 0", tbl.Len())
 	}
 }
+
+func TestFlowSetStateRejectsClosedAndInvalid(t *testing.T) {
+	tbl, err := flow.NewTable(flow.WithMaxFlows(1))
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := mustTuple(proto.UDP, "10.0.0.1:1000", "10.0.0.2:2000")
+	f, _, allowed, err := tbl.Track(context.Background(), tup, 64, nil)
+	if err != nil || !allowed || f == nil {
+		t.Fatalf("Track: (%v, %v, %v)", f, allowed, err)
+	}
+
+	// Setting StateClosed directly must be ignored so Table.Remove / Close can
+	// still evict the flow and decrement active count.
+	f.SetState(flow.StateClosed)
+	f.SetState(flow.State(99))
+	if f.State() != flow.StateNew {
+		t.Fatalf("State after invalid SetState = %v; want StateNew", f.State())
+	}
+
+	tbl.Remove(context.Background(), f)
+	if f.State() != flow.StateClosed {
+		t.Fatalf("State after Remove = %v; want StateClosed", f.State())
+	}
+	if tbl.Len() != 0 || tbl.Stats().Expired != 1 {
+		t.Fatalf("after Remove: len=%d stats=%+v; want len=0 expired=1", tbl.Len(), tbl.Stats())
+	}
+}
