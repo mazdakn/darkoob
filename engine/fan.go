@@ -235,6 +235,9 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 			outPkt = pkt.Clone()
 		}
 		if err := f.enqueue(ctx, ch, stopCh, outPkt); err != nil {
+			if rem := last - i; rem > 0 {
+				f.dropped.Add(uint64(rem))
+			}
 			return err
 		}
 	}

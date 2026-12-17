@@ -145,6 +145,9 @@ func (e *Engine) Bind(in module.Input, chainName string) error {
 	if _, ok := e.chains[chainName]; !ok {
 		return fmt.Errorf("chain %q does not exist", chainName)
 	}
+	if e.hasBoundInputLocked(in) {
+		return fmt.Errorf("input %q is already bound", in.Name())
+	}
 	e.bindings = append(e.bindings, inputBinding{input: in, chainName: chainName})
 	return nil
 }
@@ -159,9 +162,14 @@ func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string,
 	if len(inputs) == 0 {
 		return fmt.Errorf("fan-in %q: at least one input is required", name)
 	}
-	for _, in := range inputs {
+	for i, in := range inputs {
 		if in == nil {
 			return fmt.Errorf("fan-in %q: input must not be nil", name)
+		}
+		for j := range i {
+			if sameModule(inputs[j], in) {
+				return fmt.Errorf("fan-in %q: duplicate input %q", name, in.Name())
+			}
 		}
 	}
 	e.mu.Lock()
@@ -169,8 +177,18 @@ func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string,
 	if e.running {
 		return fmt.Errorf("cannot bind fan-in %q while engine is running", name)
 	}
+	for _, existing := range e.fanIns {
+		if existing.name == name {
+			return fmt.Errorf("fan-in %q already exists", name)
+		}
+	}
 	if _, ok := e.chains[chainName]; !ok {
 		return fmt.Errorf("chain %q does not exist", chainName)
+	}
+	for _, in := range inputs {
+		if e.hasBoundInputLocked(in) {
+			return fmt.Errorf("fan-in %q: input %q is already bound", name, in.Name())
+		}
 	}
 	if bufSize <= 0 {
 		bufSize = e.defaultBufSize
@@ -182,6 +200,33 @@ func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string,
 		bufSize:   bufSize,
 	})
 	return nil
+}
+
+func sameModule(a, b any) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func (e *Engine) hasBoundInputLocked(in module.Input) bool {
+	for _, b := range e.bindings {
+		if sameModule(b.input, in) {
+			return true
+		}
+	}
+	for _, fi := range e.fanIns {
+		for _, existing := range fi.inputs {
+			if sameModule(existing, in) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Run starts the Engine and blocks until ctx is canceled or an Input returns a
@@ -496,7 +541,8 @@ func detectGraphCycles(chains map[string]*Chain) error {
 		state[out] = visiting
 		switch v := out.(type) {
 		case *Chain:
-			if err := dfs(v.output); err != nil {
+			_, next := v.snapshot()
+			if err := dfs(next); err != nil {
 				return err
 			}
 		case *FanOut:
@@ -522,6 +568,7 @@ func detectGraphCycles(chains map[string]*Chain) error {
 // and groups them by depth (shallowest first) for safe ordered teardown.
 func collectFanOutLayers(chains map[string]*Chain) [][]*FanOut {
 	depthByFO := make(map[*FanOut]int)
+	depthByChain := make(map[*Chain]int)
 	var walkOutput func(out module.Output, depth int, visiting map[any]bool)
 	walkOutput = func(out module.Output, depth int, visiting map[any]bool) {
 		if out == nil {
@@ -538,11 +585,17 @@ func collectFanOutLayers(chains map[string]*Chain) [][]*FanOut {
 
 		switch v := out.(type) {
 		case *Chain:
-			walkOutput(v.output, depth, visiting)
-		case *FanOut:
-			if cur, ok := depthByFO[v]; !ok || depth > cur {
-				depthByFO[v] = depth
+			if cur, ok := depthByChain[v]; ok && depth <= cur {
+				return
 			}
+			depthByChain[v] = depth
+			_, next := v.snapshot()
+			walkOutput(next, depth, visiting)
+		case *FanOut:
+			if cur, ok := depthByFO[v]; ok && depth <= cur {
+				return
+			}
+			depthByFO[v] = depth
 			for _, b := range v.branches {
 				walkOutput(b, depth+1, visiting)
 			}
@@ -617,10 +670,11 @@ func collectClosers(chains map[string]*Chain, bindings []inputBinding, fanIns []
 		}
 		switch v := out.(type) {
 		case *Chain:
-			for _, t := range v.transformers {
+			ts, next := v.snapshot()
+			for _, t := range ts {
 				add(t)
 			}
-			walkOutput(v.output)
+			walkOutput(next)
 		case *FanOut:
 			for _, b := range v.branches {
 				walkOutput(b)

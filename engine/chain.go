@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/module"
@@ -54,10 +55,12 @@ func WithFlowTracking(enabled bool) ChainOption {
 // Chain itself implements module.Output so chains can be composed or attached
 // as FanOut branches.
 type Chain struct {
-	name         string
+	name       string
+	trackFlows bool
+
+	mu           sync.RWMutex
 	transformers []module.Transformer
 	output       module.Output
-	trackFlows   bool
 
 	packetsIn      atomic.Uint64
 	packetsOut     atomic.Uint64
@@ -103,15 +106,30 @@ func (c *Chain) AddTransformer(t module.Transformer) error {
 	if t == nil {
 		return fmt.Errorf("chain %q: transformer must not be nil", c.name)
 	}
-	c.transformers = append(c.transformers, t)
+	c.mu.Lock()
+	next := make([]module.Transformer, len(c.transformers)+1)
+	copy(next, c.transformers)
+	next[len(c.transformers)] = t
+	c.transformers = next
+	c.mu.Unlock()
 	return nil
 }
 
 // SetOutput assigns the terminal Output for packets that survive all
 // transformers in the Chain. Passing nil clears the output.
 func (c *Chain) SetOutput(out module.Output) error {
+	c.mu.Lock()
 	c.output = out
+	c.mu.Unlock()
 	return nil
+}
+
+func (c *Chain) snapshot() ([]module.Transformer, module.Output) {
+	c.mu.RLock()
+	ts := c.transformers
+	out := c.output
+	c.mu.RUnlock()
+	return ts, out
 }
 
 // Write evaluates pkt sequentially through every transformer in the Chain and,
@@ -124,8 +142,10 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	c.packetsIn.Add(1)
 
+	transformers, out := c.snapshot()
+
 	cur := pkt
-	for _, t := range c.transformers {
+	for _, t := range transformers {
 		next, action, err := t.Process(ctx, cur)
 		if err != nil {
 			if !isCtxDone(err) {
@@ -140,12 +160,12 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 		cur = next
 	}
 
-	if c.output != nil {
-		if err := c.output.Write(ctx, cur); err != nil {
+	if out != nil {
+		if err := out.Write(ctx, cur); err != nil {
 			if !isCtxDone(err) {
 				c.errors.Add(1)
 			}
-			return fmt.Errorf("chain %q output %q: %w", c.name, c.output.Name(), err)
+			return fmt.Errorf("chain %q output %q: %w", c.name, out.Name(), err)
 		}
 	}
 

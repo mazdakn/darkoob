@@ -689,3 +689,91 @@ func (b *blockingOutput) Write(ctx context.Context, _ *packet.Packet) error {
 		return ctx.Err()
 	}
 }
+
+func TestEngineRejectsDuplicateBindingsAndFanInNames(t *testing.T) {
+	ch, _ := engine.NewChain("c1")
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+
+	in1 := &sliceInput{name: "in1"}
+	in2 := &sliceInput{name: "in2"}
+	if err := eng.Bind(in1, "c1"); err != nil {
+		t.Fatalf("Bind(in1): %v", err)
+	}
+	if err := eng.Bind(in1, "c1"); err == nil {
+		t.Fatal("expected error binding duplicate input via Bind")
+	}
+	if err := eng.BindFanIn("fi1", []module.Input{in1}, "c1", 8); err == nil {
+		t.Fatal("expected error binding already-bound input via BindFanIn")
+	}
+	if err := eng.BindFanIn("fi1", []module.Input{in2, in2}, "c1", 8); err == nil {
+		t.Fatal("expected error for duplicate input within BindFanIn")
+	}
+	if err := eng.BindFanIn("fi1", []module.Input{in2}, "c1", 8); err != nil {
+		t.Fatalf("BindFanIn(fi1): %v", err)
+	}
+	if err := eng.BindFanIn("fi1", []module.Input{&sliceInput{name: "in3"}}, "c1", 8); err == nil {
+		t.Fatal("expected error for duplicate FanIn name")
+	}
+}
+
+func TestChainConcurrentMutationAndWrite(t *testing.T) {
+	ch, _ := engine.NewChain("c", engine.WithOutput(&captureOutput{name: "out1"}))
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 50 {
+			_ = ch.AddTransformer(&funcTransformer{
+				name: "noop",
+				fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+					return pkt, module.Continue, nil
+				},
+			})
+			_ = ch.SetOutput(&captureOutput{name: "out2"})
+		}
+	})
+	wg.Go(func() {
+		for range 50 {
+			_ = ch.Write(context.Background(), makeUDP(t, "x"))
+		}
+	})
+	wg.Wait()
+}
+
+func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
+	// Branch 0 blocks forever once its buffer of 1 is full; branch 1 and 2 are never reached
+	// on the canceled write and must be counted as dropped.
+	slow0 := &blockingOutput{name: "slow0", release: make(chan struct{})}
+	b1 := &captureOutput{name: "b1"}
+	b2 := &captureOutput{name: "b2"}
+	fo, err := engine.NewFanOut("fo", engine.WithBranches(slow0, b1, b2), engine.WithFanOutBufferSize(1))
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, _ := engine.NewChain("c", engine.WithOutput(fo))
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		close(slow0.release)
+		_ = eng.Stop(context.Background())
+	}()
+
+	// First two writes fill slow0's worker + channel buffer of 1.
+	for range 2 {
+		if err := fo.Write(context.Background(), makeUDP(t, "fill")); err != nil {
+			t.Fatalf("fill Write: %v", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := fo.Write(ctx, makeUDP(t, "blocked")); err == nil {
+		t.Fatal("expected blocked Write to time out")
+	}
+	stats := fo.Stats()
+	if stats.Dropped != 3 {
+		t.Fatalf("Dropped = %d; want 3 (all 3 branches)", stats.Dropped)
+	}
+}
