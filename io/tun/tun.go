@@ -286,7 +286,12 @@ func (r *replyOutput) Name() string {
 	return r.dev.name + "-reply"
 }
 
-func (r *replyOutput) Write(_ context.Context, pkt *packet.Packet) error {
+func (r *replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	raw, err := netutil.ExtractRawIP(pkt)
 	if err != nil {
 		return fmt.Errorf("tun %q reply: %w", r.dev.name, err)

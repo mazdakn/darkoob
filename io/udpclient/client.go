@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -208,6 +209,7 @@ type Client struct {
 var (
 	_ module.Output     = (*Client)(nil)
 	_ module.InputPorts = (*Client)(nil)
+	_ io.Closer         = (*Client)(nil)
 )
 
 // New creates a UDP Client Output module.
@@ -278,9 +280,14 @@ func (c *Client) Name() string {
 }
 
 // Write sends pkt.Payload to the resolved target UDP address.
-func (c *Client) Write(_ context.Context, pkt *packet.Packet) error {
+func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("udpclient %q: nil packet", c.name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 
 	target, err := c.resolveTarget(pkt)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -392,5 +393,12 @@ func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
 	}
 	if err := w.Write(context.Background(), nonIP); err == nil {
 		t.Fatal("expected error writing non-IP payload to LinkTypeRaw pcap")
+	}
+
+	// Canceled context fails fast.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w.Write(cctx, nonIP); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

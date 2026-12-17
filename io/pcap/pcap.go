@@ -38,7 +38,7 @@ const (
 // Standard libpcap LINKTYPE / DLT values.
 const (
 	LinkTypeEthernet uint32 = 1
-	LinkTypeRaw      uint32 = 101
+	LinkTypeRaw             = netutil.LinkTypeRaw
 )
 
 // ParseLinkType parses a libpcap link type name ("raw", "ethernet") or numeric
@@ -69,7 +69,6 @@ type config struct {
 	linkType   uint32
 	syncWrites bool
 	maxPackets int
-	logger     *slog.Logger
 }
 
 // WithName sets the module name returned by Writer.Name.
@@ -137,12 +136,9 @@ func WithMaxPackets(n int) Option {
 	}
 }
 
-// WithLogger sets the structured logger for the Writer.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
+// WithLogger is accepted for option symmetry with other I/O modules.
+func WithLogger(_ *slog.Logger) Option {
+	return func(_ *config) error {
 		return nil
 	}
 }
@@ -160,13 +156,12 @@ type Writer struct {
 	linkType   uint32
 	syncWrites bool
 	maxPackets uint64
-	logger     *slog.Logger
 
 	mu        sync.Mutex
 	w         io.Writer
 	syncFile  syncer
 	ownedFile *os.File
-	closed    bool
+	closed    atomic.Bool
 
 	packetsWritten atomic.Uint64
 	closeOnce      sync.Once
@@ -184,7 +179,6 @@ func New(opts ...Option) (*Writer, error) {
 		name:     "pcap",
 		snapLen:  defaultSnapLen,
 		linkType: LinkTypeRaw,
-		logger:   slog.Default(),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -249,7 +243,6 @@ func New(opts ...Option) (*Writer, error) {
 		linkType:   cfg.linkType,
 		syncWrites: cfg.syncWrites,
 		maxPackets: uint64(cfg.maxPackets),
-		logger:     cfg.logger,
 		w:          dst,
 		syncFile:   sf,
 		ownedFile:  ownedFile,
@@ -278,9 +271,20 @@ func (w *Writer) LinkType() uint32 {
 
 // Write encodes pkt as a libpcap packet record and writes it to the output.
 // Write is safe for concurrent use.
-func (w *Writer) Write(_ context.Context, pkt *packet.Packet) error {
+func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("pcap %q: nil packet", w.name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if w.closed.Load() {
+		return fmt.Errorf("pcap %q: writer is closed", w.name)
+	}
+	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
+		return nil
 	}
 
 	raw, origLen, err := w.extractFrame(pkt)
@@ -318,7 +322,7 @@ func (w *Writer) Write(_ context.Context, pkt *packet.Packet) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.closed {
+	if w.closed.Load() {
 		return fmt.Errorf("pcap %q: writer is closed", w.name)
 	}
 	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
@@ -344,7 +348,7 @@ func (w *Writer) Close() error {
 	w.closeOnce.Do(func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.closed = true
+		w.closed.Store(true)
 		if w.ownedFile != nil {
 			if w.syncFile != nil {
 				if err := w.syncFile.Sync(); err != nil {

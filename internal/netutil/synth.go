@@ -76,6 +76,9 @@ func IPv4Checksum(hdr []byte) uint16 {
 	for i := 0; i+1 < len(hdr); i += 2 {
 		sum += uint32(binary.BigEndian.Uint16(hdr[i : i+2]))
 	}
+	if len(hdr)%2 == 1 {
+		sum += uint32(hdr[len(hdr)-1]) << 8
+	}
 	for sum > 0xffff {
 		sum = (sum & 0xffff) + (sum >> 16)
 	}

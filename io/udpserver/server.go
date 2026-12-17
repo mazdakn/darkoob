@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -202,6 +203,7 @@ type Server struct {
 var (
 	_ module.Input       = (*Server)(nil)
 	_ module.OutputPorts = (*Server)(nil)
+	_ io.Closer          = (*Server)(nil)
 )
 
 // New binds a UDP listener and returns a ready-to-run Server.
@@ -567,9 +569,14 @@ func (r *replyOutput) Name() string {
 	return r.server.name + "-reply"
 }
 
-func (r *replyOutput) Write(_ context.Context, pkt *packet.Packet) error {
+func (r *replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("udpserver %q reply: nil packet", r.server.name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if !pkt.Dst.IsValid() {
 		return fmt.Errorf("udpserver %q reply: invalid destination address", r.server.name)

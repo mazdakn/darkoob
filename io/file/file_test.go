@@ -412,4 +412,19 @@ func TestWriterConcurrentWriteAndClose(t *testing.T) {
 		}
 	})
 	wg.Wait()
+
+	// Canceled context fails fast before writing.
+	var buf bytes.Buffer
+	w2, err := New(WithWriter(&buf))
+	if err != nil {
+		t.Fatalf("New w2: %v", err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w2.Write(cctx, &packet.Packet{Payload: []byte("nope")}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("expected 0 bytes written on canceled ctx, got %d", buf.Len())
+	}
 }

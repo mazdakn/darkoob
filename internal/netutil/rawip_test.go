@@ -300,3 +300,12 @@ func TestNormalizeAddrPort(t *testing.T) {
 		t.Fatalf("NormalizeAddrPort(%s) = %s; want %s", v6, got, v6)
 	}
 }
+
+func TestIPv4ChecksumOddTrailingByte(t *testing.T) {
+	// Odd-length buffer must include the trailing byte as high byte of a 16-bit word (RFC 1071).
+	odd := []byte{0x00, 0x01, 0x02}
+	even := []byte{0x00, 0x01, 0x02, 0x00}
+	if got, want := netutil.IPv4Checksum(odd), netutil.IPv4Checksum(even); got != want {
+		t.Fatalf("IPv4Checksum(%x) = %#04x; want %#04x", odd, got, want)
+	}
+}
