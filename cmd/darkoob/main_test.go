@@ -314,3 +314,128 @@ chain("c", input = srv)
 		t.Fatal("expected error for invalid --log-level")
 	}
 }
+
+func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "cat.out")
+	spec := buildCatSpec(catConfig{
+		listenAddr: "127.0.0.1:0",
+		output:     outPath,
+		appendMode: true,
+		delimiter:  "\n",
+		sync:       true,
+		maxPackets: 2,
+		logLevel:   "warn",
+	})
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("buildCatSpec Validate: %v", err)
+	}
+	if spec.IO["udp-in"].Type != "udp_server" || spec.IO["file-out"].Type != "file" {
+		t.Fatalf("unexpected cat spec: %+v", spec)
+	}
+
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("Marshal cat spec: %v", err)
+	}
+	var roundTripped config.Spec
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatalf("Unmarshal cat spec: %v", err)
+	}
+	built, err := config.Build(&roundTripped)
+	if err != nil {
+		t.Fatalf("Build round-tripped cat spec: %v", err)
+	}
+	_ = built.Close()
+
+	// Default stdout cat starts and stops cleanly.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{
+		"cat",
+		"--listen", "127.0.0.1:0",
+		"--log-level", "error",
+	})
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatalf("cat execute (default stdout): %v", err)
+	}
+
+	// File-backed cat CLI flags start and stop cleanly.
+	cliOut := filepath.Join(t.TempDir(), "cli.out")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	cmd2 := newRootCmd()
+	cmd2.SetArgs([]string{
+		"cat",
+		"--listen", "127.0.0.1:0",
+		"--output", cliOut,
+		"--append",
+		"--delimiter", "\n",
+		"--sync",
+		"--max-packets", "2",
+		"--log-level", "error",
+	})
+	if err := cmd2.ExecuteContext(ctx2); err != nil {
+		t.Fatalf("cat execute (file output): %v", err)
+	}
+	if _, err := os.Stat(cliOut); err != nil {
+		t.Fatalf("expected cat CLI output file to exist: %v", err)
+	}
+
+	// End-to-end: run buildCatSpec with an ephemeral UDP port and verify written payloads.
+	e2eOut := filepath.Join(t.TempDir(), "received.txt")
+	e2eSpec := buildCatSpec(catConfig{
+		listenAddr: "127.0.0.1:0",
+		output:     e2eOut,
+		delimiter:  "\n",
+		sync:       true,
+		maxPackets: 2,
+		logLevel:   "error",
+	})
+	runCtx, runCancel := context.WithCancel(context.Background())
+	addrCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runSpec(runCtx, e2eSpec, func(res *config.BuildResult) {
+			addrCh <- res.IO["udp-in"].(*udpserver.Server).Addr().String()
+		})
+	}()
+
+	listenAddr := <-addrCh
+	conn, err := net.Dial("udp", listenAddr)
+	if err != nil {
+		runCancel()
+		t.Fatalf("Dial UDP: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	for _, msg := range []string{"hello", "world", "ignored-third"} {
+		if _, err := conn.Write([]byte(msg)); err != nil {
+			runCancel()
+			t.Fatalf("write %q: %v", msg, err)
+		}
+	}
+
+	want := "hello\nworld\n"
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(e2eOut)
+		if string(data) == want {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	runCancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("cat runSpec error: %v", err)
+	}
+
+	got, err := os.ReadFile(e2eOut)
+	if err != nil {
+		t.Fatalf("ReadFile %q: %v", e2eOut, err)
+	}
+	if string(got) != want {
+		t.Fatalf("cat output = %q; want %q", string(got), want)
+	}
+}

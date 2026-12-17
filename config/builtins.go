@@ -13,6 +13,7 @@ import (
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/io/afpacket"
+	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udpclient"
@@ -29,6 +30,7 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("udp_server", buildUDPServer)
 	_ = r.RegisterIO("udp_client", buildUDPClient)
 	_ = r.RegisterIO("afpacket", buildAFPacket)
+	_ = r.RegisterIO("file", buildFile)
 	_ = r.RegisterIO("pcap", buildPCAP)
 	_ = r.RegisterIO("tun", buildTUN)
 	_ = r.RegisterIO("wireguard", buildWireGuard)
@@ -114,6 +116,26 @@ func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, erro
 		return nil, err
 	}
 	return afpacket.New(opts...)
+}
+
+func buildFile(ctx BuildContext, name string, cfg map[string]any) (any, error) {
+	if err := rejectUnsupportedHooks(ctx); err != nil {
+		return nil, err
+	}
+	r := newCfgReader(cfg)
+	opts := []file.Option{
+		file.WithName(name),
+		file.WithLogger(ctx.Logger),
+	}
+	r.nonEmptyStr("path", func(s string) { opts = append(opts, file.WithPath(s)) })
+	r.boolVal("append", func(b bool) { opts = append(opts, file.WithAppend(b)) })
+	r.str("delimiter", func(s string) { opts = append(opts, file.WithDelimiter([]byte(s))) })
+	r.boolVal("sync", func(b bool) { opts = append(opts, file.WithSync(b)) })
+	r.intVal("max_packets", func(n int) { opts = append(opts, file.WithMaxPackets(n)) })
+	if err := r.finish(); err != nil {
+		return nil, err
+	}
+	return file.New(opts...)
 }
 
 func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {

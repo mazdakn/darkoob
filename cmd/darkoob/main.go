@@ -38,6 +38,7 @@ func newRootCmd() *cobra.Command {
 		newProxyCmd(&logLevel),
 		newInspectCmd(&logLevel),
 		newEchoCmd(&logLevel),
+		newCatCmd(&logLevel),
 		newWGCmd(),
 		newVersionCmd(),
 	)

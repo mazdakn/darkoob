@@ -1,0 +1,285 @@
+package file
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/mazdakn/darkoob/net/packet"
+)
+
+type errWriter struct {
+	writeErr error
+	syncErr  error
+	syncs    int
+	buf      bytes.Buffer
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.writeErr != nil {
+		return 0, e.writeErr
+	}
+	return e.buf.Write(p)
+}
+
+func (e *errWriter) Sync() error {
+	e.syncs++
+	return e.syncErr
+}
+
+func TestWriterOptionsValidation(t *testing.T) {
+	var buf bytes.Buffer
+
+	if _, err := New(nil); err == nil {
+		t.Error("expected error for nil option")
+	}
+	if _, err := New(WithName("")); err == nil {
+		t.Error("expected error for empty name")
+	}
+	if _, err := New(WithPath("")); err == nil {
+		t.Error("expected error for empty path")
+	}
+	if _, err := New(WithWriter(nil)); err == nil {
+		t.Error("expected error for nil writer")
+	}
+	if _, err := New(WithMaxPackets(-1)); err == nil {
+		t.Error("expected error for negative max_packets")
+	}
+	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.bin")), WithWriter(&buf)); err == nil {
+		t.Error("expected error when both WithPath and WithWriter are set")
+	}
+	if _, err := New(WithPath(filepath.Join(t.TempDir(), "missing", "sub", "out.bin"))); err == nil {
+		t.Error("expected error when parent directory does not exist")
+	}
+}
+
+func TestWriterDefaultAndStdioTargets(t *testing.T) {
+	wDefault, err := New()
+	if err != nil {
+		t.Fatalf("New default: %v", err)
+	}
+	if wDefault.Name() != "file" || wDefault.Path() != PathStdout || wDefault.w != os.Stdout || wDefault.ownedFile != nil {
+		t.Fatalf("unexpected default writer: name=%q path=%q owned=%v", wDefault.Name(), wDefault.Path(), wDefault.ownedFile)
+	}
+	if err := wDefault.Close(); err != nil {
+		t.Fatalf("Close default stdout writer: %v", err)
+	}
+
+	wStdout, err := New(WithPath(PathStdoutName), WithSync(true))
+	if err != nil {
+		t.Fatalf("New stdout: %v", err)
+	}
+	if wStdout.Path() != PathStdoutName || wStdout.w != os.Stdout || wStdout.syncFile != nil || wStdout.ownedFile != nil {
+		t.Fatalf("unexpected stdout writer state")
+	}
+	if err := wStdout.Close(); err != nil {
+		t.Fatalf("Close stdout writer: %v", err)
+	}
+
+	wStderr, err := New(WithPath(PathStderrName), WithSync(true))
+	if err != nil {
+		t.Fatalf("New stderr: %v", err)
+	}
+	if wStderr.Path() != PathStderrName || wStderr.w != os.Stderr || wStderr.syncFile != nil || wStderr.ownedFile != nil {
+		t.Fatalf("unexpected stderr writer state")
+	}
+	if err := wStderr.Close(); err != nil {
+		t.Fatalf("Close stderr writer: %v", err)
+	}
+}
+
+func TestWriterRawAndDelimiter(t *testing.T) {
+	var rawBuf bytes.Buffer
+	raw, err := New(WithName("raw-out"), WithWriter(&rawBuf), WithLogger(slog.Default()))
+	if err != nil {
+		t.Fatalf("New raw: %v", err)
+	}
+	if raw.Name() != "raw-out" || raw.Path() != "" {
+		t.Fatalf("unexpected getters: name=%q path=%q", raw.Name(), raw.Path())
+	}
+
+	if err := raw.Write(context.Background(), &packet.Packet{Payload: []byte("hello ")}); err != nil {
+		t.Fatalf("Write 1: %v", err)
+	}
+	if err := raw.Write(context.Background(), &packet.Packet{Payload: nil}); err != nil {
+		t.Fatalf("Write empty: %v", err)
+	}
+	if err := raw.Write(context.Background(), &packet.Packet{Payload: []byte("world")}); err != nil {
+		t.Fatalf("Write 2: %v", err)
+	}
+	if got := rawBuf.String(); got != "hello world" {
+		t.Fatalf("raw output = %q; want %q", got, "hello world")
+	}
+	if raw.packetsWritten.Load() != 3 || raw.bytesWritten.Load() != 11 {
+		t.Fatalf("stats = (%d pkts, %d bytes); want (3, 11)", raw.packetsWritten.Load(), raw.bytesWritten.Load())
+	}
+
+	delim := []byte("\n")
+	var lineBuf bytes.Buffer
+	lined, err := New(WithWriter(&lineBuf), WithDelimiter(delim))
+	if err != nil {
+		t.Fatalf("New lined: %v", err)
+	}
+	// Mutating caller slice must not affect delimiter.
+	delim[0] = 'X'
+
+	if err := lined.Write(context.Background(), &packet.Packet{Payload: []byte("one")}); err != nil {
+		t.Fatalf("Write lined 1: %v", err)
+	}
+	if err := lined.Write(context.Background(), &packet.Packet{Payload: nil}); err != nil {
+		t.Fatalf("Write lined empty: %v", err)
+	}
+	if err := lined.Write(context.Background(), &packet.Packet{Payload: []byte("two")}); err != nil {
+		t.Fatalf("Write lined 2: %v", err)
+	}
+	if got := lineBuf.String(); got != "one\n\ntwo\n" {
+		t.Fatalf("lined output = %q; want %q", got, "one\n\ntwo\n")
+	}
+}
+
+func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "payloads.bin")
+
+	// First write creates/truncates file.
+	w1, err := New(WithPath(outPath), WithSync(true))
+	if err != nil {
+		t.Fatalf("New w1: %v", err)
+	}
+	if w1.Path() != outPath {
+		t.Fatalf("Path = %q; want %q", w1.Path(), outPath)
+	}
+	if err := w1.Write(context.Background(), &packet.Packet{Payload: []byte("first-")}); err != nil {
+		t.Fatalf("w1 Write: %v", err)
+	}
+	if err := w1.Close(); err != nil {
+		t.Fatalf("w1 Close: %v", err)
+	}
+
+	// Second writer with append=true preserves existing contents.
+	w2, err := New(WithPath(outPath), WithAppend(true))
+	if err != nil {
+		t.Fatalf("New w2: %v", err)
+	}
+	if err := w2.Write(context.Background(), &packet.Packet{Payload: []byte("second")}); err != nil {
+		t.Fatalf("w2 Write: %v", err)
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatalf("w2 Close: %v", err)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile after append: %v", err)
+	}
+	if string(data) != "first-second" {
+		t.Fatalf("after append = %q; want %q", string(data), "first-second")
+	}
+
+	// Third writer with append=false truncates existing contents.
+	w3, err := New(WithPath(outPath))
+	if err != nil {
+		t.Fatalf("New w3: %v", err)
+	}
+	if err := w3.Write(context.Background(), &packet.Packet{Payload: []byte("fresh")}); err != nil {
+		t.Fatalf("w3 Write: %v", err)
+	}
+	if err := w3.Close(); err != nil {
+		t.Fatalf("w3 Close: %v", err)
+	}
+	data, err = os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile after truncate: %v", err)
+	}
+	if string(data) != "fresh" {
+		t.Fatalf("after truncate = %q; want %q", string(data), "fresh")
+	}
+
+	// Non-regular file (/dev/null) with sync=true must not fail Sync() on Write or Close.
+	wNull, err := New(WithPath(os.DevNull), WithSync(true))
+	if err != nil {
+		t.Fatalf("New DevNull: %v", err)
+	}
+	if wNull.syncFile != nil {
+		t.Fatalf("expected non-regular file %q to have nil syncFile", os.DevNull)
+	}
+	if err := wNull.Write(context.Background(), &packet.Packet{Payload: []byte("discard")}); err != nil {
+		t.Fatalf("Write DevNull: %v", err)
+	}
+	if err := wNull.Close(); err != nil {
+		t.Fatalf("Close DevNull: %v", err)
+	}
+}
+
+func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "concurrent.txt")
+	w, err := New(
+		WithPath(outPath),
+		WithDelimiter([]byte("\n")),
+		WithSync(true),
+		WithMaxPackets(5),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			if err := w.Write(context.Background(), &packet.Packet{Payload: []byte("line")}); err != nil {
+				t.Errorf("concurrent Write: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	if err := w.Write(context.Background(), &packet.Packet{Payload: []byte("late")}); err == nil {
+		t.Error("expected error writing to closed writer")
+	}
+	if err := w.Write(context.Background(), nil); err == nil {
+		t.Error("expected error for nil packet")
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if want := "line\nline\nline\nline\nline\n"; string(data) != want {
+		t.Fatalf("file contents = %q; want %q", string(data), want)
+	}
+	if w.packetsWritten.Load() != 5 {
+		t.Fatalf("packetsWritten = %d; want 5", w.packetsWritten.Load())
+	}
+
+	// Custom writer write/sync error propagation.
+	ew := &errWriter{writeErr: errors.New("disk full")}
+	wErr, err := New(WithWriter(ew), WithSync(true))
+	if err != nil {
+		t.Fatalf("New errWriter: %v", err)
+	}
+	if err := wErr.Write(context.Background(), &packet.Packet{Payload: []byte("x")}); err == nil {
+		t.Error("expected write error")
+	}
+
+	es := &errWriter{syncErr: errors.New("io error")}
+	wSyncErr, err := New(WithWriter(es), WithSync(true))
+	if err != nil {
+		t.Fatalf("New syncErr: %v", err)
+	}
+	if err := wSyncErr.Write(context.Background(), &packet.Packet{Payload: []byte("x")}); err == nil {
+		t.Error("expected sync error")
+	}
+	if es.syncs != 1 {
+		t.Fatalf("syncs = %d; want 1", es.syncs)
+	}
+}

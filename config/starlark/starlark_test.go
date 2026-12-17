@@ -943,3 +943,42 @@ chain("raw", input = srv, track_flows = False)
 		t.Fatal("expected BuildResult.Flows != nil")
 	}
 }
+
+func TestLoadFileSinkBuiltin(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "sink.txt")
+	script := `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+out = io.file(
+    "sink",
+    path = var("out", "-"),
+    append = True,
+    delimiter = "\n",
+    sync = True,
+    max_packets = 100,
+)
+chain("cat", input = srv, output = out)
+`
+	spec, err := darkoobstarlark.Load("cat.star", script, darkoobstarlark.WithVars(map[string]string{
+		"out": outPath,
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	sinkSpec, ok := spec.IO["sink"]
+	if !ok || sinkSpec.Type != "file" {
+		t.Fatalf("unexpected sink spec: %+v", sinkSpec)
+	}
+	if sinkSpec.Config["path"] != outPath || sinkSpec.Config["delimiter"] != "\n" {
+		t.Fatalf("unexpected sink config: %+v", sinkSpec.Config)
+	}
+
+	res, err := config.Build(spec)
+	if err != nil {
+		t.Fatalf("config.Build: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if _, err := os.Stat(outPath); err != nil {
+		t.Fatalf("expected sink output file to be created: %v", err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
@@ -666,4 +667,99 @@ func TestFlowSpecValidationAndBuild(t *testing.T) {
 	if err := badSpec.Validate(); err == nil || !strings.Contains(err.Error(), "flows.udp_timeout") {
 		t.Fatalf("expected flows.udp_timeout error, got %v", err)
 	}
+}
+
+func TestBuildFileValidation(t *testing.T) {
+	t.Run("file built and wired as output with path", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "payloads.txt")
+		spec := config.NewSpec()
+		spec.IO["srv"] = config.ModuleSpec{
+			Type:   "udp_server",
+			Config: map[string]any{"listen": "127.0.0.1:0"},
+		}
+		spec.IO["sink"] = config.ModuleSpec{
+			Type: "file",
+			Config: map[string]any{
+				"path":        outPath,
+				"append":      true,
+				"delimiter":   "\n",
+				"sync":        true,
+				"max_packets": 10,
+			},
+		}
+		spec.Chains["cat"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "srv"}},
+			To:   &config.EndpointRef{Module: "sink"},
+		}
+
+		res, err := config.Build(spec)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		fw, ok := res.IO["sink"].(*file.Writer)
+		if !ok {
+			t.Fatalf("expected *file.Writer, got %T", res.IO["sink"])
+		}
+		if fw.Path() != outPath {
+			t.Fatalf("Path = %q; want %q", fw.Path(), outPath)
+		}
+		if err := res.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if _, err := os.Stat(outPath); err != nil {
+			t.Fatalf("expected output file to exist: %v", err)
+		}
+	})
+
+	t.Run("file defaults to stdout when path omitted", func(t *testing.T) {
+		spec := config.NewSpec()
+		spec.IO["srv"] = config.ModuleSpec{
+			Type:   "udp_server",
+			Config: map[string]any{"listen": "127.0.0.1:0"},
+		}
+		spec.IO["sink"] = config.ModuleSpec{Type: "file"}
+		spec.Chains["cat"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "srv"}},
+			To:   &config.EndpointRef{Module: "sink"},
+		}
+
+		res, err := config.Build(spec)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer func() { _ = res.Close() }()
+		fw, ok := res.IO["sink"].(*file.Writer)
+		if !ok {
+			t.Fatalf("expected *file.Writer, got %T", res.IO["sink"])
+		}
+		if fw.Path() != file.PathStdout {
+			t.Fatalf("Path = %q; want %q", fw.Path(), file.PathStdout)
+		}
+	})
+
+	t.Run("file config errors", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cfg  map[string]any
+		}{
+			{"unknown key", map[string]any{"bogus": true}},
+			{"bad append type", map[string]any{"append": "yes"}},
+			{"bad delimiter type", map[string]any{"delimiter": 123}},
+			{"negative max_packets", map[string]any{"max_packets": -1}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				spec := config.NewSpec()
+				spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+				spec.IO["sink"] = config.ModuleSpec{Type: "file", Config: tc.cfg}
+				spec.Chains["c"] = config.ChainSpec{
+					From: []config.EndpointRef{{Module: "srv"}},
+					To:   &config.EndpointRef{Module: "sink"},
+				}
+				if _, err := config.Build(spec); err == nil {
+					t.Fatalf("expected Build error for %s", tc.name)
+				}
+			})
+		}
+	})
 }

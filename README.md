@@ -112,6 +112,7 @@ Commands:
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
 - `darkoob inspect` — evaluate and validate a Starlark config and print its Graph IR (`--format json|dot`)
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
+- `darkoob cat` — listen for UDP packets and write payloads to stdout or a file (`--listen`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
 - `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
@@ -147,12 +148,13 @@ Flags (`darkoob proxy`):
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark or Go) |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
+| [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](io/pcap/README.md) | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
 | [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpserver`](io/udpserver/README.md) | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpclient`](io/udpclient/README.md) | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
 | [`io/wireguard`](io/wireguard/README.md) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
-| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `wg`, `version`) |
+| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `cat`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 
 ## Testing & Verification

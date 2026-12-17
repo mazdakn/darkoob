@@ -12,6 +12,7 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/afpacket"
+	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udpserver"
@@ -101,6 +102,8 @@ func runConfigFile(ctx context.Context, cfg runConfig) error {
 				res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
 			case *afpacket.Capture:
 				res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
+			case *file.Writer:
+				res.Logger.Info("file writer active", "module", name, "path", mod.Path())
 			case *pcap.Writer:
 				res.Logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
 			case *tun.Device:
