@@ -15,6 +15,7 @@ import (
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/tun"
+	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/io/wireguard"
 )
@@ -100,6 +101,12 @@ func runConfigFile(ctx context.Context, cfg runConfig) error {
 			switch mod := res.IO[name].(type) {
 			case *udpserver.Server:
 				res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
+			case *udpclient.Client:
+				remote := "packet_dst"
+				if mod.RemoteAddr().IsValid() {
+					remote = mod.RemoteAddr().String()
+				}
+				res.Logger.Info("udp client active", "module", name, "remote", remote, "bidirectional", mod.Bidirectional())
 			case *afpacket.Capture:
 				res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
 			case *file.Writer:

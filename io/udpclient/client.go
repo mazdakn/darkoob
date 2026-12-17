@@ -279,6 +279,17 @@ func (c *Client) Name() string {
 	return c.name
 }
 
+// RemoteAddr returns the configured static upstream address, or an invalid
+// AddrPort when routing dynamically via pkt.Dst.
+func (c *Client) RemoteAddr() netip.AddrPort {
+	return c.remoteAddr
+}
+
+// Bidirectional reports whether session-aware reply tracking is enabled.
+func (c *Client) Bidirectional() bool {
+	return c.bidirectional
+}
+
 // Write sends pkt.Payload to the resolved target UDP address.
 func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {

@@ -178,6 +178,7 @@ func (s *Suricata) eveEvents(ctx context.Context) ([]SuricataEVEEvent, error) {
 
 	var events []SuricataEVEEvent
 	scanner := bufio.NewScanner(strings.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {

@@ -4,9 +4,9 @@
 
 ## Architecture
 
-- **Input I/O** (`module.Input`): produces `*packet.Packet` values (MVP: `io/udpserver`).
+- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/udpclient` reply port).
 - **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/echo`, `transform/passthrough`).
-- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (MVP: `io/udpclient`).
+- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udpclient`, `io/udpserver` reply port, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.

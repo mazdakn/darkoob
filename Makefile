@@ -1,7 +1,11 @@
+VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || true)
+LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+
 .PHONY: build static-check test fv clean all
 
 build:
-	go build -o bin/darkoob ./cmd/darkoob
+	go build -ldflags "$(LDFLAGS)" -o bin/darkoob ./cmd/darkoob
 
 static-check:
 	go vet ./...
