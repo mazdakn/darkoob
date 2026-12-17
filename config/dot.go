@@ -7,27 +7,35 @@ import (
 	"strings"
 )
 
-// FormatDOT renders the pipeline Graph IR as a Graphviz DOT digraph.
+// FormatDOT renders the active (reachable) pipeline Graph IR as a Graphviz DOT
+// digraph.
 func (s *Spec) FormatDOT() string {
+	reachable := s.Reachable()
 	var b strings.Builder
 	b.WriteString("digraph darkoob {\n")
 	b.WriteString("  rankdir=LR;\n")
 
 	for _, name := range slices.Sorted(maps.Keys(s.IO)) {
+		if !reachable.IO[name] {
+			continue
+		}
 		spec := s.IO[name]
 		fmt.Fprintf(&b, "  %q [shape=box, label=%q];\n", "io:"+name, fmt.Sprintf("%s\n(%s)", name, spec.Type))
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.FanOuts)) {
+		if !reachable.FanOuts[name] {
+			continue
+		}
 		fo := s.FanOuts[name]
 		fmt.Fprintf(&b, "  %q [shape=diamond, label=%q];\n", "fanout:"+name, fmt.Sprintf("%s\n(fanout:%s)", name, fo.EffectiveMode()))
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.Chains)) {
-		ch := s.Chains[name]
-		if !ch.IsEnabled() {
+		if !reachable.Chains[name] {
 			continue
 		}
+		ch := s.Chains[name]
 		var steps []string
 		for _, tr := range ch.Transforms {
 			if tr.Ref != "" {
@@ -54,10 +62,10 @@ func (s *Spec) FormatDOT() string {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.Chains)) {
-		ch := s.Chains[name]
-		if !ch.IsEnabled() {
+		if !reachable.Chains[name] {
 			continue
 		}
+		ch := s.Chains[name]
 		for _, from := range ch.From {
 			edgeLabel := from.Port
 			if ch.UsesFanIn() {
@@ -75,6 +83,9 @@ func (s *Spec) FormatDOT() string {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.FanOuts)) {
+		if !reachable.FanOuts[name] {
+			continue
+		}
 		fo := s.FanOuts[name]
 		for _, br := range fo.Branches {
 			writeDOTEdge(&b, "fanout:"+name, nodeID(br), br.Port)

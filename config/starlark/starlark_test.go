@@ -1073,3 +1073,22 @@ chain("c", input = srv.port("bad.port"))
 		t.Fatal("expected error for port name containing '.'")
 	}
 }
+
+func TestLoaderWithMaxSteps(t *testing.T) {
+	loopScript := `
+def spin():
+    total = 0
+    for i in range(1000):
+        total += i
+    return total
+spin()
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	if _, err := darkoobstarlark.Load("spin.star", loopScript, darkoobstarlark.WithMaxSteps(100)); err == nil || !strings.Contains(err.Error(), "too many steps") {
+		t.Fatalf("expected too many steps error, got %v", err)
+	}
+	if _, err := darkoobstarlark.Load("zero.star", loopScript, darkoobstarlark.WithMaxSteps(0)); err == nil {
+		t.Fatal("expected error for WithMaxSteps(0)")
+	}
+}

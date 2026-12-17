@@ -917,3 +917,80 @@ func TestDurationParsingRejectsNaNInfAndOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigValidationAndBuilderPolish(t *testing.T) {
+	// Port names containing '.' are rejected in both From and To.
+	spec := config.NewSpec()
+	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv", Port: "a.b"}}}
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "must not contain '.'") {
+		t.Fatalf("expected dot port error, got %v", err)
+	}
+
+	// Unreachable FanOut is skipped by Validate and omitted from FormatDOT.
+	spec2 := config.NewSpec()
+	spec2.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec2.IO["unused"] = config.ModuleSpec{Type: "file"}
+	spec2.FanOuts["orphan"] = config.FanOutSpec{Mode: "bogus"}
+	spec2.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+	if err := spec2.Validate(); err != nil {
+		t.Fatalf("expected unreachable fanout to be skipped, got %v", err)
+	}
+	dot := spec2.FormatDOT()
+	if strings.Contains(dot, "orphan") || strings.Contains(dot, "unused") {
+		t.Fatalf("FormatDOT should omit unreachable nodes, got:\n%s", dot)
+	}
+
+	// Named hook used by transform receives non-nil ctx.Flows when Flows is enabled,
+	// and broader integer types work in link_type and proto matchers.
+	reg := config.DefaultRegistry()
+	var sawFlows atomic.Bool
+	if err := reg.RegisterHook("check_flows_hook", func(ctx config.BuildContext, _ string, _ map[string]any) (hook.Hook, error) {
+		sawFlows.Store(ctx.Flows != nil)
+		return noopHook{}, nil
+	}); err != nil {
+		t.Fatalf("RegisterHook: %v", err)
+	}
+
+	spec3 := config.NewSpec()
+	spec3.Engine.DefaultBufferSize = 64
+	spec3.Flows = &config.FlowSpec{}
+	spec3.Hooks["named_h"] = config.ModuleSpec{Type: "check_flows_hook"}
+	spec3.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec3.IO["cap"] = config.ModuleSpec{
+		Type: "pcap",
+		Config: map[string]any{
+			"path":      filepath.Join(t.TempDir(), "t.pcap"),
+			"link_type": uint16(101),
+		},
+	}
+	spec3.Transforms["flt"] = config.ModuleSpec{
+		Type: "filter",
+		Config: map[string]any{
+			"rules": []any{
+				map[string]any{"name": "udp", "proto": uint8(17), "action": "accept"},
+			},
+		},
+	}
+	spec3.Transforms["pt"] = config.ModuleSpec{
+		Type:  "passthrough",
+		Hooks: map[string][]config.ModuleRef{"packet": {{Ref: "named_h"}}},
+	}
+	foRef := config.EndpointRef{Module: "tee"}
+	spec3.FanOuts["tee"] = config.FanOutSpec{
+		Branches: []config.EndpointRef{{Module: "cap"}},
+	}
+	spec3.Chains["c"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "srv"}},
+		Transforms: []config.ModuleRef{{Ref: "flt"}, {Ref: "pt"}},
+		To:         &foRef,
+	}
+	res, err := config.Build(spec3, config.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("Build spec3: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if !sawFlows.Load() {
+		t.Fatal("expected named non-flow hook to receive non-nil ctx.Flows")
+	}
+}

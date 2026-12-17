@@ -140,18 +140,28 @@ func (b *builder) cleanup() {
 }
 
 func (b *builder) build() (*BuildResult, error) {
-	// 0. Instantiate reachable named Hooks.
-	for _, name := range slices.Sorted(maps.Keys(b.reachable.Hooks)) {
-		ms := b.spec.Hooks[name]
-		h, err := b.instantiateHook(name, ms)
-		if err != nil {
-			return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
-		}
-		b.hookInsts[name] = h
-	}
-
-	// 0.5. Instantiate optional pipeline-wide flow Table.
+	// 0. Instantiate named Hooks referenced by the flow table (before flow
+	// table construction), then build the flow table, then instantiate all
+	// remaining reachable named Hooks so they receive ctx.Flows just like
+	// inline hooks do.
+	flowHookNames := make(map[string]bool)
 	if b.spec.Flows.IsEnabled() {
+		for _, refs := range b.spec.Flows.Hooks {
+			for _, hr := range refs {
+				if hr.Ref != "" {
+					flowHookNames[hr.Ref] = true
+				}
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(flowHookNames)) {
+			ms := b.spec.Hooks[name]
+			h, err := b.instantiateHook(name, ms)
+			if err != nil {
+				return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
+			}
+			b.hookInsts[name] = h
+		}
+
 		tbl, err := b.buildFlowTable(b.spec.Flows)
 		if err != nil {
 			return nil, fmt.Errorf("flows: %w", err)
@@ -159,6 +169,18 @@ func (b *builder) build() (*BuildResult, error) {
 		b.flows = tbl
 		b.ctx.Flows = tbl
 		b.trackCloser(tbl)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(b.reachable.Hooks)) {
+		if _, done := b.hookInsts[name]; done {
+			continue
+		}
+		ms := b.spec.Hooks[name]
+		h, err := b.instantiateHook(name, ms)
+		if err != nil {
+			return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
+		}
+		b.hookInsts[name] = h
 	}
 
 	// 1. Instantiate reachable I/O modules.
@@ -419,8 +441,12 @@ func (b *builder) buildFanOut(name string) (*engine.FanOut, error) {
 	fs := b.spec.FanOuts[name]
 	var opts []engine.FanOutOption
 
-	if fs.BufferSize > 0 {
-		opts = append(opts, engine.WithFanOutBufferSize(fs.BufferSize))
+	bufSize := fs.BufferSize
+	if bufSize <= 0 && b.spec.Engine.DefaultBufferSize > 0 {
+		bufSize = b.spec.Engine.DefaultBufferSize
+	}
+	if bufSize > 0 {
+		opts = append(opts, engine.WithFanOutBufferSize(bufSize))
 	}
 
 	switch fs.EffectiveBackpressure() {

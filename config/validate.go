@@ -56,13 +56,17 @@ func (s *Spec) Validate() error {
 		}
 	}
 
+	reachable := s.Reachable()
 	for _, name := range slices.Sorted(maps.Keys(s.FanOuts)) {
+		if !reachable.FanOuts[name] {
+			continue
+		}
 		if err := s.validateFanOut(name, s.FanOuts[name]); err != nil {
 			return err
 		}
 	}
 
-	if err := s.detectCycles(); err != nil {
+	if err := s.detectCycles(reachable); err != nil {
 		return err
 	}
 
@@ -185,6 +189,9 @@ func (s *Spec) validateChain(name string, ch ChainSpec, boundInputs map[string]s
 		if from.Module == "" {
 			return fmt.Errorf("chain %q: from[%d] module must not be empty", name, i)
 		}
+		if strings.Contains(from.Port, ".") {
+			return fmt.Errorf("chain %q: from[%d] port %q must not contain '.'", name, i, from.Port)
+		}
 		if _, ok := s.IO[from.Module]; !ok {
 			return fmt.Errorf("chain %q: from[%d] references unknown io module %q", name, i, from.String())
 		}
@@ -273,6 +280,9 @@ func (s *Spec) validateOutputTarget(contextLabel string, ref EndpointRef) error 
 	if ref.Module == "" {
 		return fmt.Errorf("%s: target module must not be empty", contextLabel)
 	}
+	if strings.Contains(ref.Port, ".") {
+		return fmt.Errorf("%s: port %q must not contain '.'", contextLabel, ref.Port)
+	}
 	if _, ok := s.IO[ref.Module]; ok {
 		return nil
 	}
@@ -297,13 +307,13 @@ func (s *Spec) validateOutputTarget(contextLabel string, ref EndpointRef) error 
 // detectCycles ensures the directed output graph over Chains and FanOuts is
 // acyclic so synchronous chains cannot stack-overflow and packets cannot loop
 // infinitely through fan-outs.
-func (s *Spec) detectCycles() error {
+func (s *Spec) detectCycles(reachable ReachableSet) error {
 	const (
 		unvisited = 0
 		visiting  = 1
 		visited   = 2
 	)
-	state := make(map[string]int, len(s.Chains)+len(s.FanOuts))
+	state := make(map[string]int, len(reachable.Chains)+len(reachable.FanOuts))
 
 	var dfs func(node string, path []string) error
 	dfs = func(node string, path []string) error {
@@ -326,13 +336,11 @@ func (s *Spec) detectCycles() error {
 		return nil
 	}
 
-	nodes := make([]string, 0, len(s.Chains)+len(s.FanOuts))
-	for name, ch := range s.Chains {
-		if ch.IsEnabled() {
-			nodes = append(nodes, name)
-		}
+	nodes := make([]string, 0, len(reachable.Chains)+len(reachable.FanOuts))
+	for name := range reachable.Chains {
+		nodes = append(nodes, name)
 	}
-	for name := range s.FanOuts {
+	for name := range reachable.FanOuts {
 		nodes = append(nodes, name)
 	}
 	slices.Sort(nodes)

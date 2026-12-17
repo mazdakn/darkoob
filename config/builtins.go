@@ -254,21 +254,17 @@ func buildWireGuardPeer(cfg map[string]any) (wireguard.PeerConfig, error) {
 }
 
 func parsePCAPLinkType(v any) (uint32, error) {
-	switch lt := v.(type) {
-	case string:
-		return pcap.ParseLinkType(lt)
-	case int, int64, uint32, float64:
-		n, err := conv.ToInt(lt)
-		if err != nil {
-			return 0, err
-		}
-		if n < 0 || uint64(n) > math.MaxUint32 {
-			return 0, fmt.Errorf("link_type %d out of range", n)
-		}
-		return uint32(n), nil
-	default:
+	if s, ok := v.(string); ok {
+		return pcap.ParseLinkType(s)
+	}
+	n, err := conv.ToInt(v)
+	if err != nil {
 		return 0, fmt.Errorf("must be a link type name or integer, got %T", v)
 	}
+	if n < 0 || uint64(n) > math.MaxUint32 {
+		return 0, fmt.Errorf("link_type %d out of range", n)
+	}
+	return uint32(n), nil
 }
 
 func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
@@ -723,16 +719,16 @@ func parsePortList(key string, v any) ([]uint16, error) {
 func parseProtoList(key string, v any) ([]proto.Proto, error) {
 	parseOne := func(elem any) (proto.Proto, error) {
 		switch p := elem.(type) {
+		case proto.Proto:
+			return p, nil
 		case string:
 			return proto.Parse(p)
-		case int, int64, uint16, float64:
-			n, err := conv.ToInt(p)
+		default:
+			n, err := conv.ToInt(elem)
 			if err != nil {
-				return 0, err
+				return 0, fmt.Errorf("must be a protocol name or number, got %T", elem)
 			}
 			return proto.Parse(strconv.Itoa(n))
-		default:
-			return 0, fmt.Errorf("must be a protocol name or number, got %T", elem)
 		}
 	}
 

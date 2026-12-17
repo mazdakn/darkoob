@@ -21,6 +21,7 @@ import (
 
 const (
 	defaultMaxSteps uint64 = 1_000_000
+	maxAllowedSteps uint64 = 10_000_000
 	maxScriptBytes  int64  = 4 << 20
 )
 
@@ -51,9 +52,11 @@ func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
 type Option func(*loadOptions)
 
 type loadOptions struct {
-	vars    map[string]string
-	loadDir string
-	printFn func(string)
+	vars        map[string]string
+	loadDir     string
+	printFn     func(string)
+	maxSteps    uint64
+	maxStepsSet bool
 }
 
 // WithVars injects external string variables accessible to scripts via
@@ -82,6 +85,15 @@ func WithLoadDir(dir string) Option {
 func WithPrint(fn func(msg string)) Option {
 	return func(o *loadOptions) {
 		o.printFn = fn
+	}
+}
+
+// WithMaxSteps sets the Starlark script evaluation step budget.
+// Must be in [1, 10_000_000]; defaults to 1,000,000.
+func WithMaxSteps(steps uint64) Option {
+	return func(o *loadOptions) {
+		o.maxSteps = steps
+		o.maxStepsSet = true
 	}
 }
 
@@ -129,6 +141,14 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 		}
 	}
 
+	maxSteps := defaultMaxSteps
+	if lo.maxStepsSet {
+		if lo.maxSteps == 0 || lo.maxSteps > maxAllowedSteps {
+			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, maxAllowedSteps, lo.maxSteps)
+		}
+		maxSteps = lo.maxSteps
+	}
+
 	thread := &starlark.Thread{
 		Name: filename,
 		Print: func(_ *starlark.Thread, msg string) {
@@ -138,7 +158,7 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 		},
 		Load: env.loadModule,
 	}
-	thread.SetMaxExecutionSteps(defaultMaxSteps)
+	thread.SetMaxExecutionSteps(maxSteps)
 
 	predeclared := env.predeclared()
 	if _, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, filename, src, predeclared); err != nil {
