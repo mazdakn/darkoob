@@ -23,9 +23,11 @@ import (
 )
 
 const (
-	defaultInterface  = "tun0"
-	defaultMTU        = 1420
-	readBufferSize    = 65535
+	defaultInterface = "tun0"
+	defaultMTU       = 1420
+	minMTU           = 68
+	maxMTU           = 65535
+	readBufferSize   = 65535
 )
 
 // Option configures a Device.
@@ -64,11 +66,11 @@ func WithInterface(iface string) Option {
 	}
 }
 
-// WithMTU sets the TUN interface MTU in bytes. Defaults to 1420.
+// WithMTU sets the TUN interface MTU in bytes ([68, 65535]). Defaults to 1420.
 func WithMTU(mtu int) Option {
 	return func(c *config) error {
-		if mtu <= 0 {
-			return fmt.Errorf("tun mtu must be positive, got %d", mtu)
+		if mtu < minMTU || mtu > maxMTU {
+			return fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, mtu)
 		}
 		c.mtu = mtu
 		return nil

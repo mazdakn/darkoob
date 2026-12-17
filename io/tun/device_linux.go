@@ -108,7 +108,7 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 		}
 	}
 
-	if up {
+	if up || addr.IsValid() {
 		ifr, err := unix.NewIfreq(iface)
 		if err != nil {
 			return fmt.Errorf("prepare flags ifreq %q: %w", iface, err)
@@ -116,9 +116,17 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 		if err := unix.IoctlIfreq(sockFD, unix.SIOCGIFFLAGS, ifr); err != nil {
 			return fmt.Errorf("SIOCGIFFLAGS %q: %w", iface, err)
 		}
-		ifr.SetUint16(ifr.Uint16() | unix.IFF_UP | unix.IFF_RUNNING)
+		flags := ifr.Uint16()
+		if up {
+			flags |= unix.IFF_UP
+		} else {
+			// SIOCSIFADDR implicitly brings an interface UP on Linux; clear
+			// IFF_UP so WithUp(false) is respected.
+			flags &^= unix.IFF_UP
+		}
+		ifr.SetUint16(flags)
 		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFFLAGS, ifr); err != nil {
-			return fmt.Errorf("SIOCSIFFLAGS %q UP: %w", iface, err)
+			return fmt.Errorf("SIOCSIFFLAGS %q (up=%v): %w", iface, up, err)
 		}
 	}
 

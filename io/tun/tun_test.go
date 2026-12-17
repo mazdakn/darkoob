@@ -156,6 +156,12 @@ func TestDeviceValidation(t *testing.T) {
 	if _, err := New(WithMTU(0)); err == nil {
 		t.Fatal("expected error for non-positive MTU")
 	}
+	if _, err := New(WithMTU(67)); err == nil {
+		t.Fatal("expected error for MTU below 68")
+	}
+	if _, err := New(WithMTU(70000)); err == nil {
+		t.Fatal("expected error for MTU above 65535")
+	}
 	if _, err := New(WithAddress("not-a-cidr")); err == nil {
 		t.Fatal("expected error for invalid CIDR address")
 	}
