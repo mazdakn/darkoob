@@ -5,9 +5,15 @@ package starutil
 
 import (
 	"fmt"
+	"math"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
+)
+
+const (
+	maxToGoDepth = 64
+	maxToGoNodes = 100_000
 )
 
 // FileOptions returns darkoob's standard sandboxed Starlark syntax options
@@ -25,10 +31,36 @@ func FileOptions() *syntax.FileOptions {
 
 // ToGo converts a Starlark value into plain Go types (nil, bool, int, float64,
 // string, []any, map[string]any). When custom is non-nil, it is consulted first
-// for caller-specific Starlark value types.
+// for caller-specific Starlark value types. Cyclic containers, excessive
+// nesting depth, and oversized container expansions return an error.
 func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error) {
-	if custom != nil {
-		if converted, ok := custom(v); ok {
+	st := toGoState{
+		custom: custom,
+		active: make(map[any]struct{}),
+	}
+	return st.convert(v, 0)
+}
+
+type toGoState struct {
+	custom func(starlark.Value) (any, bool)
+	active map[any]struct{}
+	nodes  int
+}
+
+func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
+	if v == nil {
+		return nil, fmt.Errorf("nil starlark value")
+	}
+	if depth > maxToGoDepth {
+		return nil, fmt.Errorf("starlark value exceeds maximum nesting depth (%d)", maxToGoDepth)
+	}
+	s.nodes++
+	if s.nodes > maxToGoNodes {
+		return nil, fmt.Errorf("starlark value exceeds maximum conversion size (%d nodes)", maxToGoNodes)
+	}
+
+	if s.custom != nil {
+		if converted, ok := s.custom(v); ok {
 			return converted, nil
 		}
 	}
@@ -40,8 +72,8 @@ func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error
 		return bool(x), nil
 	case starlark.Int:
 		i, ok := x.Int64()
-		if !ok {
-			return nil, fmt.Errorf("integer %s out of int64 range", x.String())
+		if !ok || i < math.MinInt || i > math.MaxInt {
+			return nil, fmt.Errorf("integer %s out of int range", x.String())
 		}
 		return int(i), nil
 	case starlark.Float:
@@ -49,9 +81,15 @@ func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error
 	case starlark.String:
 		return string(x), nil
 	case *starlark.List:
+		if _, seen := s.active[x]; seen {
+			return nil, fmt.Errorf("cyclic starlark list")
+		}
+		s.active[x] = struct{}{}
+		defer delete(s.active, x)
+
 		out := make([]any, x.Len())
 		for i := range x.Len() {
-			elem, err := ToGo(x.Index(i), custom)
+			elem, err := s.convert(x.Index(i), depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("list[%d]: %w", i, err)
 			}
@@ -61,7 +99,7 @@ func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error
 	case starlark.Tuple:
 		out := make([]any, len(x))
 		for i, item := range x {
-			elem, err := ToGo(item, custom)
+			elem, err := s.convert(item, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("tuple[%d]: %w", i, err)
 			}
@@ -69,13 +107,19 @@ func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error
 		}
 		return out, nil
 	case *starlark.Dict:
+		if _, seen := s.active[x]; seen {
+			return nil, fmt.Errorf("cyclic starlark dict")
+		}
+		s.active[x] = struct{}{}
+		defer delete(s.active, x)
+
 		out := make(map[string]any, x.Len())
 		for _, item := range x.Items() {
 			k, ok := item[0].(starlark.String)
 			if !ok {
 				return nil, fmt.Errorf("dict keys must be strings, got %s", item[0].Type())
 			}
-			val, err := ToGo(item[1], custom)
+			val, err := s.convert(item[1], depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("dict[%q]: %w", string(k), err)
 			}

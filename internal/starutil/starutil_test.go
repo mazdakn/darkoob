@@ -1,6 +1,7 @@
 package starutil_test
 
 import (
+	"strings"
 	"testing"
 
 	"go.starlark.net/starlark"
@@ -61,5 +62,55 @@ func TestFileOptionsAndToGo(t *testing.T) {
 	_ = badDict.SetKey(starlark.MakeInt(1), starlark.String("v"))
 	if _, err := starutil.ToGo(badDict, nil); err == nil {
 		t.Fatal("expected error for non-string dict key")
+	}
+
+	// Nil value errors cleanly instead of panicking.
+	if _, err := starutil.ToGo(nil, nil); err == nil {
+		t.Fatal("expected error for nil starlark value")
+	}
+}
+
+func TestToGoRejectsCyclesDepthAndDAGExplosion(t *testing.T) {
+	// Self-referential list.
+	cycList := starlark.NewList(nil)
+	_ = cycList.Append(cycList)
+	if _, err := starutil.ToGo(cycList, nil); err == nil || !strings.Contains(err.Error(), "cyclic") {
+		t.Fatalf("expected cyclic list error, got %v", err)
+	}
+
+	// Self-referential dict.
+	cycDict := starlark.NewDict(1)
+	_ = cycDict.SetKey(starlark.String("self"), cycDict)
+	if _, err := starutil.ToGo(cycDict, nil); err == nil || !strings.Contains(err.Error(), "cyclic") {
+		t.Fatalf("expected cyclic dict error, got %v", err)
+	}
+
+	// Non-cyclic shared reference (DAG) is still allowed when small.
+	shared := starlark.NewList([]starlark.Value{starlark.MakeInt(42)})
+	dag := starlark.NewList([]starlark.Value{shared, shared})
+	got, err := starutil.ToGo(dag, nil)
+	if err != nil {
+		t.Fatalf("small shared DAG should succeed: %v", err)
+	}
+	if len(got.([]any)) != 2 {
+		t.Fatalf("unexpected DAG len: %v", got)
+	}
+
+	// Exponential DAG expansion (2^20 > 100_000 nodes) hits node budget.
+	var exp starlark.Value = starlark.MakeInt(1)
+	for range 20 {
+		exp = starlark.NewList([]starlark.Value{exp, exp})
+	}
+	if _, err := starutil.ToGo(exp, nil); err == nil || !strings.Contains(err.Error(), "maximum conversion size") {
+		t.Fatalf("expected node budget error, got %v", err)
+	}
+
+	// Excessive nesting depth hits depth limit.
+	var deep starlark.Value = starlark.MakeInt(1)
+	for range 70 {
+		deep = starlark.NewList([]starlark.Value{deep})
+	}
+	if _, err := starutil.ToGo(deep, nil); err == nil || !strings.Contains(err.Error(), "maximum nesting depth") {
+		t.Fatalf("expected nesting depth error, got %v", err)
 	}
 }
