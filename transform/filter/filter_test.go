@@ -343,3 +343,34 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 		t.Fatalf("rev established verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
 	}
 }
+
+func TestFilterSnapshotsRuleMetadataOnAdd(t *testing.T) {
+	flt := mustNewFilter(t)
+	r1, _ := NewRule(WithName("r1"), WithOrder(10), WithAction(Drop))
+	r2, _ := NewRule(WithName("r2"), WithOrder(20), WithAction(Accept))
+	if err := flt.AddRule(r1); err != nil {
+		t.Fatalf("AddRule r1: %v", err)
+	}
+	if err := flt.AddRule(r2); err != nil {
+		t.Fatalf("AddRule r2: %v", err)
+	}
+
+	// Mutating exported fields on r1 after AddRule must not alter evaluation
+	// verdict, ordering, or duplicate-name enforcement.
+	r1.Order = 100
+	r1.Action = Accept
+	r1.Name = "mutated"
+
+	pkt := mustNewPacket(t, packet.WithProto(proto.UDP))
+	res, err := flt.Evaluate(pkt)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if res.Verdict != Drop {
+		t.Fatalf("Verdict = %v; want Drop (snapshotted at AddRule)", res.Verdict)
+	}
+	dup, _ := NewRule(WithName("r1"), WithOrder(15), WithAction(Accept))
+	if err := flt.AddRule(dup); err == nil {
+		t.Fatal("expected duplicate rule name error for snapshotted r1")
+	}
+}
