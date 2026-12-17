@@ -224,6 +224,10 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return fmt.Errorf("engine flow table %q is closed", e.flows.Name())
 	}
+	if err := detectGraphCycles(e.chains); err != nil {
+		e.mu.Unlock()
+		return err
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	rs := &runState{
@@ -465,6 +469,53 @@ func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx co
 
 func (e *Engine) handleError(stage string, err error) {
 	e.logger.Error("pipeline error", "stage", stage, "err", err)
+}
+
+func detectGraphCycles(chains map[string]*Chain) error {
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[any]int)
+
+	var dfs func(out module.Output) error
+	dfs = func(out module.Output) error {
+		if out == nil {
+			return nil
+		}
+		if !reflect.TypeOf(out).Comparable() {
+			return nil
+		}
+		switch state[out] {
+		case visiting:
+			return fmt.Errorf("cycle detected in engine graph at %q", out.Name())
+		case visited:
+			return nil
+		}
+		state[out] = visiting
+		switch v := out.(type) {
+		case *Chain:
+			if err := dfs(v.output); err != nil {
+				return err
+			}
+		case *FanOut:
+			for _, b := range v.branches {
+				if err := dfs(b); err != nil {
+					return err
+				}
+			}
+		}
+		state[out] = visited
+		return nil
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(chains)) {
+		if err := dfs(chains[name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collectFanOutLayers discovers every FanOut reachable from registered chains

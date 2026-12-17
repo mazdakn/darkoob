@@ -98,6 +98,10 @@ type FanOut struct {
 	started bool
 	wg      sync.WaitGroup
 
+	stopMu   sync.Mutex
+	stopCh   chan struct{}
+	stopping bool
+
 	packetsIn  atomic.Uint64
 	dispatched atomic.Uint64
 	dropped    atomic.Uint64
@@ -141,6 +145,11 @@ func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error))
 	if f.started {
 		return
 	}
+	f.stopMu.Lock()
+	f.stopCh = make(chan struct{})
+	f.stopping = false
+	f.stopMu.Unlock()
+
 	f.chans = make([]chan *packet.Packet, len(f.branches))
 	for i, branch := range f.branches {
 		ch := make(chan *packet.Packet, f.bufSize)
@@ -164,6 +173,13 @@ func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error))
 }
 
 func (f *FanOut) stop() {
+	f.stopMu.Lock()
+	if f.stopCh != nil && !f.stopping {
+		f.stopping = true
+		close(f.stopCh)
+	}
+	f.stopMu.Unlock()
+
 	f.mu.Lock()
 	if !f.started {
 		f.mu.Unlock()
@@ -189,14 +205,14 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	f.mu.RLock()
-	chans := f.chans
-	started := f.started
-	f.mu.RUnlock()
+	defer f.mu.RUnlock()
 
-	if !started {
+	if !f.started {
 		f.errors.Add(1)
 		return fmt.Errorf("fan-out %q: not started", f.name)
 	}
+	chans := f.chans
+	stopCh := f.stopCh
 
 	f.packetsIn.Add(1)
 
@@ -206,7 +222,7 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 			f.dropped.Add(1)
 			return nil
 		}
-		return f.enqueue(ctx, chans[idx], pkt)
+		return f.enqueue(ctx, chans[idx], stopCh, pkt)
 	}
 
 	// Broadcast mode: clone for each branch except the last so parallel
@@ -218,16 +234,19 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 		if i < last {
 			outPkt = pkt.Clone()
 		}
-		if err := f.enqueue(ctx, ch, outPkt); err != nil {
+		if err := f.enqueue(ctx, ch, stopCh, outPkt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, pkt *packet.Packet) error {
+func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet) error {
 	if f.backpressure == BackpressureDropNewest {
 		select {
+		case <-stopCh:
+			f.dropped.Add(1)
+			return context.Canceled
 		case ch <- pkt:
 			f.dispatched.Add(1)
 		default:
@@ -240,6 +259,9 @@ func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, pkt *packe
 	case ch <- pkt:
 		f.dispatched.Add(1)
 		return nil
+	case <-stopCh:
+		f.dropped.Add(1)
+		return context.Canceled
 	case <-ctx.Done():
 		f.dropped.Add(1)
 		return ctx.Err()

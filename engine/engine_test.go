@@ -628,3 +628,64 @@ type errOutput struct {
 
 func (e *errOutput) Name() string                               { return e.name }
 func (e *errOutput) Write(_ context.Context, _ *packet.Packet) error { return e.err }
+
+func TestEngineRejectsCyclicGraph(t *testing.T) {
+	c1, _ := engine.NewChain("c1")
+	fo, _ := engine.NewFanOut("fo", engine.WithBranches(c1))
+	_ = c1.SetOutput(fo)
+
+	eng := engine.New()
+	_ = eng.AddChain(c1)
+	_ = eng.Bind(&sliceInput{name: "in"}, "c1")
+
+	if err := eng.Start(context.Background()); err == nil {
+		_ = eng.Stop(context.Background())
+		t.Fatal("expected cycle detection error on Start")
+	}
+}
+
+func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
+	slowOut := &blockingOutput{name: "slow", release: make(chan struct{})}
+	fo, err := engine.NewFanOut("fo", engine.WithBranches(slowOut), engine.WithFanOutBufferSize(1))
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, _ := engine.NewChain("c", engine.WithOutput(fo))
+
+	eng := engine.New()
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 10 {
+				_ = fo.Write(context.Background(), &packet.Packet{Payload: []byte("x")})
+			}
+		})
+	}
+	time.Sleep(10 * time.Millisecond)
+	close(slowOut.release)
+	if err := eng.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	wg.Wait()
+}
+
+type blockingOutput struct {
+	name    string
+	release chan struct{}
+}
+
+func (b *blockingOutput) Name() string { return b.name }
+func (b *blockingOutput) Write(ctx context.Context, _ *packet.Packet) error {
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
