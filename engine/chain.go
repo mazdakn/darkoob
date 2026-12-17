@@ -128,7 +128,9 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 	for _, t := range c.transformers {
 		next, action, err := t.Process(ctx, cur)
 		if err != nil {
-			c.errors.Add(1)
+			if !isCtxDone(err) {
+				c.errors.Add(1)
+			}
 			return fmt.Errorf("chain %q transformer %q: %w", c.name, t.Name(), err)
 		}
 		if action == module.Drop || next == nil {
@@ -140,7 +142,9 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	if c.output != nil {
 		if err := c.output.Write(ctx, cur); err != nil {
-			c.errors.Add(1)
+			if !isCtxDone(err) {
+				c.errors.Add(1)
+			}
 			return fmt.Errorf("chain %q output %q: %w", c.name, c.output.Name(), err)
 		}
 	}

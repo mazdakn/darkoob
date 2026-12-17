@@ -273,7 +273,7 @@ func (e *Engine) Start(ctx context.Context) error {
 					return nil
 				}
 				if writeErr := chain.Write(emitCtx, pkt); writeErr != nil {
-					if !errors.Is(writeErr, context.Canceled) {
+					if !isCtxDone(writeErr) {
 						e.handleError(chain.Name(), writeErr)
 					}
 				}
@@ -302,7 +302,7 @@ func (e *Engine) Start(ctx context.Context) error {
 					continue
 				}
 				if writeErr := chain.Write(runCtx, pkt); writeErr != nil {
-					if !errors.Is(writeErr, context.Canceled) {
+					if !isCtxDone(writeErr) {
 						e.handleError(fmt.Sprintf("fanin:%s->%s", fiName, chain.Name()), writeErr)
 					}
 				}
@@ -355,12 +355,12 @@ func (e *Engine) Start(ctx context.Context) error {
 		reaperWG.Wait()
 
 		for _, c := range closers {
-			if err := c.Close(); err != nil && !errors.Is(err, context.Canceled) {
+			if err := c.Close(); err != nil && !isCtxDone(err) {
 				e.logger.Warn("error closing module", "err", err)
 			}
 		}
 		if e.flows != nil {
-			if err := e.flows.Close(); err != nil && !errors.Is(err, context.Canceled) {
+			if err := e.flows.Close(); err != nil && !isCtxDone(err) {
 				e.logger.Warn("error closing flow table", "err", err)
 			}
 		}
@@ -434,7 +434,7 @@ func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Pack
 		Dst:   pkt.Dst,
 	}, byteCount, pkt.Payload)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		if !isCtxDone(err) {
 			e.handleError("flows", err)
 		}
 		return false
@@ -447,8 +447,12 @@ func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Pack
 	return true
 }
 
+func isCtxDone(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx context.Context) {
-	if err == nil || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
+	if err == nil || isCtxDone(err) || runCtx.Err() != nil {
 		return
 	}
 	rs.fatalErrOnce.Do(func() {

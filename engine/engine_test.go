@@ -602,3 +602,29 @@ func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 		t.Fatal("expected error restarting Engine with closed flow table")
 	}
 }
+
+func TestChainDoesNotCountContextCancellationOrDeadlineAsErrors(t *testing.T) {
+	cancelOut := &errOutput{name: "cancel-out", err: context.Canceled}
+	deadlineOut := &errOutput{name: "deadline-out", err: context.DeadlineExceeded}
+
+	c1, _ := engine.NewChain("c1", engine.WithOutput(cancelOut))
+	c2, _ := engine.NewChain("c2", engine.WithOutput(deadlineOut))
+
+	if err := c1.Write(context.Background(), &packet.Packet{}); err == nil {
+		t.Fatal("expected error from cancelOut")
+	}
+	if err := c2.Write(context.Background(), &packet.Packet{}); err == nil {
+		t.Fatal("expected error from deadlineOut")
+	}
+	if c1.Stats().Errors != 0 || c2.Stats().Errors != 0 {
+		t.Fatalf("expected 0 chain errors on ctx done, got c1=%d c2=%d", c1.Stats().Errors, c2.Stats().Errors)
+	}
+}
+
+type errOutput struct {
+	name string
+	err  error
+}
+
+func (e *errOutput) Name() string                               { return e.name }
+func (e *errOutput) Write(_ context.Context, _ *packet.Packet) error { return e.err }
