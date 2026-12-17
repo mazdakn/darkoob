@@ -7,8 +7,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"slices"
+	"math"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
@@ -74,10 +75,29 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 
 	pkt.Src, pkt.Dst = pkt.Dst, pkt.Src
 	pkt.IngressIface, pkt.EgressIface = pkt.EgressIface, pkt.IngressIface
+	if pkt.Flow != nil {
+		switch pkt.Direction {
+		case flow.DirForward:
+			pkt.Direction = flow.DirReverse
+		case flow.DirReverse:
+			pkt.Direction = flow.DirForward
+		}
+	}
 	pkt.InvalidateCaptureRaw()
 
 	if len(e.prefix) > 0 {
-		pkt.SetPayload(slices.Concat(e.prefix, pkt.Payload))
+		oldLen := len(pkt.Payload)
+		buf := make([]byte, len(e.prefix)+oldLen)
+		copy(buf, e.prefix)
+		copy(buf[len(e.prefix):], pkt.Payload)
+		pkt.Payload = buf
+		newLen := len(buf)
+		if pkt.Size == 0 {
+			pkt.Size = uint32(min(uint64(newLen), math.MaxUint32))
+		} else {
+			adjusted := max(int64(pkt.Size)+int64(newLen-oldLen), int64(newLen))
+			pkt.Size = uint32(min(adjusted, math.MaxUint32))
+		}
 	}
 
 	return pkt, module.Continue, nil

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -109,6 +110,46 @@ func TestEchoWithPrefixAndName(t *testing.T) {
 	}
 	if string(out.Payload) != "echo:ping" || out.Size != 9 {
 		t.Errorf("payload=%q size=%d; want echo:ping, 9", out.Payload, out.Size)
+	}
+}
+
+func TestEchoFlipsFlowDirection(t *testing.T) {
+	e := mustNewEcho(t)
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("flow.NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	pkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("10.0.0.1:4000"),
+		packet.WithDstAddrPort("10.0.0.2:9000"),
+		packet.WithPayload([]byte("hi")),
+	)
+	f, dir, _, err := tbl.Track(context.Background(), flow.Tuple{
+		Proto: pkt.Proto,
+		Src:   pkt.Src,
+		Dst:   pkt.Dst,
+	}, len(pkt.Payload), pkt.Payload)
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	pkt.Flow = f
+	pkt.Direction = dir
+
+	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != module.Continue {
+		t.Fatalf("Process 1: act=%v err=%v", act, err)
+	}
+	if pkt.Direction != flow.DirReverse {
+		t.Fatalf("after first echo: Direction = %v; want reverse", pkt.Direction)
+	}
+
+	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != module.Continue {
+		t.Fatalf("Process 2: act=%v err=%v", act, err)
+	}
+	if pkt.Direction != flow.DirForward {
+		t.Fatalf("after second echo: Direction = %v; want forward", pkt.Direction)
 	}
 }
 
