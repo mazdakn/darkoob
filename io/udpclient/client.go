@@ -25,7 +25,7 @@ const (
 	defaultReadBufferSize  = 64 * 1024
 	defaultReplyBufferSize = 256
 	defaultSessionTimeout  = 60 * time.Second
-	defaultMaxSessions     = 4096
+	defaultMaxSessions     = 512
 )
 
 // Option configures a Client.
@@ -97,7 +97,7 @@ func WithSessionTimeout(d time.Duration) Option {
 }
 
 // WithMaxSessions caps the number of concurrent bidirectional UDP sessions
-// (and therefore upstream sockets and reader goroutines). Defaults to 4096.
+// (and therefore upstream sockets and reader goroutines). Defaults to 512.
 // Pass 0 to disable the limit.
 func WithMaxSessions(n int) Option {
 	return func(c *config) error {
@@ -191,12 +191,13 @@ type Client struct {
 	conn *net.UDPConn
 
 	// Bidirectional session state.
-	sessionsMu sync.Mutex
-	sessions   map[netip.AddrPort]*udpSession
-	closed     bool
-	replies    chan *packet.Packet
-	done       chan struct{}
-	sessionWG  sync.WaitGroup
+	sessionsMu    sync.Mutex
+	sessions      map[netip.AddrPort]*udpSession
+	closed        bool
+	reaperStarted bool
+	replies       chan *packet.Packet
+	done          chan struct{}
+	sessionWG     sync.WaitGroup
 
 	closeOnce sync.Once
 }
@@ -367,6 +368,18 @@ func (c *Client) resolveTarget(pkt *packet.Packet) (netip.AddrPort, error) {
 	return netip.AddrPort{}, fmt.Errorf("udpclient %q: no valid destination address", c.name)
 }
 
+func (c *Client) evictExpiredLocked() []*udpSession {
+	cutoff := time.Now().Add(-c.sessionTimeout).UnixNano()
+	var expired []*udpSession
+	for addr, sess := range c.sessions {
+		if sess.lastActive.Load() < cutoff {
+			expired = append(expired, sess)
+			delete(c.sessions, addr)
+		}
+	}
+	return expired
+}
+
 func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, error) {
 	c.sessionsMu.Lock()
 	if c.closed {
@@ -378,11 +391,21 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 		sess.touch()
 		return sess, nil
 	}
+	var expired []*udpSession
 	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
-		c.sessionsMu.Unlock()
-		return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+		expired = c.evictExpiredLocked()
+		if len(c.sessions) >= c.maxSessions {
+			c.sessionsMu.Unlock()
+			for _, s := range expired {
+				s.close()
+			}
+			return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+		}
 	}
 	c.sessionsMu.Unlock()
+	for _, s := range expired {
+		s.close()
+	}
 
 	upstreamConn, err := net.ListenUDP("udp", nil)
 	if err != nil {
@@ -408,17 +431,31 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 		existing.touch()
 		return existing, nil
 	}
+	var expired2 []*udpSession
 	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
-		c.sessionsMu.Unlock()
-		sess.close()
-		return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+		expired2 = c.evictExpiredLocked()
+		if len(c.sessions) >= c.maxSessions {
+			c.sessionsMu.Unlock()
+			sess.close()
+			for _, s := range expired2 {
+				s.close()
+			}
+			return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+		}
 	}
 	c.sessions[clientAddr] = sess
+	if !c.reaperStarted {
+		c.reaperStarted = true
+		c.sessionWG.Go(c.reapIdleSessions)
+	}
 	c.sessionWG.Go(func() {
 		defer c.removeSession(sess)
 		c.readUpstreamLoop(sess)
 	})
 	c.sessionsMu.Unlock()
+	for _, s := range expired2 {
+		s.close()
+	}
 
 	return sess, nil
 }
@@ -471,28 +508,18 @@ func (c *Client) readUpstreamLoop(sess *udpSession) {
 	}
 }
 
-func (c *Client) reapIdleSessions(ctx context.Context) {
+func (c *Client) reapIdleSessions() {
 	interval := max(c.sessionTimeout/2, 20*time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case <-c.done:
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-c.sessionTimeout).UnixNano()
-			var expired []*udpSession
-
 			c.sessionsMu.Lock()
-			for addr, sess := range c.sessions {
-				if sess.lastActive.Load() < cutoff {
-					expired = append(expired, sess)
-					delete(c.sessions, addr)
-				}
-			}
+			expired := c.evictExpiredLocked()
 			c.sessionsMu.Unlock()
 
 			for _, sess := range expired {
@@ -517,12 +544,6 @@ func (r *replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("udpclient %q: emit function must not be nil", r.client.name)
 	}
-
-	var reaperWG sync.WaitGroup
-	reaperWG.Go(func() {
-		r.client.reapIdleSessions(ctx)
-	})
-	defer reaperWG.Wait()
 
 	for {
 		select {

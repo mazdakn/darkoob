@@ -247,3 +247,55 @@ func TestClientMaxSessionsAndReapUnblocksFullReplies(t *testing.T) {
 		t.Fatal("timed out waiting for ReplyInput.Run")
 	}
 }
+
+func TestClientReapsSessionsWithoutReplyInputAndEvictsOnDemand(t *testing.T) {
+	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	// Bidirectional client WITHOUT starting ReplyInput().Run().
+	client, err := udpclient.New(
+		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
+		udpclient.WithBidirectional(true),
+		udpclient.WithSessionTimeout(60*time.Millisecond),
+		udpclient.WithMaxSessions(1),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	sendFrom := func(ap string) error {
+		return client.Write(context.Background(), &packet.Packet{
+			Src:     netip.MustParseAddrPort(ap),
+			Proto:   proto.UDP,
+			Payload: []byte("ping"),
+			Size:    4,
+		})
+	}
+
+	if err := sendFrom("127.0.0.1:42001"); err != nil {
+		t.Fatalf("first session write: %v", err)
+	}
+	if err := sendFrom("127.0.0.1:42002"); err == nil {
+		t.Fatal("expected max_sessions rejection while first session is active")
+	}
+
+	// Wait past sessionTimeout; even without ReplyInput running, background
+	// reaper and/or on-demand eviction must clear the expired session.
+	time.Sleep(80 * time.Millisecond)
+	if err := sendFrom("127.0.0.1:42002"); err != nil {
+		t.Fatalf("expected expired session to be evicted on demand, got: %v", err)
+	}
+
+	// Background reaper must also reclaim the new session cleanly without ReplyInput.
+	deadline := time.Now().Add(2 * time.Second)
+	for client.SessionCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if client.SessionCount() != 0 {
+		t.Fatalf("SessionCount = %d; want 0 (reaped without ReplyInput)", client.SessionCount())
+	}
+}
