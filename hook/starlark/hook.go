@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -19,6 +20,7 @@ const (
 	maxAllowedSteps        = uint64(10_000_000)
 	defaultCompileMaxSteps = uint64(1_000_000)
 	maxBuiltinBytes        = 256 * 1024
+	maxHookScriptBytes     = 4 << 20
 )
 
 // Option configures a Starlark Hook.
@@ -149,9 +151,26 @@ func New(opts ...Option) (*Hook, error) {
 	filename := o.name + ".star"
 	var src any = o.code
 	if o.file != "" {
-		data, err := os.ReadFile(o.file)
+		f, err := os.Open(o.file)
 		if err != nil {
 			return nil, fmt.Errorf("starlark hook %q: read file %q: %w", o.name, o.file, err)
+		}
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("starlark hook %q: stat file %q: %w", o.name, o.file, statErr)
+		}
+		if !info.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, fmt.Errorf("starlark hook %q: %q is not a regular file", o.name, o.file)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, maxHookScriptBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("starlark hook %q: read file %q: %w", o.name, o.file, readErr)
+		}
+		if int64(len(data)) > maxHookScriptBytes {
+			return nil, fmt.Errorf("starlark hook %q: file %q exceeds maximum size (%d bytes)", o.name, o.file, maxHookScriptBytes)
 		}
 		filename = o.file
 		src = data

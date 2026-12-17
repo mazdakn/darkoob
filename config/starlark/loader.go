@@ -3,6 +3,7 @@ package starlark
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"os"
@@ -18,7 +19,33 @@ import (
 	"github.com/mazdakn/darkoob/internal/starutil"
 )
 
-const defaultMaxSteps uint64 = 1_000_000
+const (
+	defaultMaxSteps uint64 = 1_000_000
+	maxScriptBytes  int64  = 4 << 20
+)
+
+func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%q exceeds maximum script size (%d bytes)", path, maxBytes)
+	}
+	return data, nil
+}
 
 // Option configures Starlark script evaluation.
 type Option func(*loadOptions)
@@ -61,7 +88,7 @@ func WithPrint(fn func(msg string)) Option {
 // LoadFile reads and evaluates a Starlark pipeline script from disk, enabling
 // sandboxed load(...) statements relative to the script's directory.
 func LoadFile(path string, opts ...Option) (*config.Spec, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRegularFileLimited(path, maxScriptBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read starlark config %q: %w", path, err)
 	}
@@ -91,6 +118,15 @@ func Load(filename string, src any, opts ...Option) (*config.Spec, error) {
 		vars:    lo.vars,
 		loadDir: lo.loadDir,
 		cache:   make(map[string]*loadCacheEntry),
+	}
+	if lo.loadDir != "" && filename != "" {
+		entryPath := filename
+		if !filepath.IsAbs(entryPath) {
+			entryPath = filepath.Join(lo.loadDir, entryPath)
+		}
+		if resolved, err := evalSymlinksAllowMissing(filepath.Clean(entryPath)); err == nil {
+			env.cache[resolved] = nil
+		}
 	}
 
 	thread := &starlark.Thread{
@@ -147,7 +183,7 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 	// Mark in-progress to detect cyclic loads.
 	e.cache[target] = nil
 
-	data, err := os.ReadFile(target)
+	data, err := readRegularFileLimited(target, maxScriptBytes)
 	if err != nil {
 		e.cache[target] = &loadCacheEntry{err: err}
 		return nil, err
@@ -1020,9 +1056,25 @@ func unpackRouteList(v starlark.Value) ([]config.RouteSpec, error) {
 			if err != nil {
 				return config.RouteSpec{}, err
 			}
-			name, _ := m["name"].(string)
+			var name string
+			if rawName, hasName := m["name"]; hasName && rawName != nil {
+				s, ok := rawName.(string)
+				if !ok {
+					return config.RouteSpec{}, fmt.Errorf("route dict \"name\" must be a string, got %T", rawName)
+				}
+				name = s
+			}
 			var match map[string]any
-			if nested, ok := m["match"].(map[string]any); ok {
+			if rawMatch, hasMatch := m["match"]; hasMatch && rawMatch != nil {
+				nested, ok := rawMatch.(map[string]any)
+				if !ok {
+					return config.RouteSpec{}, fmt.Errorf("route dict \"match\" must be a dict, got %T", rawMatch)
+				}
+				for k := range m {
+					if k != "to" && k != "name" && k != "match" {
+						return config.RouteSpec{}, fmt.Errorf("route dict cannot mix \"match\" with top-level key %q", k)
+					}
+				}
 				match = nested
 			} else {
 				match = make(map[string]any)

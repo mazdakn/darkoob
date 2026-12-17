@@ -998,3 +998,43 @@ func TestFlowsDurationGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestLoaderSelfLoadCycleAndStrictRouteDicts(t *testing.T) {
+	// Self-load of entry script must fail with a cycle error on the first load.
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "main.star")
+	selfLoad := `
+load("main.star", "x")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	if err := os.WriteFile(mainPath, []byte(selfLoad), 0o600); err != nil {
+		t.Fatalf("write main.star: %v", err)
+	}
+	if _, err := darkoobstarlark.LoadFile(mainPath); err == nil || !strings.Contains(err.Error(), "cycle in load graph") {
+		t.Fatalf("expected cycle in load graph error, got %v", err)
+	}
+
+	// Route dict with non-dict "match", non-string "name", or mixed keys must fail.
+	badRoutes := []struct {
+		name  string
+		route string
+	}{
+		{"bad match type", `{"to": out, "match": "not-a-dict"}`},
+		{"bad name type", `{"to": out, "name": 123, "proto": "udp"}`},
+		{"mixed match and top-level", `{"to": out, "match": {"proto": "udp"}, "dst_port": 53}`},
+	}
+	for _, tc := range badRoutes {
+		t.Run(tc.name, func(t *testing.T) {
+			script := `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+out = io.file("out")
+r = fanout("router", routes = [` + tc.route + `])
+chain("c", input = srv, output = r)
+`
+			if _, err := darkoobstarlark.Load("bad_route.star", script); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
