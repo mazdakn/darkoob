@@ -215,9 +215,19 @@ func TestExtractRawIP(t *testing.T) {
 		t.Fatalf("ExtractRawIP(Payload v6) = (%v, %v), want raw6", got, err)
 	}
 
-	// Rejects non-IP payloads.
-	if _, err := netutil.ExtractRawIP(&packet.Packet{Payload: []byte("plain text")}); err == nil {
-		t.Fatal("expected error for non-IP payload")
+	// Rejects non-IP payloads, including ASCII payloads whose first nibble is 4 or 6.
+	for _, bad := range [][]byte{
+		[]byte("plain text"),
+		[]byte("GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+		[]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+		[]byte("hello world this is a long ascii string over forty bytes!!"),
+		{0x43, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // IPv4 IHL < 20
+		{0x45, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // IPv4 totLen < IHL
+		{0x45, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // IPv4 totLen > len
+	} {
+		if _, err := netutil.ExtractRawIP(&packet.Packet{Payload: bad}); err == nil {
+			t.Fatalf("expected error for non-IP/malformed payload %q", bad)
+		}
 	}
 
 	// Synthesizes Raw IPv4+UDP when MetaCaptureRaw is absent on a decoded UDP

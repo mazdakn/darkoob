@@ -206,9 +206,21 @@ func isRawIP(b []byte) bool {
 	}
 	switch b[0] >> 4 {
 	case 4:
-		return len(b) >= ipv4MinHeaderLen
+		if len(b) < ipv4MinHeaderLen {
+			return false
+		}
+		ihl := int(b[0]&0x0f) * 4
+		if ihl < ipv4MinHeaderLen || ihl > len(b) {
+			return false
+		}
+		totLen := int(binary.BigEndian.Uint16(b[2:4]))
+		return totLen >= ihl && totLen <= len(b)
 	case 6:
-		return len(b) >= ipv6HeaderLen
+		if len(b) < ipv6HeaderLen {
+			return false
+		}
+		payloadLen := int(binary.BigEndian.Uint16(b[4:6]))
+		return ipv6HeaderLen+payloadLen <= len(b)
 	default:
 		return false
 	}
