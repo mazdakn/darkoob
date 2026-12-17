@@ -5,8 +5,10 @@ package starlark
 import (
 	"fmt"
 	"hash/fnv"
+	"strings"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/internal/starutil"
@@ -28,8 +30,9 @@ type endpointHandle struct {
 }
 
 var (
-	_ starlark.Value    = (*endpointHandle)(nil)
-	_ starlark.HasAttrs = (*endpointHandle)(nil)
+	_ starlark.Value      = (*endpointHandle)(nil)
+	_ starlark.HasAttrs   = (*endpointHandle)(nil)
+	_ starlark.Comparable = (*endpointHandle)(nil)
 )
 
 func (e *endpointHandle) String() string        { return e.ref.String() }
@@ -37,6 +40,19 @@ func (e *endpointHandle) Type() string          { return "endpoint" }
 func (e *endpointHandle) Freeze()               {}
 func (e *endpointHandle) Truth() starlark.Bool  { return starlark.True }
 func (e *endpointHandle) Hash() (uint32, error) { return hashString(string(e.kind) + ":" + e.ref.String()), nil }
+
+func (e *endpointHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
+	other := y.(*endpointHandle)
+	eq := e.kind == other.kind && e.ref == other.ref
+	switch op {
+	case syntax.EQL:
+		return eq, nil
+	case syntax.NEQ:
+		return !eq, nil
+	default:
+		return false, fmt.Errorf("endpoint does not support %s", op)
+	}
+}
 
 func (e *endpointHandle) Attr(name string) (starlark.Value, error) {
 	if name == "name" {
@@ -64,7 +80,10 @@ func (e *endpointHandle) Attr(name string) (starlark.Value, error) {
 }
 
 func (e *endpointHandle) AttrNames() []string {
-	if e.kind == kindIO && e.ref.Port == "" {
+	if e.kind != kindIO {
+		return []string{"name"}
+	}
+	if e.ref.Port == "" {
 		return []string{"name", "port", "reply"}
 	}
 	return []string{"name", "port"}
@@ -77,6 +96,9 @@ func (e *endpointHandle) portMethod(_ *starlark.Thread, _ *starlark.Builtin, arg
 	}
 	if portName == "" {
 		return nil, fmt.Errorf("port name must not be empty")
+	}
+	if strings.Contains(portName, ".") {
+		return nil, fmt.Errorf("port name %q must not contain '.'", portName)
 	}
 	return &endpointHandle{
 		ref:  config.EndpointRef{Module: e.ref.Module, Port: portName},
@@ -91,7 +113,10 @@ type moduleRefHandle struct {
 	ref  config.ModuleRef
 }
 
-var _ starlark.Value = (*moduleRefHandle)(nil)
+var (
+	_ starlark.Value      = (*moduleRefHandle)(nil)
+	_ starlark.Comparable = (*moduleRefHandle)(nil)
+)
 
 func (m *moduleRefHandle) String() string {
 	if m.ref.Inline != nil {
@@ -107,6 +132,24 @@ func (m *moduleRefHandle) Hash() (uint32, error) {
 		return 0, fmt.Errorf("unhashable type: inline %s", m.kind)
 	}
 	return hashString(m.kind + ":" + m.ref.Ref), nil
+}
+
+func (m *moduleRefHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
+	other := y.(*moduleRefHandle)
+	var eq bool
+	if m.ref.Inline == nil && other.ref.Inline == nil {
+		eq = m.kind == other.kind && m.ref.Ref == other.ref.Ref
+	} else {
+		eq = m == other
+	}
+	switch op {
+	case syntax.EQL:
+		return eq, nil
+	case syntax.NEQ:
+		return !eq, nil
+	default:
+		return false, fmt.Errorf("%s does not support %s", m.kind, op)
+	}
 }
 
 // routeHandle represents a single route entry created by route(...) for a

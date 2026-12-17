@@ -1038,3 +1038,38 @@ chain("c", input = srv, output = r)
 		})
 	}
 }
+
+func TestEndpointHandleEqualityAttrsAndPortValidation(t *testing.T) {
+	script := `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+out = io.file("out")
+fo = fanout("tee", branches = [out])
+ch = chain("c", input = srv, output = fo)
+
+if srv.reply != srv.reply:
+    fail("expected srv.reply == srv.reply")
+if srv.reply != srv.port("reply"):
+    fail("expected srv.reply == srv.port('reply')")
+if srv == srv.reply:
+    fail("expected srv != srv.reply")
+if "port" in dir(fo):
+    fail("fanout should not expose 'port' in dir()")
+if "port" in dir(ch):
+    fail("chain should not expose 'port' in dir()")
+d = {srv.reply: "ok"}
+if d[srv.port("reply")] != "ok":
+    fail("expected endpoint dict lookup to match by value")
+`
+	if _, err := darkoobstarlark.Load("ep_sem.star", script); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// Port name containing '.' must be rejected.
+	badPort := `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv.port("bad.port"))
+`
+	if _, err := darkoobstarlark.Load("bad_port.star", badPort); err == nil {
+		t.Fatal("expected error for port name containing '.'")
+	}
+}
