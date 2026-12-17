@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
@@ -154,15 +155,16 @@ func WithFlowTable(tbl *flow.Table) Option {
 }
 
 type udpSession struct {
-	clientAddr   netip.AddrPort
-	upstreamConn *net.UDPConn
-	lastActive   atomic.Int64
-	closed       chan struct{}
-	closeOnce    sync.Once
+	clientAddr     netip.AddrPort
+	expectedRemote netip.AddrPort
+	upstreamConn   *net.UDPConn
+	lastActive     atomic.Int64 // monotonic nanoseconds since Client.epoch
+	closed         chan struct{}
+	closeOnce      sync.Once
 }
 
-func (s *udpSession) touch() {
-	s.lastActive.Store(time.Now().UnixNano())
+func (s *udpSession) touch(epoch time.Time) {
+	s.lastActive.Store(int64(time.Since(epoch)))
 }
 
 func (s *udpSession) close() {
@@ -186,6 +188,7 @@ type Client struct {
 	readBuf        int
 	flows          *flow.Table
 	logger         *slog.Logger
+	epoch          time.Time
 
 	// Stateless mode socket.
 	conn *net.UDPConn
@@ -247,6 +250,7 @@ func New(opts ...Option) (*Client, error) {
 		readBuf:        cfg.readBuf,
 		flows:          cfg.flows,
 		logger:         cfg.logger,
+		epoch:          time.Now(),
 		done:           make(chan struct{}),
 	}
 
@@ -254,7 +258,11 @@ func New(opts ...Option) (*Client, error) {
 		c.sessions = make(map[netip.AddrPort]*udpSession)
 		c.replies = make(chan *packet.Packet, cfg.replyBuf)
 	} else {
-		conn, err := net.ListenUDP("udp", nil)
+		network := "udp"
+		if remoteAP.IsValid() && !cfg.usePacketDst {
+			network = udpNetworkForAddr(remoteAP)
+		}
+		conn, err := net.ListenUDP(network, nil)
 		if err != nil {
 			return nil, fmt.Errorf("open udp client socket: %w", err)
 		}
@@ -290,7 +298,7 @@ func (c *Client) Write(_ context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.getOrCreateSession(clientAddr)
+	sess, err := c.getOrCreateSession(clientAddr, target)
 	if err != nil {
 		return err
 	}
@@ -368,8 +376,32 @@ func (c *Client) resolveTarget(pkt *packet.Packet) (netip.AddrPort, error) {
 	return netip.AddrPort{}, fmt.Errorf("udpclient %q: no valid destination address", c.name)
 }
 
+func udpNetworkForAddr(ap netip.AddrPort) string {
+	if ap.IsValid() {
+		if ap.Addr().Is4() {
+			return "udp4"
+		}
+		if ap.Addr().Is6() {
+			return "udp6"
+		}
+	}
+	return "udp"
+}
+
+func isTransientReadErr(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EMSGSIZE) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH)
+}
+
 func (c *Client) evictExpiredLocked() []*udpSession {
-	cutoff := time.Now().Add(-c.sessionTimeout).UnixNano()
+	cutoff := int64(time.Since(c.epoch) - c.sessionTimeout)
 	var expired []*udpSession
 	for addr, sess := range c.sessions {
 		if sess.lastActive.Load() < cutoff {
@@ -380,7 +412,7 @@ func (c *Client) evictExpiredLocked() []*udpSession {
 	return expired
 }
 
-func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, error) {
+func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSession, error) {
 	c.sessionsMu.Lock()
 	if c.closed {
 		c.sessionsMu.Unlock()
@@ -388,7 +420,7 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 	}
 	if sess, ok := c.sessions[clientAddr]; ok {
 		c.sessionsMu.Unlock()
-		sess.touch()
+		sess.touch(c.epoch)
 		return sess, nil
 	}
 	var expired []*udpSession
@@ -407,17 +439,24 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 		s.close()
 	}
 
-	upstreamConn, err := net.ListenUDP("udp", nil)
+	network := "udp"
+	var expectedRemote netip.AddrPort
+	if !c.usePacketDst && target.IsValid() {
+		network = udpNetworkForAddr(target)
+		expectedRemote = target
+	}
+	upstreamConn, err := net.ListenUDP(network, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
 	}
 
 	sess := &udpSession{
-		clientAddr:   clientAddr,
-		upstreamConn: upstreamConn,
-		closed:       make(chan struct{}),
+		clientAddr:     clientAddr,
+		expectedRemote: expectedRemote,
+		upstreamConn:   upstreamConn,
+		closed:         make(chan struct{}),
 	}
-	sess.touch()
+	sess.touch(c.epoch)
 
 	c.sessionsMu.Lock()
 	if c.closed {
@@ -428,7 +467,7 @@ func (c *Client) getOrCreateSession(clientAddr netip.AddrPort) (*udpSession, err
 	if existing, ok := c.sessions[clientAddr]; ok {
 		c.sessionsMu.Unlock()
 		sess.close()
-		existing.touch()
+		existing.touch(c.epoch)
 		return existing, nil
 	}
 	var expired2 []*udpSession
@@ -478,20 +517,31 @@ func (c *Client) readUpstreamLoop(sess *udpSession) {
 				return
 			}
 			select {
+			case <-sess.closed:
+				return
 			case <-c.done:
 				return
 			default:
+			}
+			if isTransientReadErr(err) {
+				c.logger.Debug("udpclient transient upstream read error", "module", c.name, "client", sess.clientAddr, "err", err)
+				continue
 			}
 			c.logger.Error("udpclient upstream read error", "module", c.name, "client", sess.clientAddr, "err", err)
 			return
 		}
 
-		sess.touch()
+		remote := netutil.NormalizeAddrPort(remoteAddr)
+		if sess.expectedRemote.IsValid() && remote != sess.expectedRemote {
+			continue
+		}
+
+		sess.touch(c.epoch)
 		payload := make([]byte, n)
 		copy(payload, buf[:n])
 
 		pkt := &packet.Packet{
-			Src:     netutil.NormalizeAddrPort(remoteAddr),
+			Src:     remote,
 			Dst:     sess.clientAddr,
 			Proto:   proto.UDP,
 			Payload: payload,

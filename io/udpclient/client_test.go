@@ -299,3 +299,75 @@ func TestClientReapsSessionsWithoutReplyInputAndEvictsOnDemand(t *testing.T) {
 		t.Fatalf("SessionCount = %d; want 0 (reaped without ReplyInput)", client.SessionCount())
 	}
 }
+
+func TestClientDropsSpoofedUpstreamReplies(t *testing.T) {
+	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	spoofer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP spoofer: %v", err)
+	}
+	defer func() { _ = spoofer.Close() }()
+
+	client, err := udpclient.New(
+		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
+		udpclient.WithBidirectional(true),
+	)
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replies := make(chan string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.ReplyInput().Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			replies <- string(pkt.Payload)
+			return nil
+		})
+	}()
+
+	if err := client.Write(ctx, &packet.Packet{
+		Src:     netip.MustParseAddrPort("127.0.0.1:43001"),
+		Proto:   proto.UDP,
+		Payload: []byte("hello"),
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	buf := make([]byte, 64)
+	_ = upstream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, sessAddr, err := upstream.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("upstream read: %v", err)
+	}
+
+	// Spoofer sends a datagram to the session's ephemeral port; it must be dropped.
+	if _, err := spoofer.WriteToUDPAddrPort([]byte("spoofed"), sessAddr); err != nil {
+		t.Fatalf("spoofer write: %v", err)
+	}
+	// Legitimate upstream sends its reply.
+	if _, err := upstream.WriteToUDPAddrPort([]byte("legit"), sessAddr); err != nil {
+		t.Fatalf("upstream reply: %v", err)
+	}
+
+	select {
+	case got := <-replies:
+		if got != "legit" {
+			t.Fatalf("received reply = %q; want legit (spoofed packet leaked)", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for legitimate reply")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("ReplyInput.Run: %v", err)
+	}
+}
