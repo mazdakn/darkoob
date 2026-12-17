@@ -21,9 +21,16 @@ import (
 )
 
 const (
-	defaultInterface = "any"
-	defaultSnapLen   = 65535
+	defaultInterface     = "any"
+	defaultSnapLen       = 65535
+	ifaceCacheTTL        = 30 * time.Second
+	maxIfaceCacheEntries = 256
 )
+
+type ifaceCacheEntry struct {
+	name      string
+	expiresAt time.Time
+}
 
 // LinkTypeRaw is the libpcap LINKTYPE/DLT value for Raw IP (IPv4/IPv6 without
 // link-layer headers), matching AF_PACKET SOCK_DGRAM captures.
@@ -114,7 +121,7 @@ type Capture struct {
 	src        packetSource
 
 	ifaceCacheMu sync.Mutex
-	ifaceCache   map[int]string
+	ifaceCache   map[int]ifaceCacheEntry
 	closeOnce    sync.Once
 }
 
@@ -157,7 +164,7 @@ func New(opts ...Option) (*Capture, error) {
 		maxPackets: cfg.maxPackets,
 		logger:     cfg.logger,
 		src:        src,
-		ifaceCache: make(map[int]string),
+		ifaceCache: make(map[int]ifaceCacheEntry),
 	}, nil
 }
 
@@ -248,15 +255,34 @@ func (c *Capture) resolveIface(ifIndex int) string {
 	if ifIndex <= 0 {
 		return ""
 	}
+	now := time.Now()
 	c.ifaceCacheMu.Lock()
-	defer c.ifaceCacheMu.Unlock()
-	if name, ok := c.ifaceCache[ifIndex]; ok {
-		return name
+	if entry, ok := c.ifaceCache[ifIndex]; ok && now.Before(entry.expiresAt) {
+		c.ifaceCacheMu.Unlock()
+		return entry.name
 	}
+	c.ifaceCacheMu.Unlock()
+
 	iface, err := net.InterfaceByIndex(ifIndex)
 	if err != nil {
 		return ""
 	}
-	c.ifaceCache[ifIndex] = iface.Name
+
+	c.ifaceCacheMu.Lock()
+	if len(c.ifaceCache) >= maxIfaceCacheEntries {
+		for k, v := range c.ifaceCache {
+			if !now.Before(v.expiresAt) {
+				delete(c.ifaceCache, k)
+			}
+		}
+		if len(c.ifaceCache) >= maxIfaceCacheEntries {
+			clear(c.ifaceCache)
+		}
+	}
+	c.ifaceCache[ifIndex] = ifaceCacheEntry{
+		name:      iface.Name,
+		expiresAt: now.Add(ifaceCacheTTL),
+	}
+	c.ifaceCacheMu.Unlock()
 	return iface.Name
 }

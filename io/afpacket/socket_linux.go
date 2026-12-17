@@ -39,7 +39,13 @@ func openSocket(iface string) (packetSource, error) {
 	}
 
 	protoAll := htons(unix.ETH_P_ALL)
-	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, int(protoAll))
+	openProto := int(protoAll)
+	if ifIndex > 0 {
+		// Open with protocol 0 before binding to a specific interface so frames
+		// from other interfaces are not queued prior to unix.Bind.
+		openProto = 0
+	}
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, openProto)
 	if err != nil {
 		return nil, fmt.Errorf("open AF_PACKET SOCK_DGRAM: %w", err)
 	}

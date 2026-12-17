@@ -473,3 +473,32 @@ func TestCaptureRunCancellationAndFatalError(t *testing.T) {
 		}
 	})
 }
+
+func TestCaptureIfaceCacheBoundsAndExpiry(t *testing.T) {
+	capIn, err := New(withSource(newMockSource()))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = capIn.Close() }()
+
+	// Pre-populate beyond maxIfaceCacheEntries with expired entries; resolving
+	// loopback (ifindex 1) must evict stale entries and stay within bounds.
+	past := time.Now().Add(-time.Minute)
+	capIn.ifaceCacheMu.Lock()
+	for i := 1000; i < 1000+maxIfaceCacheEntries; i++ {
+		capIn.ifaceCache[i] = ifaceCacheEntry{name: "stale", expiresAt: past}
+	}
+	capIn.ifaceCacheMu.Unlock()
+
+	_ = capIn.resolveIface(1)
+
+	capIn.ifaceCacheMu.Lock()
+	n := len(capIn.ifaceCache)
+	capIn.ifaceCacheMu.Unlock()
+	if n > maxIfaceCacheEntries {
+		t.Fatalf("ifaceCache size = %d; exceeded max %d", n, maxIfaceCacheEntries)
+	}
+	if n > 1 {
+		t.Fatalf("expected stale ifaceCache entries to be purged, got %d remaining", n)
+	}
+}
