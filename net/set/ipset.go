@@ -6,14 +6,22 @@ import (
 	"slices"
 )
 
+func normalizePrefix(p netip.Prefix) netip.Prefix {
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
+	}
+	return p.Masked()
+}
+
 // parseCIDROrIP parses a string representing a CIDR block (e.g. "10.0.0.0/8")
 // or a single IP address (e.g. "10.0.0.1"), returning a canonical netip.Prefix
 // representing the network or host subnet (/32 for IPv4, /128 for IPv6).
 func parseCIDROrIP(v string) (netip.Prefix, error) {
 	if prefix, err := netip.ParsePrefix(v); err == nil {
-		return prefix.Masked(), nil
+		return normalizePrefix(prefix), nil
 	}
 	if addr, err := netip.ParseAddr(v); err == nil {
+		addr = addr.Unmap()
 		return netip.PrefixFrom(addr, addr.BitLen()), nil
 	}
 	return netip.Prefix{}, fmt.Errorf("invalid IP/CIDR %q", v)
@@ -40,12 +48,13 @@ func toPrefix(v any) (netip.Prefix, error) {
 		if !val.IsValid() {
 			return netip.Prefix{}, fmt.Errorf("IPSet.Add: netip.Prefix must be valid")
 		}
-		return val.Masked(), nil
+		return normalizePrefix(val), nil
 	case netip.Addr:
 		if !val.IsValid() {
 			return netip.Prefix{}, fmt.Errorf("IPSet.Add: netip.Addr must be valid")
 		}
-		return netip.PrefixFrom(val, val.BitLen()), nil
+		addr := val.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), nil
 	case string:
 		parsed, err := parseCIDROrIP(val)
 		if err != nil {
@@ -77,6 +86,7 @@ func (s *IPSet) Add(v any) error {
 
 // Match reports whether ip is contained in any address or network in the set.
 func (s *IPSet) Match(ip netip.Addr) bool {
+	ip = ip.Unmap()
 	if s.exists(ip) {
 		return true
 	}

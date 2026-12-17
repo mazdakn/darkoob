@@ -57,3 +57,29 @@ func TestIPPortSetAddInvalid(t *testing.T) {
 		t.Fatal("s.Add(42) expected error, got nil")
 	}
 }
+
+func TestIPPortSetUnmapsIPv4MappedIPv6(t *testing.T) {
+	s := NewIPPortSet()
+	if err := s.Add("10.0.0.0/8,80-90"); err != nil {
+		t.Fatalf("Add CIDR+range: %v", err)
+	}
+	if err := s.Add("192.168.1.5:443"); err != nil {
+		t.Fatalf("Add exact: %v", err)
+	}
+	if err := s.Add("[::ffff:198.51.100.7]:53"); err != nil {
+		t.Fatalf("Add mapped exact: %v", err)
+	}
+
+	for _, raw := range []string{
+		"[::ffff:10.1.2.3]:85",
+		"[::ffff:192.168.1.5]:443",
+		"198.51.100.7:53",
+	} {
+		if !s.Match(netip.MustParseAddrPort(raw)) {
+			t.Errorf("expected IPPortSet to match %q", raw)
+		}
+	}
+	if s.Match(netip.MustParseAddrPort("[::ffff:192.168.1.5]:444")) {
+		t.Errorf("unexpected match for wrong port")
+	}
+}

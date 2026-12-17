@@ -223,3 +223,34 @@ func TestParseCIDROrIP(t *testing.T) {
 		}
 	})
 }
+
+func TestIPSetUnmapsIPv4MappedIPv6(t *testing.T) {
+	s := NewIPSet()
+	if err := s.Add("10.0.0.0/8"); err != nil {
+		t.Fatalf("Add CIDR: %v", err)
+	}
+	if err := s.Add("192.168.1.5"); err != nil {
+		t.Fatalf("Add single IP: %v", err)
+	}
+	if err := s.Add("::ffff:172.16.0.0/112"); err != nil {
+		t.Fatalf("Add mapped CIDR: %v", err)
+	}
+	if err := s.Add("::ffff:198.51.100.7"); err != nil {
+		t.Fatalf("Add mapped single IP: %v", err)
+	}
+
+	for _, raw := range []string{
+		"::ffff:10.1.2.3",
+		"::ffff:192.168.1.5",
+		"172.16.9.9",
+		"::ffff:172.16.9.9",
+		"198.51.100.7",
+	} {
+		if !s.Match(netip.MustParseAddr(raw)) {
+			t.Errorf("expected IPSet to match %q", raw)
+		}
+	}
+	if s.Match(netip.MustParseAddr("::ffff:203.0.113.1")) {
+		t.Errorf("unexpected match for ::ffff:203.0.113.1")
+	}
+}

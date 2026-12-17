@@ -15,7 +15,7 @@ type ipPortMember struct {
 }
 
 func exactIPPortMember(ap netip.AddrPort) ipPortMember {
-	addr := ap.Addr()
+	addr := ap.Addr().Unmap()
 	p := ap.Port()
 	return ipPortMember{
 		net:   netip.PrefixFrom(addr, addr.BitLen()),
@@ -84,11 +84,11 @@ func toIPPortMember(v any) (ipPortMember, error) {
 
 // Match reports whether ap is contained in the set.
 func (s *IPPortSet) Match(ap netip.AddrPort) bool {
-	if s.exists(ap) {
+	ip := ap.Addr().Unmap()
+	p := ap.Port()
+	if s.exists(netip.AddrPortFrom(ip, p)) {
 		return true
 	}
-	ip := ap.Addr()
-	p := ap.Port()
 	for _, member := range s.members {
 		if member.net.Contains(ip) && member.ports.contains(p) {
 			return true
