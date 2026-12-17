@@ -95,9 +95,13 @@ type Event struct {
 	module          string
 	fields          map[string]any
 	meta            map[string]any
+	metaSet         map[string]any
+	metaDel         map[string]struct{}
 	changedKeys     []string
 	flowInfo        *FlowInfo
 	flowMeta        map[string]any
+	flowMetaSet     map[string]any
+	flowMetaDel     map[string]struct{}
 	flowMetaChanged bool
 }
 
@@ -130,9 +134,11 @@ func (e *Event) WithMeta(meta map[string]any) *Event {
 	}
 	if len(meta) == 0 {
 		e.meta = nil
-		return e
+	} else {
+		e.meta = clone.Map(meta)
 	}
-	e.meta = clone.Map(meta)
+	e.metaSet = nil
+	e.metaDel = nil
 	return e
 }
 
@@ -149,6 +155,8 @@ func (e *Event) WithFlow(info FlowInfo, meta map[string]any) *Event {
 	} else {
 		e.flowMeta = clone.Map(meta)
 	}
+	e.flowMetaSet = nil
+	e.flowMetaDel = nil
 	e.flowMetaChanged = false
 	return e
 }
@@ -170,6 +178,36 @@ func (e *Event) FlowMeta() map[string]any {
 // FlowMetaChanged reports whether any hook mutated the event's flow metadata.
 func (e *Event) FlowMetaChanged() bool {
 	return e != nil && e.flowMetaChanged
+}
+
+// MetaDelta returns the per-key metadata additions/updates and deletions
+// performed by hooks on the event.
+func (e *Event) MetaDelta() (set map[string]any, del []string) {
+	if e == nil {
+		return nil, nil
+	}
+	if len(e.metaSet) > 0 {
+		set = clone.Map(e.metaSet)
+	}
+	if len(e.metaDel) > 0 {
+		del = slices.Sorted(maps.Keys(e.metaDel))
+	}
+	return set, del
+}
+
+// FlowMetaDelta returns the per-key flow metadata additions/updates and
+// deletions performed by hooks on the event.
+func (e *Event) FlowMetaDelta() (set map[string]any, del []string) {
+	if e == nil {
+		return nil, nil
+	}
+	if len(e.flowMetaSet) > 0 {
+		set = clone.Map(e.flowMetaSet)
+	}
+	if len(e.flowMetaDel) > 0 {
+		del = slices.Sorted(maps.Keys(e.flowMetaDel))
+	}
+	return set, del
 }
 
 // Field returns the host-visible value of key regardless of hook capabilities.
@@ -453,7 +491,13 @@ func (c *Context) SetMeta(key string, val any) error {
 	if c.ev.meta == nil {
 		c.ev.meta = make(map[string]any)
 	}
-	c.ev.meta[key] = clone.Value(val)
+	cloned := clone.Value(val)
+	c.ev.meta[key] = cloned
+	if c.ev.metaSet == nil {
+		c.ev.metaSet = make(map[string]any)
+	}
+	c.ev.metaSet[key] = cloned
+	delete(c.ev.metaDel, key)
 	return nil
 }
 
@@ -465,10 +509,15 @@ func (c *Context) DelMeta(key string) error {
 	if !c.caps.Has(CapMeta) {
 		return DeniedError(CapMeta, c.Event())
 	}
-	if c.ev.meta == nil {
+	if key == "" {
 		return nil
 	}
 	delete(c.ev.meta, key)
+	delete(c.ev.metaSet, key)
+	if c.ev.metaDel == nil {
+		c.ev.metaDel = make(map[string]struct{})
+	}
+	c.ev.metaDel[key] = struct{}{}
 	return nil
 }
 
@@ -526,7 +575,13 @@ func (c *Context) SetFlowMeta(key string, val any) error {
 	if c.ev.flowMeta == nil {
 		c.ev.flowMeta = make(map[string]any)
 	}
-	c.ev.flowMeta[key] = clone.Value(val)
+	cloned := clone.Value(val)
+	c.ev.flowMeta[key] = cloned
+	if c.ev.flowMetaSet == nil {
+		c.ev.flowMetaSet = make(map[string]any)
+	}
+	c.ev.flowMetaSet[key] = cloned
+	delete(c.ev.flowMetaDel, key)
 	c.ev.flowMetaChanged = true
 	return nil
 }
@@ -543,13 +598,16 @@ func (c *Context) DelFlowMeta(key string) error {
 	if c.ev.flowInfo == nil {
 		return fmt.Errorf("no flow attached to event %q", c.Event())
 	}
-	if c.ev.flowMeta == nil {
+	if key == "" {
 		return nil
 	}
-	if _, ok := c.ev.flowMeta[key]; ok {
-		delete(c.ev.flowMeta, key)
-		c.ev.flowMetaChanged = true
+	delete(c.ev.flowMeta, key)
+	delete(c.ev.flowMetaSet, key)
+	if c.ev.flowMetaDel == nil {
+		c.ev.flowMetaDel = make(map[string]struct{})
 	}
+	c.ev.flowMetaDel[key] = struct{}{}
+	c.ev.flowMetaChanged = true
 	return nil
 }
 

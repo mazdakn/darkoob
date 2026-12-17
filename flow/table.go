@@ -667,7 +667,8 @@ func (t *Table) runEstablishedHooks(ctx context.Context, f *Flow) {
 		t.logger.Error("flow established hook error", "module", t.name, "flow_id", f.id, "err", err)
 		return
 	}
-	f.ReplaceMeta(ev.Meta())
+	set, del := ev.MetaDelta()
+	f.ApplyMetaDelta(set, del)
 }
 
 func (t *Table) runExpireHooks(ctx context.Context, f *Flow, prevState State, now time.Time) {

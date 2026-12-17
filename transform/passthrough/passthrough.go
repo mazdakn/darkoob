@@ -202,7 +202,8 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 
 	pkt.Meta = ev.Meta()
 	if pkt.Flow != nil && ev.FlowMetaChanged() {
-		pkt.Flow.ReplaceMeta(ev.FlowMeta())
+		set, del := ev.FlowMetaDelta()
+		pkt.Flow.ApplyMetaDelta(set, del)
 	}
 	if wireChanged && hadOrigRaw {
 		if curRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok && sameCaptureRaw(origRaw, curRaw) {

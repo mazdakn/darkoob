@@ -354,6 +354,29 @@ func (f *Flow) ReplaceMeta(m map[string]any) {
 	f.mu.Unlock()
 }
 
+// ApplyMetaDelta atomically applies per-key metadata additions/updates and
+// deletions without clobbering concurrent writes to unrelated keys.
+func (f *Flow) ApplyMetaDelta(set map[string]any, del []string) {
+	if f == nil || (len(set) == 0 && len(del) == 0) {
+		return
+	}
+	f.mu.Lock()
+	for _, k := range del {
+		delete(f.meta, k)
+	}
+	if len(set) > 0 {
+		if f.meta == nil {
+			f.meta = make(map[string]any, len(set))
+		}
+		for k, v := range set {
+			if k != "" {
+				f.meta[k] = clone.Value(v)
+			}
+		}
+	}
+	f.mu.Unlock()
+}
+
 // GetExt retrieves an arbitrary typed extension value stored under key (for
 // example, L4/L7 protocol parser state attached by Go modules).
 func (f *Flow) GetExt(key any) (any, bool) {

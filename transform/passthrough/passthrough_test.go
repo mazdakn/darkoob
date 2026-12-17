@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	"github.com/mazdakn/darkoob/internal/netutil"
@@ -472,4 +473,70 @@ def hook(ctx):
 			t.Fatal("expected hook-supplied MetaCaptureRaw to be preserved")
 		}
 	})
+}
+
+func TestPassthroughFlowMetaDeltaPreservesConcurrentUpdates(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:1000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:2000"),
+	}
+	f, dir, allowed, err := tbl.Track(context.Background(), tup, 10, nil)
+	if err != nil || !allowed {
+		t.Fatalf("Track: %v %v", allowed, err)
+	}
+	f.SetMeta("keep", "orig")
+	f.SetMeta("remove_me", "bye")
+
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	h := newTestHook("flow-delta", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		close(entered)
+		<-proceed
+		if err := hctx.SetFlowMeta("hook_key", "from-hook"); err != nil {
+			return hook.Deny, err
+		}
+		if err := hctx.DelFlowMeta("remove_me"); err != nil {
+			return hook.Deny, err
+		}
+		return hook.Allow, nil
+	})
+	tx, err := passthrough.New(passthrough.WithHook(passthrough.EventPacket, h))
+	if err != nil {
+		t.Fatalf("passthrough.New: %v", err)
+	}
+	defer func() { _ = tx.Close() }()
+
+	pkt, _ := packet.New(packet.WithFlow(f, dir), packet.WithPayload([]byte("hi")))
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := tx.Process(context.Background(), pkt)
+		errCh <- err
+	}()
+
+	<-entered
+	f.SetMeta("other_branch", "concurrent-val")
+	close(proceed)
+	if err := <-errCh; err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if v, ok := f.GetMeta("hook_key"); !ok || v != "from-hook" {
+		t.Fatalf("hook_key = (%v, %v); want (from-hook, true)", v, ok)
+	}
+	if v, ok := f.GetMeta("other_branch"); !ok || v != "concurrent-val" {
+		t.Fatalf("other_branch = (%v, %v); want (concurrent-val, true)", v, ok)
+	}
+	if v, ok := f.GetMeta("keep"); !ok || v != "orig" {
+		t.Fatalf("keep = (%v, %v); want (orig, true)", v, ok)
+	}
+	if _, ok := f.GetMeta("remove_me"); ok {
+		t.Fatal("expected remove_me to be deleted")
+	}
 }

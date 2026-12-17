@@ -359,3 +359,47 @@ func TestFlowSetStateRejectsClosedAndInvalid(t *testing.T) {
 		t.Fatalf("after Remove: len=%d stats=%+v; want len=0 expired=1", tbl.Len(), tbl.Stats())
 	}
 }
+
+func TestEstablishedHookPreservesConcurrentFlowMeta(t *testing.T) {
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+
+	estHook := hook.Func("est", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		close(entered)
+		<-proceed
+		if err := hctx.SetMeta("est_key", "from-est"); err != nil {
+			return hook.Deny, err
+		}
+		return hook.Allow, nil
+	})
+	tbl, err := flow.NewTable(flow.WithHook(flow.EventFlowEstablished, estHook))
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	fwd := mustTuple(proto.UDP, "10.0.0.1:1000", "10.0.0.2:2000")
+	f, _, allowed, err := tbl.Track(context.Background(), fwd, 64, nil)
+	if err != nil || !allowed {
+		t.Fatalf("Track fwd: %v %v", allowed, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _, _ = tbl.Track(context.Background(), fwd.Reverse(), 64, nil)
+	}()
+
+	<-entered
+	// Concurrent writer updates an unrelated key while established hook is running.
+	f.SetMeta("concurrent_key", "from-worker")
+	close(proceed)
+	<-done
+
+	if v, ok := f.GetMeta("est_key"); !ok || v != "from-est" {
+		t.Fatalf("est_key = (%v, %v); want (from-est, true)", v, ok)
+	}
+	if v, ok := f.GetMeta("concurrent_key"); !ok || v != "from-worker" {
+		t.Fatalf("concurrent_key = (%v, %v); want (from-worker, true) (clobbered!)", v, ok)
+	}
+}
