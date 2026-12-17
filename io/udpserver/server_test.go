@@ -497,3 +497,61 @@ func TestServerMaxClientsAndRestartableRun(t *testing.T) {
 		t.Fatalf("Run 2 error: %v", err)
 	}
 }
+
+func TestServerAcceptClientEvictsExpiredOnDemand(t *testing.T) {
+	acceptHook := hook.Func("allow", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+		return hook.Allow, nil
+	})
+	srv, err := udpserver.New(
+		udpserver.WithListenAddr("127.0.0.1:0"),
+		udpserver.WithMaxClients(1),
+		udpserver.WithClientTimeout(60*time.Millisecond),
+		udpserver.WithHook(udpserver.EventClientAccept, acceptHook),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	gotCh := make(chan string, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotCh <- string(pkt.Payload)
+			return nil
+		})
+	}()
+
+	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c1.Close() }()
+	c2, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer func() { _ = c2.Close() }()
+
+	_, _ = c1.WriteToUDPAddrPort([]byte("from-c1"), srv.Addr())
+	select {
+	case got := <-gotCh:
+		if got != "from-c1" {
+			t.Fatalf("got %q; want from-c1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for c1")
+	}
+
+	// Wait past clientTimeout; c2 must evict expired c1 on demand and succeed.
+	time.Sleep(80 * time.Millisecond)
+	_, _ = c2.WriteToUDPAddrPort([]byte("from-c2"), srv.Addr())
+	select {
+	case got := <-gotCh:
+		if got != "from-c2" {
+			t.Fatalf("got %q; want from-c2", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for c2 after c1 expiry")
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+}

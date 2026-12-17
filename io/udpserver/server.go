@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/hook"
@@ -170,6 +171,13 @@ type clientSession struct {
 	meta       map[string]any
 }
 
+type acceptCall struct {
+	done    chan struct{}
+	allowed bool
+	meta    map[string]any
+	err     error
+}
+
 // Server is a UDP Input I/O module that reads datagrams and emits darkoob
 // Packets. It also exposes ReplyOutput for sending reverse-chain packets back
 // to clients from the same bound UDP socket(s).
@@ -188,6 +196,7 @@ type Server struct {
 
 	clientsMu sync.Mutex
 	clients   map[netip.AddrPort]*clientSession
+	accepting map[netip.AddrPort]*acceptCall
 }
 
 var (
@@ -240,6 +249,7 @@ func New(opts ...Option) (*Server, error) {
 		hooks:         runner,
 		logger:        cfg.logger,
 		clients:       make(map[netip.AddrPort]*clientSession),
+		accepting:     make(map[netip.AddrPort]*acceptCall),
 	}, nil
 }
 
@@ -331,6 +341,10 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				continue
 			}
+			if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ECONNRESET) {
+				s.logger.Debug("udpserver transient read error", "module", s.name, "err", err)
+				continue
+			}
 			return fmt.Errorf("udpserver %q read: %w", s.name, err)
 		}
 
@@ -382,9 +396,16 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 	}
 }
 
+func (s *Server) evictExpiredClientsLocked(now time.Time) {
+	for addr, sess := range s.clients {
+		if now.Sub(sess.lastActive) > s.clientTimeout {
+			delete(s.clients, addr)
+		}
+	}
+}
+
 func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload []byte) (bool, map[string]any, error) {
 	now := time.Now()
-
 	s.clientsMu.Lock()
 	if sess, ok := s.clients[src]; ok {
 		if now.Sub(sess.lastActive) <= s.clientTimeout {
@@ -395,12 +416,63 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 		}
 		delete(s.clients, src)
 	}
-	if s.maxClients > 0 && len(s.clients) >= s.maxClients {
+	if inflight, ok := s.accepting[src]; ok {
 		s.clientsMu.Unlock()
-		return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
+		select {
+		case <-inflight.done:
+			return inflight.allowed, inflight.meta, inflight.err
+		case <-ctx.Done():
+			return false, nil, ctx.Err()
+		}
 	}
+	if s.maxClients > 0 && len(s.clients) >= s.maxClients {
+		s.evictExpiredClientsLocked(now)
+		if len(s.clients) >= s.maxClients {
+			s.clientsMu.Unlock()
+			return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
+		}
+	}
+	call := &acceptCall{done: make(chan struct{})}
+	s.accepting[src] = call
 	s.clientsMu.Unlock()
 
+	allowed, meta, err := s.runClientAcceptHooks(ctx, src, payload)
+	if err == nil && allowed {
+		acceptedAt := time.Now()
+		s.clientsMu.Lock()
+		if _, exists := s.clients[src]; !exists && s.maxClients > 0 && len(s.clients) >= s.maxClients {
+			s.evictExpiredClientsLocked(acceptedAt)
+			if len(s.clients) >= s.maxClients {
+				delete(s.accepting, src)
+				call.err = fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
+				close(call.done)
+				s.clientsMu.Unlock()
+				return false, nil, call.err
+			}
+		}
+		s.clients[src] = &clientSession{
+			lastActive: acceptedAt,
+			meta:       meta,
+		}
+		delete(s.accepting, src)
+		call.allowed = true
+		call.meta = meta
+		close(call.done)
+		s.clientsMu.Unlock()
+		return true, meta, nil
+	}
+
+	s.clientsMu.Lock()
+	delete(s.accepting, src)
+	call.allowed = allowed
+	call.meta = meta
+	call.err = err
+	close(call.done)
+	s.clientsMu.Unlock()
+	return allowed, meta, err
+}
+
+func (s *Server) runClientAcceptHooks(ctx context.Context, src netip.AddrPort, payload []byte) (bool, map[string]any, error) {
 	ev, err := s.hooks.NewEvent(EventClientAccept, s.name)
 	if err != nil {
 		return false, nil, err
@@ -422,19 +494,7 @@ func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload [
 	if act == hook.Deny {
 		return false, nil, nil
 	}
-
-	meta := ev.Meta()
-	s.clientsMu.Lock()
-	if _, exists := s.clients[src]; !exists && s.maxClients > 0 && len(s.clients) >= s.maxClients {
-		s.clientsMu.Unlock()
-		return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
-	}
-	s.clients[src] = &clientSession{
-		lastActive: now,
-		meta:       meta,
-	}
-	s.clientsMu.Unlock()
-	return true, meta, nil
+	return true, ev.Meta(), nil
 }
 
 func (s *Server) reapLoop(ctx context.Context) {
