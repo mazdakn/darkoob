@@ -105,11 +105,12 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					goto doneExt
 				}
 				fragOff := binary.BigEndian.Uint16(raw[offset+2:offset+4]) >> 3
-				if fragOff != 0 {
-					isNonInitialFrag = true
-				}
 				nextHdr = raw[offset]
 				offset += ipv6FragHdrBytes
+				if fragOff != 0 {
+					isNonInitialFrag = true
+					goto doneExt
+				}
 			default:
 				goto doneExt
 			}

@@ -145,6 +145,27 @@ func TestDecodeRawIPv6(t *testing.T) {
 	if pkt.Proto != proto.UDP || pkt.Src.Port() != 1234 || pkt.Dst.Port() != 5678 || string(pkt.Payload) != "v6-data" {
 		t.Fatalf("unexpected IPv6 packet: %+v", pkt)
 	}
+
+	// Non-initial IPv6 fragment whose Next Header is an extension header (e.g.
+	// DestOpts=60) must NOT parse fragment payload bytes as extension headers.
+	fragPayload := []byte{17, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 'x', 'y'}
+	frag := make([]byte, 40+8+len(fragPayload))
+	frag[0] = 0x60
+	binary.BigEndian.PutUint16(frag[4:6], uint16(8+len(fragPayload)))
+	frag[6] = 44 // Fragment header
+	copy(frag[8:24], src[:])
+	copy(frag[24:40], dst[:])
+	frag[40] = 60                            // Next Header = DestOpts
+	binary.BigEndian.PutUint16(frag[42:44], 1<<3) // fragOff = 1 (non-initial)
+	copy(frag[48:], fragPayload)
+
+	fpkt, ok := netutil.DecodeRawIP(frag, uint32(len(frag)), "tun0", time.Now())
+	if !ok {
+		t.Fatal("DecodeRawIP IPv6 non-initial fragment returned false")
+	}
+	if fpkt.Proto != proto.Proto(60) || fpkt.Src.Port() != 0 || fpkt.Dst.Port() != 0 || !bytes.Equal(fpkt.Payload, fragPayload) {
+		t.Fatalf("unexpected IPv6 non-initial fragment: proto=%v src=%v dst=%v payload=%x", fpkt.Proto, fpkt.Src, fpkt.Dst, fpkt.Payload)
+	}
 }
 
 func TestDecodeRawIPInvalid(t *testing.T) {
