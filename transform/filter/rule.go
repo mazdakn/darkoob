@@ -78,7 +78,7 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	if f.ips != nil && f.ips.Match(ap.Addr()) == negate {
 		return false
 	}
-	if f.ports != nil && f.ports.Match(ap.Port()) == negate {
+	if f.ports != nil && f.ports.MatchEndpoint(ap, iface) == negate {
 		return false
 	}
 	if f.ipPorts != nil && f.ipPorts.Match(ap) == negate {

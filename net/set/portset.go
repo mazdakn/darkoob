@@ -102,7 +102,11 @@ func (p *PortSet) Match(port uint16) bool {
 }
 
 // MatchEndpoint implements EndpointSet by matching against ap.Port().
+// A zero (unset) netip.AddrPort{} never matches.
 func (p *PortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
+	if ap == (netip.AddrPort{}) {
+		return false
+	}
 	return p.Match(ap.Port())
 }
 
