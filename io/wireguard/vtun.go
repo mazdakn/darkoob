@@ -38,13 +38,13 @@ func newVirtualTUN(name string, mtu, outBuf, inBuf int) *virtualTUN {
 func (v *virtualTUN) File() *os.File { return nil }
 
 func (v *virtualTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	if len(bufs) == 0 || offset >= len(bufs[0]) {
+		return 0, nil
+	}
 	select {
 	case <-v.closed:
 		return 0, os.ErrClosed
 	case pkt := <-v.outbound:
-		if len(bufs) == 0 || offset >= len(bufs[0]) {
-			return 0, nil
-		}
 		n := copy(bufs[0][offset:], pkt)
 		sizes[0] = n
 		return 1, nil

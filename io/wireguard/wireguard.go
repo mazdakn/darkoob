@@ -279,6 +279,9 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 	if err != nil {
 		return fmt.Errorf("wireguard %q: %w", t.name, err)
 	}
+	if len(raw) > t.mtu {
+		return fmt.Errorf("wireguard %q: packet size %d exceeds MTU %d", t.name, len(raw), t.mtu)
+	}
 
 	select {
 	case <-t.vtun.closed:
@@ -380,7 +383,7 @@ func GenerateKeyPair() (privateKey, publicKey string, err error) {
 }
 
 func buildUAPIConfig(cfg config) (string, error) {
-	privHex, err := keyToHex(cfg.privateKey)
+	privHex, err := keyToHex(cfg.privateKey, false)
 	if err != nil {
 		return "", fmt.Errorf("private_key: %w", err)
 	}
@@ -393,13 +396,13 @@ func buildUAPIConfig(cfg config) (string, error) {
 	fmt.Fprintf(&b, "replace_peers=true\n")
 
 	for i, peer := range cfg.peers {
-		pubHex, err := keyToHex(peer.PublicKey)
+		pubHex, err := keyToHex(peer.PublicKey, false)
 		if err != nil {
 			return "", fmt.Errorf("peers[%d] public_key: %w", i, err)
 		}
 		fmt.Fprintf(&b, "public_key=%s\n", pubHex)
 		if peer.PresharedKey != "" {
-			pskHex, err := keyToHex(peer.PresharedKey)
+			pskHex, err := keyToHex(peer.PresharedKey, true)
 			if err != nil {
 				return "", fmt.Errorf("peers[%d] preshared_key: %w", i, err)
 			}
@@ -470,18 +473,34 @@ func validateUAPIInterface(iface string) error {
 	return nil
 }
 
-func keyToHex(k string) (string, error) {
+func keyToHex(k string, allowZero bool) (string, error) {
 	k = strings.TrimSpace(k)
+	var raw []byte
 	if len(k) == 64 {
-		if _, err := hex.DecodeString(k); err == nil {
-			return strings.ToLower(k), nil
+		if decoded, err := hex.DecodeString(k); err == nil {
+			raw = decoded
 		}
 	}
-	raw, err := base64.StdEncoding.DecodeString(k)
-	if err != nil || len(raw) != 32 {
-		return "", fmt.Errorf("invalid 32-byte WireGuard key")
+	if raw == nil {
+		decoded, err := base64.StdEncoding.DecodeString(k)
+		if err != nil || len(decoded) != 32 {
+			return "", fmt.Errorf("invalid 32-byte WireGuard key")
+		}
+		raw = decoded
+	}
+	if !allowZero && isAllZero(raw) {
+		return "", fmt.Errorf("WireGuard key must not be all zeros")
 	}
 	return hex.EncodeToString(raw), nil
+}
+
+func isAllZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func parseListenPort(status string) (int, bool) {

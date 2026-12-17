@@ -397,3 +397,42 @@ func TestUAPIInterfaceValidation(t *testing.T) {
 		t.Error("WithUAPI(\"\"): expected error, got nil")
 	}
 }
+
+func TestWireGuardRejectsZeroKeysAndOversizedPackets(t *testing.T) {
+	zeroB64 := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	zeroHex := strings.Repeat("00", 32)
+	priv, pub, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+
+	if _, err := New(WithPrivateKey(zeroB64)); err == nil {
+		t.Error("expected error for all-zero base64 private_key")
+	}
+	if _, err := New(WithPrivateKey(zeroHex)); err == nil {
+		t.Error("expected error for all-zero hex private_key")
+	}
+	if _, err := New(WithPrivateKey(priv), WithPeer(PeerConfig{PublicKey: zeroB64})); err == nil {
+		t.Error("expected error for all-zero peer public_key")
+	}
+
+	tun, err := New(WithPrivateKey(priv), WithMTU(100), WithPeer(PeerConfig{
+		PublicKey:  pub,
+		AllowedIPs: []string{"10.100.0.0/24"},
+	}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = tun.Close() }()
+
+	// Construct a valid 128-byte IPv4+UDP packet (> MTU 100).
+	oversized := &packet.Packet{
+		Src:     netip.MustParseAddrPort("10.100.0.1:1000"),
+		Dst:     netip.MustParseAddrPort("10.100.0.2:2000"),
+		Proto:   proto.UDP,
+		Payload: make([]byte, 100), // 28-byte header + 100 = 128 > 100
+	}
+	if err := tun.Write(context.Background(), oversized); err == nil || !strings.Contains(err.Error(), "exceeds MTU") {
+		t.Fatalf("expected exceeds MTU error, got %v", err)
+	}
+}

@@ -637,7 +637,7 @@ func TestLoadTUNAndWireGuardBuiltins(t *testing.T) {
 t = io.tun("wg0", iface = "wg0", mtu = 1420)
 wg = io.wireguard(
     "wg",
-    private_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    private_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
     listen_port = 51820,
     mtu = 1420,
     uapi = "wg0",
@@ -682,7 +682,7 @@ func TestBuildWireGuardPipelineFromStarlark(t *testing.T) {
 	script := `
 wg = io.wireguard(
     "wg",
-    private_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    private_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
     listen_port = 0,
     mtu = 1420,
     peers = [
