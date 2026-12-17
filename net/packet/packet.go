@@ -195,7 +195,11 @@ type Packet struct {
 }
 
 // SetMeta stores a key/value entry on the packet, initializing Meta lazily.
+// Calls with a nil receiver or empty key are ignored.
 func (p *Packet) SetMeta(key string, val any) {
+	if p == nil || key == "" {
+		return
+	}
 	if p.Meta == nil {
 		p.Meta = make(map[string]any)
 	}
@@ -266,9 +270,18 @@ func (p *Packet) Clone() *Packet {
 }
 
 func (p *Packet) String() string {
+	if p == nil {
+		return "<nil>"
+	}
 	if p.Name != "" {
 		return p.Name
 	}
-	return fmt.Sprintf("%s{%s:%d->%s:%d}", p.Proto, p.Src.Addr().String(), p.Src.Port(),
-		p.Dst.Addr().String(), p.Dst.Port())
+	return fmt.Sprintf("%s{%s->%s}", p.Proto, formatAddrPort(p.Src), formatAddrPort(p.Dst))
+}
+
+func formatAddrPort(ap netip.AddrPort) string {
+	if ap.IsValid() {
+		return ap.String()
+	}
+	return fmt.Sprintf("%s:%d", ap.Addr().String(), ap.Port())
 }

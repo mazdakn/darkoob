@@ -485,12 +485,12 @@ func TestPacketStringIPv6(t *testing.T) {
 		{
 			name:     "FullPacket",
 			packet:   fullPacket,
-			expected: "tcp{2001:db8::1:12345->cafe::1:80}",
+			expected: "tcp{[2001:db8::1]:12345->[cafe::1]:80}",
 		},
 		{
 			name:     "TCPPacket",
 			packet:   tcpPacket,
-			expected: "tcp{dead:beef::1:44444->fe80::1:443}",
+			expected: "tcp{[dead:beef::1]:44444->[fe80::1]:443}",
 		},
 	}
 
@@ -591,6 +591,10 @@ func TestPacketMetaAndClone(t *testing.T) {
 	if _, ok := nilPkt.GetMeta("k"); ok {
 		t.Error("nil.GetMeta() expected false")
 	}
+	if got := nilPkt.String(); got != "<nil>" {
+		t.Errorf("nil.String() = %q; want <nil>", got)
+	}
+	nilPkt.SetMeta("k", "v")
 
 	orig := mustNewPacket(t,
 		WithProto(proto.UDP),
@@ -615,6 +619,10 @@ func TestPacketMetaAndClone(t *testing.T) {
 	cp.Payload[0] = 'X'
 	cp.SetMeta("tag", "v2")
 	cp.SetMeta("extra", 42)
+	cp.SetMeta("", "ignored")
+	if _, ok := cp.GetMeta(""); ok {
+		t.Error("SetMeta with empty key should be ignored")
+	}
 
 	if string(orig.Payload) != "hello" {
 		t.Errorf("mutating clone payload affected original: got %q", orig.Payload)
