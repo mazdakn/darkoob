@@ -79,9 +79,9 @@ func (n *Node) StartDarkoobEcho(ctx context.Context, name, listenAddr, prefix st
 	logPath := fmt.Sprintf("/tmp/darkoob-echo-%s.log", safeName)
 	pidPath := fmt.Sprintf("/tmp/darkoob-echo-%s.pid", safeName)
 
-	args := []string{darkoobPath, "echo", "--listen", listenAddr}
+	args := []string{shellQuote(darkoobPath), "echo", "--listen", shellQuote(listenAddr)}
 	if prefix != "" {
-		args = append(args, "--prefix", fmt.Sprintf("'%s'", prefix))
+		args = append(args, "--prefix", shellQuote(prefix))
 	}
 
 	if out, err := n.startDaemon(ctx, daemonSpec{

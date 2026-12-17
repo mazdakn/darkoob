@@ -13,7 +13,7 @@ test: static-check
 	cd fv && go test ./lab/... -vet=all -race
 
 fv: static-check
-	cd fv && go test -v ./scenarios/...
+	cd fv && go test -v -race ./scenarios/...
 
 clean:
 	rm -rf bin/ coverage.out fv/artifacts/ fv/scenarios/artifacts/

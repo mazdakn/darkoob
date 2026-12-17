@@ -78,9 +78,10 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		return fmt.Errorf("build wireguard config for %s on %s: %w", iface, n.Name, err)
 	}
 
-	configPath := fmt.Sprintf("/tmp/%s.star", iface)
-	logPath := fmt.Sprintf("/tmp/%s.log", iface)
-	pidPath := fmt.Sprintf("/tmp/%s.pid", iface)
+	safeIface := sanitizeName(iface)
+	configPath := fmt.Sprintf("/tmp/%s.star", safeIface)
+	logPath := fmt.Sprintf("/tmp/%s.log", safeIface)
+	pidPath := fmt.Sprintf("/tmp/%s.pid", safeIface)
 
 	if out, err := n.startDaemon(ctx, daemonSpec{
 		configPath:   configPath,

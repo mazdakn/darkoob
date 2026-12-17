@@ -622,6 +622,27 @@ type daemonSpec struct {
 	pollSleep    string
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func uniqueHeredocDelimiter(body string) string {
+	delim := "DARKOOB_EOF"
+	for i := 1; ; i++ {
+		found := false
+		for line := range strings.SplitSeq(body, "\n") {
+			if line == delim {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return delim
+		}
+		delim = fmt.Sprintf("DARKOOB_EOF_%d", i)
+	}
+}
+
 func (n *Node) startDaemon(ctx context.Context, spec daemonSpec) (string, error) {
 	var script strings.Builder
 	if len(spec.mkdirs) > 0 {
@@ -637,15 +658,16 @@ func (n *Node) startDaemon(ctx context.Context, spec daemonSpec) (string, error)
 		}
 		body := strings.TrimRight(spec.configBody, "\n")
 		if body == "" {
-			fmt.Fprintf(&script, "%s: > %s\n", prefix, spec.configPath)
+			fmt.Fprintf(&script, "%s: > %s\n", prefix, shellQuote(spec.configPath))
 		} else {
-			fmt.Fprintf(&script, "%scat <<'EOF' > %s\n%s\nEOF\n", prefix, spec.configPath, body)
+			delim := uniqueHeredocDelimiter(body)
+			fmt.Fprintf(&script, "%scat <<'%s' > %s\n%s\n%s\n", prefix, delim, shellQuote(spec.configPath), body, delim)
 		}
 	}
 
 	readyCheck := spec.readyCheck
 	if readyCheck == "" {
-		readyCheck = fmt.Sprintf("grep -q '%s' %s 2>/dev/null", spec.readyPattern, spec.logPath)
+		readyCheck = fmt.Sprintf("grep -q %s %s 2>/dev/null", shellQuote(spec.readyPattern), shellQuote(spec.logPath))
 	}
 	onReady := "exit 0"
 	if spec.removeConfig && spec.configPath != "" {
@@ -716,16 +738,20 @@ func (p *managedProcess) stop(ctx context.Context) error {
 }
 
 func (n *Node) stopPIDFile(ctx context.Context, pidFile, sig string, maxPolls int, pollSleep string) error {
+	quotedPID := shellQuote(pidFile)
 	stopScript := fmt.Sprintf(
 		"if [ -f %s ]; then "+
 			"  pid=$(cat %s); "+
-			"  kill -%s $pid 2>/dev/null || true; "+
+			"  kill -%s \"$pid\" 2>/dev/null || true; "+
 			"  for i in $(seq 1 %d); do "+
-			"    kill -0 $pid 2>/dev/null || break; "+
+			"    kill -0 \"$pid\" 2>/dev/null || exit 0; "+
 			"    sleep %s; "+
 			"  done; "+
+			"  kill -KILL \"$pid\" 2>/dev/null || true; "+
+			"  echo \"process $pid did not exit gracefully after SIG%s; sent SIGKILL\" >&2; "+
+			"  exit 1; "+
 			"fi",
-		pidFile, pidFile, sig, maxPolls, pollSleep,
+		quotedPID, quotedPID, sig, maxPolls, pollSleep, sig,
 	)
 	_, err := n.Exec(ctx, []string{"sh", "-c", stopScript})
 	return err

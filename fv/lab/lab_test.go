@@ -44,3 +44,19 @@ func TestCleanupAllActiveLabsRunsEveryLabCleanup(t *testing.T) {
 		t.Fatalf("cleaned after redundant cleanups = %d; want 3", cleaned.Load())
 	}
 }
+
+func TestShellQuoteAndHeredocDelimiter(t *testing.T) {
+	if got := shellQuote("plain"); got != "'plain'" {
+		t.Fatalf("shellQuote(plain) = %q", got)
+	}
+	if got := shellQuote("it's $(bad)"); got != `'it'\''s $(bad)'` {
+		t.Fatalf("shellQuote(single-quote) = %q", got)
+	}
+
+	if d := uniqueHeredocDelimiter("hello\nworld"); d != "DARKOOB_EOF" {
+		t.Fatalf("default delimiter = %q; want DARKOOB_EOF", d)
+	}
+	if d := uniqueHeredocDelimiter("DARKOOB_EOF\nDARKOOB_EOF_1\nbody"); d != "DARKOOB_EOF_2" {
+		t.Fatalf("collision delimiter = %q; want DARKOOB_EOF_2", d)
+	}
+}

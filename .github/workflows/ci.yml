@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Vet, Lint, Test & Build
@@ -20,7 +27,7 @@ jobs:
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: v2.15.0
           install-only: true
 
       - name: Vet, lint, test, and build
@@ -39,4 +46,12 @@ jobs:
 
       - name: Run Docker FV scenarios
         working-directory: fv
-        run: go test -v -timeout 10m ./scenarios/...
+        run: go test -v -race -timeout 10m ./scenarios/...
+
+      - name: Upload FV failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-artifacts
+          path: fv/scenarios/artifacts/
+          if-no-files-found: ignore
