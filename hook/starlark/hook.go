@@ -211,6 +211,12 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 		},
 	}
 	thread.SetMaxExecutionSteps(h.maxSteps)
+	if ctx != nil && ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			thread.Cancel("context canceled")
+		})
+		defer stopCancel()
+	}
 
 	sc := &starlarkContext{hctx: hctx}
 	ret, err := starlark.Call(thread, h.entryFn, starlark.Tuple{sc}, nil)
@@ -218,6 +224,9 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, sc.capErr)
 	}
 	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, ctx.Err())
+		}
 		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, err)
 	}
 

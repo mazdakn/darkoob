@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mazdakn/darkoob/hook"
 	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
@@ -481,5 +482,31 @@ def hook(ctx):
 	evRO.WithFlow(hook.FlowInfo{ID: 1, State: "new", Direction: "forward"}, nil)
 	if _, err := h.Run(context.Background(), evRO.Context().Restrict(hook.CapRead)); !errors.Is(err, hook.ErrCapabilityDenied) {
 		t.Fatalf("expected ErrCapabilityDenied on read-only flow.set_meta, got %v", err)
+	}
+}
+
+func TestStarlarkHookCancelsMidExecutionOnContextCancel(t *testing.T) {
+	h, err := starlarkhook.New(
+		starlarkhook.WithName("slow"),
+		starlarkhook.WithMaxSteps(10_000_000),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    total = 0
+    for i in range(1000000):
+        total += i
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+
+	ev := newTestEvent(hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}, "m")
+	_, err = h.Run(ctx, ev.Context())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }
