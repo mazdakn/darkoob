@@ -403,3 +403,48 @@ func TestEstablishedHookPreservesConcurrentFlowMeta(t *testing.T) {
 		t.Fatalf("concurrent_key = (%v, %v); want (from-worker, true) (clobbered!)", v, ok)
 	}
 }
+
+func TestTableProtectsOwnedTuplesAndCapsAliases(t *testing.T) {
+	tbl, err := flow.NewTable()
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	t1 := mustTuple(proto.UDP, "10.0.0.1:1000", "10.0.0.2:2000")
+	f1, _, allowed, err := tbl.Track(context.Background(), t1, 64, nil)
+	if err != nil || !allowed {
+		t.Fatalf("Track t1: %v %v", allowed, err)
+	}
+
+	// Bind an alias on f1, then verify a second flow cannot hijack f1's alias
+	// via either BindReplyTuple or Track's reverse-tuple insertion.
+	alias := mustTuple(proto.UDP, "10.0.0.3:3000", "10.0.0.4:4000")
+	tbl.BindReplyTuple(f1, alias)
+
+	t2 := mustTuple(proto.UDP, "10.0.0.4:4000", "10.0.0.3:3000") // reverse == alias
+	f2, _, allowed, err := tbl.Track(context.Background(), t2, 64, nil)
+	if err != nil || !allowed {
+		t.Fatalf("Track t2: %v %v", allowed, err)
+	}
+	if got, dir, _, _ := tbl.Track(context.Background(), alias, 32, nil); got != f1 || dir != flow.DirReverse {
+		t.Fatalf("Track(alias) hijacked: got flow=%v dir=%v; want f1 (%d) reverse", got.ID(), dir, f1.ID())
+	}
+
+	// f2 must not be able to hijack f1's primary tuple via BindReplyTuple either.
+	tbl.BindReplyTuple(f2, t1)
+	if got, dir, _, _ := tbl.Track(context.Background(), t1, 32, nil); got != f1 || dir != flow.DirForward {
+		t.Fatalf("Track(t1) hijacked: got flow=%v dir=%v; want f1 forward", got.ID(), dir)
+	}
+
+	// Alias growth is bounded per flow (max 16 aliases).
+	for i := range 30 {
+		a := mustTuple(proto.UDP, fmt.Sprintf("10.9.0.1:%d", 20000+i), "10.9.0.2:9000")
+		tbl.BindReplyTuple(f2, a)
+	}
+	// The 25th alias (beyond cap) must not have been bound to f2.
+	overCap := mustTuple(proto.UDP, "10.9.0.1:20025", "10.9.0.2:9000")
+	if got, _, _, _ := tbl.Track(context.Background(), overCap, 16, nil); got == f2 {
+		t.Fatalf("expected alias beyond cap not to be bound to f2")
+	}
+}

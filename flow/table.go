@@ -409,7 +409,9 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 
 	t.shards[idxOrig].entries[norm] = tupleEntry{flow: f, dir: DirForward}
 	if reply != norm {
-		t.shards[idxReply].entries[reply] = tupleEntry{flow: f, dir: DirReverse}
+		if cur, occupied := t.shards[idxReply].entries[reply]; !occupied || cur.flow.State() == StateClosed {
+			t.shards[idxReply].entries[reply] = tupleEntry{flow: f, dir: DirReverse}
+		}
 	}
 	t.active.Add(1)
 	t.created.Add(1)
@@ -434,15 +436,20 @@ func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
 		return
 	}
 	norm := reply.Normalize()
+	s := &t.shards[t.shardIdx(norm)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if f.State() == StateClosed {
+		return
+	}
+	if cur, occupied := s.entries[norm]; occupied && cur.flow != f && cur.flow.State() != StateClosed {
+		return
+	}
 	if !f.addAlias(norm) {
 		return
 	}
-	s := &t.shards[t.shardIdx(norm)]
-	s.mu.Lock()
-	if f.State() != StateClosed {
-		s.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
-	}
-	s.mu.Unlock()
+	s.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
 }
 
 // Remove explicitly removes f from the table and fires flow_expire hooks.

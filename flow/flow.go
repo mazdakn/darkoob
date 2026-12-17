@@ -427,6 +427,8 @@ func (f *Flow) recordPacket(dir Direction, byteCount int, now time.Time) (became
 	return f.state.CompareAndSwap(uint32(StateNew), uint32(StateEstablished))
 }
 
+const maxFlowAliases = 16
+
 func (f *Flow) addAlias(reply Tuple) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -440,6 +442,9 @@ func (f *Flow) addAlias(reply Tuple) bool {
 		if a == reply {
 			return false
 		}
+	}
+	if len(f.aliases) >= maxFlowAliases {
+		return false
 	}
 	f.replyTuple = reply
 	f.aliases = append(f.aliases, reply)
