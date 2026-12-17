@@ -38,6 +38,10 @@ const (
 	// LabelNodeName identifies the logical node name inside a Lab.
 	LabelNodeName = "org.darkoob.fv.node"
 
+	// LabelRunID identifies the test process that created a Docker resource so
+	// stale-resource sweeps never tear down active parallel tests in the same process.
+	LabelRunID = "org.darkoob.fv.run"
+
 	containerDarkoobPath = "/tmp/darkoob"
 )
 
@@ -109,12 +113,67 @@ type Node struct {
 	copiedBins map[string]bool
 }
 
-var staleSweepOnce sync.Once
+var (
+	staleSweepOnce sync.Once
+	processRunID   = fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+
+	activeLabsMu   sync.Mutex
+	activeLabs     = make(map[*Lab]struct{})
+	sigHandlerOnce sync.Once
+)
+
+func registerActiveLab(l *Lab) {
+	activeLabsMu.Lock()
+	activeLabs[l] = struct{}{}
+	activeLabsMu.Unlock()
+
+	sigHandlerOnce.Do(func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		go func() {
+			<-sigCh
+			cleanupAllActiveLabs()
+			os.Exit(130)
+		}()
+	})
+}
+
+func unregisterActiveLab(l *Lab) {
+	activeLabsMu.Lock()
+	delete(activeLabs, l)
+	activeLabsMu.Unlock()
+}
+
+func cleanupAllActiveLabs() {
+	activeLabsMu.Lock()
+	labs := make([]*Lab, 0, len(activeLabs))
+	for l := range activeLabs {
+		labs = append(labs, l)
+		delete(activeLabs, l)
+	}
+	activeLabsMu.Unlock()
+
+	if len(labs) == 0 {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for _, l := range labs {
+		labInst := l
+		wg.Go(func() {
+			_ = labInst.Cleanup(cleanCtx)
+		})
+	}
+	wg.Wait()
+}
 
 // New creates a new Lab tied to the lifecycle of t.
 // On first invocation in a test process it sweeps any stale lab resources from
 // previous interrupted runs (safe for parallel tests), registers t.Cleanup, and
-// traps SIGINT/SIGTERM so interrupted tests clean up after themselves.
+// registers with a shared process-wide SIGINT/SIGTERM handler so interrupted
+// parallel tests all clean up before exiting.
 func New(t testing.TB) *Lab {
 	t.Helper()
 	l := &Lab{
@@ -131,24 +190,10 @@ func New(t testing.TB) *Lab {
 		cancel()
 	})
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	doneCh := make(chan struct{})
 	l.sigStop = func() {
-		signal.Stop(sigCh)
-		close(doneCh)
+		unregisterActiveLab(l)
 	}
-
-	go func() {
-		select {
-		case <-sigCh:
-			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_ = l.Cleanup(cleanCtx)
-			cleanCancel()
-			os.Exit(130)
-		case <-doneCh:
-		}
-	}()
+	registerActiveLab(l)
 
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -266,7 +311,20 @@ func removeContainerIfExists(ctx context.Context, name string) {
 		f := make(client.Filters).
 			Add("label", LabelManagedBy+"=true").
 			Add("name", "^/"+name+"$")
-		forceRemoveContainersByFilter(ctx, cli, f)
+		ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
+			All:     true,
+			Filters: f,
+		})
+		if err != nil {
+			return nil
+		}
+		for _, c := range ctrs.Items {
+			// Do not tear down active containers created by parallel tests in this process.
+			if c.Labels[LabelRunID] == processRunID {
+				continue
+			}
+			forceRemoveContainer(ctx, cli, c.ID)
+		}
 		return nil
 	})
 }
@@ -283,6 +341,10 @@ func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 
 		for _, nw := range nets.Items {
 			if nw.Name == "bridge" || nw.Name == "host" || nw.Name == "none" {
+				continue
+			}
+			// Do not tear down active networks created by parallel tests in this process.
+			if nw.Labels[LabelRunID] == processRunID {
 				continue
 			}
 			overlaps := false
@@ -328,6 +390,7 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 
 	labels := map[string]string{
 		LabelManagedBy:   "true",
+		LabelRunID:       processRunID,
 		LabelNetworkName: name,
 	}
 	if l.t != nil {
@@ -397,6 +460,7 @@ func (l *Lab) CreateNode(ctx context.Context, name string, opts ...NodeOption) (
 
 	labels := map[string]string{
 		LabelManagedBy: "true",
+		LabelRunID:     processRunID,
 		LabelNodeName:  name,
 	}
 	if l.t != nil {
