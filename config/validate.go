@@ -42,12 +42,13 @@ func (s *Spec) Validate() error {
 	}
 
 	boundChains := 0
+	boundInputs := make(map[string]string)
 	for _, name := range slices.Sorted(maps.Keys(s.Chains)) {
 		ch := s.Chains[name]
 		if !ch.IsEnabled() {
 			continue
 		}
-		if err := s.validateChain(name, ch); err != nil {
+		if err := s.validateChain(name, ch, boundInputs); err != nil {
 			return err
 		}
 		if len(ch.From) > 0 {
@@ -175,7 +176,7 @@ func (s *Spec) validateNamesAndTypes() error {
 	return nil
 }
 
-func (s *Spec) validateChain(name string, ch ChainSpec) error {
+func (s *Spec) validateChain(name string, ch ChainSpec, boundInputs map[string]string) error {
 	if ch.FanInBufferSize < 0 {
 		return fmt.Errorf("chain %q: fan_in_buffer_size must be non-negative, got %d", name, ch.FanInBufferSize)
 	}
@@ -187,6 +188,14 @@ func (s *Spec) validateChain(name string, ch ChainSpec) error {
 		if _, ok := s.IO[from.Module]; !ok {
 			return fmt.Errorf("chain %q: from[%d] references unknown io module %q", name, i, from.String())
 		}
+		key := from.String()
+		if prevChain, exists := boundInputs[key]; exists {
+			if prevChain == name {
+				return fmt.Errorf("chain %q: duplicate input binding %q", name, key)
+			}
+			return fmt.Errorf("chain %q: input %q is already bound to chain %q", name, key, prevChain)
+		}
+		boundInputs[key] = name
 	}
 
 	chainOwner := fmt.Sprintf("chain %q", name)
@@ -243,6 +252,9 @@ func (s *Spec) validateFanOut(name string, fo FanOutSpec) error {
 		for i, r := range fo.Routes {
 			if err := s.validateOutputTarget(fmt.Sprintf("fanout %q route[%d]", name, i), r.To); err != nil {
 				return err
+			}
+			if _, err := buildRouteMatcher(r.Match); err != nil {
+				return fmt.Errorf("fanout %q route[%d] match: %w", name, i, err)
 			}
 		}
 		if fo.Default != nil {

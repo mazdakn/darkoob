@@ -781,3 +781,47 @@ func TestBuildFileValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateRejectsDuplicateInputBindingsAndInvalidRouteMatch(t *testing.T) {
+	// Duplicate input across two enabled chains.
+	dupAcross := config.NewSpec()
+	dupAcross.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	dupAcross.Chains["c1"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+	dupAcross.Chains["c2"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+	if err := dupAcross.Validate(); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("expected duplicate input across chains error, got %v", err)
+	}
+
+	// Duplicate input within a single chain's From list.
+	dupWithin := config.NewSpec()
+	dupWithin.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	dupWithin.Chains["c1"] = config.ChainSpec{
+		From: []config.EndpointRef{{Module: "srv"}, {Module: "srv"}},
+	}
+	if err := dupWithin.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate input binding") {
+		t.Fatalf("expected duplicate input within chain error, got %v", err)
+	}
+
+	// Invalid route match key must be caught statically by Validate().
+	badRoute := config.NewSpec()
+	badRoute.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	badRoute.IO["out"] = config.ModuleSpec{Type: "file"}
+	badRoute.FanOuts["router"] = config.FanOutSpec{
+		Mode: config.FanOutModeRoute,
+		Routes: []config.RouteSpec{
+			{
+				Name:  "bad",
+				Match: map[string]any{"unknown_matcher": "x"},
+				To:    config.EndpointRef{Module: "out"},
+			},
+		},
+	}
+	routerRef := config.EndpointRef{Module: "router"}
+	badRoute.Chains["c1"] = config.ChainSpec{
+		From: []config.EndpointRef{{Module: "srv"}},
+		To:   &routerRef,
+	}
+	if err := badRoute.Validate(); err == nil || !strings.Contains(err.Error(), "unknown config key") {
+		t.Fatalf("expected route match validation error, got %v", err)
+	}
+}

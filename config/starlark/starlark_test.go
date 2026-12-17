@@ -906,6 +906,7 @@ flows(
 )
 
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
+raw_srv = io.udp_server("raw_edge", listen = "127.0.0.1:0")
 fw = transform.filter(
     "fw",
     default_action = "drop",
@@ -915,7 +916,7 @@ fw = transform.filter(
 )
 
 chain("main", input = srv, transforms = [fw])
-chain("raw", input = srv, track_flows = False)
+chain("raw", input = raw_srv, track_flows = False)
 `
 	spec, err := darkoobstarlark.Load("flows.star", script)
 	if err != nil {
