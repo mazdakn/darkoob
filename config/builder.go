@@ -23,6 +23,16 @@ type buildOptions struct {
 	registry *Registry
 }
 
+// WithRegistry sets the module Registry used by Build. When omitted, Build
+// uses DefaultRegistry().
+func WithRegistry(r *Registry) BuildOption {
+	return func(o *buildOptions) {
+		if r != nil {
+			o.registry = r
+		}
+	}
+}
+
 // BuildResult holds the compiled Engine along with the instantiated reachable
 // I/O modules, optional flow Table, and the logger constructed from
 // Spec.Engine.LogLevel.
