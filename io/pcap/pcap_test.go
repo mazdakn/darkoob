@@ -303,3 +303,57 @@ func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 		t.Fatalf("PacketsWritten = %d; want 5", w.packetsWritten.Load())
 	}
 }
+
+func TestWriterNonRegularFileSkipsSync(t *testing.T) {
+	// /dev/null with sync=true must not fail Sync() on New, Write, or Close.
+	wNull, err := New(WithPath(os.DevNull), WithSync(true))
+	if err != nil {
+		t.Fatalf("New(DevNull, sync): %v", err)
+	}
+	if wNull.syncFile != nil {
+		t.Fatalf("expected non-regular file %q to have nil syncFile", os.DevNull)
+	}
+	pkt := &packet.Packet{
+		Src:     netip.MustParseAddrPort("10.0.0.1:1000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:2000"),
+		Proto:   proto.UDP,
+		Payload: []byte("discard"),
+	}
+	if err := wNull.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write(DevNull): %v", err)
+	}
+	if err := wNull.Close(); err != nil {
+		t.Fatalf("Close(DevNull): %v", err)
+	}
+
+	// Pipe writer with sync=true must also skip Sync() cleanly.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
+
+	wPipe, err := New(withWriter(pw), WithSync(true))
+	if err != nil {
+		t.Fatalf("New(pipe, sync): %v", err)
+	}
+	if wPipe.syncFile != nil {
+		t.Fatal("expected pipe *os.File to have nil syncFile")
+	}
+	if err := wPipe.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write(pipe): %v", err)
+	}
+	if err := wPipe.Close(); err != nil {
+		t.Fatalf("Close(pipe): %v", err)
+	}
+	_ = pw.Close()
+	data, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatalf("ReadAll(pipe): %v", err)
+	}
+	_, _, recs := parsePcapStream(t, data)
+	if len(recs) != 1 {
+		t.Fatalf("pipe pcap records = %d; want 1", len(recs))
+	}
+}

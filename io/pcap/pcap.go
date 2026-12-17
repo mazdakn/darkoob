@@ -218,10 +218,7 @@ func New(opts ...Option) (*Writer, error) {
 		ownedFile = f
 	}
 
-	var sf syncer
-	if s, ok := dst.(syncer); ok {
-		sf = s
-	}
+	sf := resolveSyncer(dst)
 
 	var hdr [globalHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:4], pcapMagicMicrosec)
@@ -350,8 +347,10 @@ func (w *Writer) Close() error {
 		defer w.mu.Unlock()
 		w.closed = true
 		if w.ownedFile != nil {
-			if err := w.ownedFile.Sync(); err != nil {
-				closeErr = err
+			if w.syncFile != nil {
+				if err := w.syncFile.Sync(); err != nil {
+					closeErr = err
+				}
 			}
 			if err := w.ownedFile.Close(); err != nil && closeErr == nil {
 				closeErr = err
@@ -359,6 +358,19 @@ func (w *Writer) Close() error {
 		}
 	})
 	return closeErr
+}
+
+func resolveSyncer(w io.Writer) syncer {
+	if f, ok := w.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
+			return f
+		}
+		return nil
+	}
+	if s, ok := w.(syncer); ok {
+		return s
+	}
+	return nil
 }
 
 func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
