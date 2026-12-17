@@ -16,7 +16,7 @@ type ipPortMember struct {
 }
 
 func exactIPPortMember(ap netip.AddrPort) ipPortMember {
-	addr := ap.Addr().Unmap()
+	addr := normalizeAddr(ap.Addr())
 	p := ap.Port()
 	return ipPortMember{
 		net:   netip.PrefixFrom(addr, addr.BitLen()),
@@ -89,7 +89,7 @@ func toIPPortMember(v any) (ipPortMember, error) {
 
 // Match reports whether ap is contained in the set.
 func (s *IPPortSet) Match(ap netip.AddrPort) bool {
-	ip := ap.Addr().Unmap()
+	ip := normalizeAddr(ap.Addr())
 	p := ap.Port()
 	s.mu.RLock()
 	defer s.mu.RUnlock()

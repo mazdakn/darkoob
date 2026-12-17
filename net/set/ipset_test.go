@@ -253,4 +253,19 @@ func TestIPSetUnmapsIPv4MappedIPv6(t *testing.T) {
 	if s.Match(netip.MustParseAddr("::ffff:203.0.113.1")) {
 		t.Errorf("unexpected match for ::ffff:203.0.113.1")
 	}
+
+	// Zoned IPv6 link-local addresses must match themselves and CIDR prefixes.
+	zoned := NewIPSet()
+	if err := zoned.Add("fe80::1%eth0"); err != nil {
+		t.Fatalf("Add zoned IPv6: %v", err)
+	}
+	if err := zoned.Add("fe80::/10"); err != nil {
+		t.Fatalf("Add fe80::/10: %v", err)
+	}
+	if !zoned.Match(netip.MustParseAddr("fe80::1%eth0")) {
+		t.Error("expected zoned IPv6 address to match itself")
+	}
+	if !zoned.Match(netip.MustParseAddr("fe80::2%wlan0")) {
+		t.Error("expected zoned IPv6 address to match link-local CIDR")
+	}
 }

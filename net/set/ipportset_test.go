@@ -82,4 +82,12 @@ func TestIPPortSetUnmapsIPv4MappedIPv6(t *testing.T) {
 	if s.Match(netip.MustParseAddrPort("[::ffff:192.168.1.5]:444")) {
 		t.Errorf("unexpected match for wrong port")
 	}
+
+	zoned := NewIPPortSet()
+	if err := zoned.Add("[fe80::1%eth0]:5353"); err != nil {
+		t.Fatalf("Add zoned IPv6 addr:port: %v", err)
+	}
+	if !zoned.Match(netip.MustParseAddrPort("[fe80::1%eth0]:5353")) {
+		t.Error("expected zoned IPv6 AddrPort to match itself")
+	}
 }
