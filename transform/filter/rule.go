@@ -386,13 +386,20 @@ func (r *Rule) match(pkt *packet.Packet) bool {
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
 		return false
 	}
-	if r.states != 0 {
-		if pkt.Flow == nil || (r.states&(1<<uint(pkt.Flow.State()))) == 0 {
-			return false
+	if r.states != 0 || r.notStates != 0 {
+		if pkt.Flow == nil {
+			if r.states != 0 {
+				return false
+			}
+		} else {
+			stateBit := uint8(1 << uint(pkt.Flow.State()))
+			if r.states != 0 && (r.states&stateBit) == 0 {
+				return false
+			}
+			if r.notStates != 0 && (r.notStates&stateBit) != 0 {
+				return false
+			}
 		}
-	}
-	if r.notStates != 0 && pkt.Flow != nil && (r.notStates&(1<<uint(pkt.Flow.State()))) != 0 {
-		return false
 	}
 	if r.dirs != 0 {
 		if pkt.Flow == nil || (r.dirs&(1<<uint(pkt.Direction))) == 0 {
