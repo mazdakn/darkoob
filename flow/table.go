@@ -227,6 +227,7 @@ type Table struct {
 	rejected atomic.Uint64
 
 	closeOnce sync.Once
+	closed    atomic.Bool
 }
 
 var _ io.Closer = (*Table)(nil)
@@ -346,6 +347,9 @@ func (t *Table) Lookup(tuple Tuple) (*Flow, Direction, bool) {
 // If a flow_create hook returns hook.Deny, Track returns
 // (nil, DirForward, false, nil).
 func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload []byte) (*Flow, Direction, bool, error) {
+	if t.closed.Load() {
+		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.name)
+	}
 	if !tuple.IsValid() {
 		return nil, DirForward, true, nil
 	}
@@ -534,6 +538,11 @@ func (t *Table) Stats() Stats {
 	}
 }
 
+// IsClosed reports whether Close has been called on the table.
+func (t *Table) IsClosed() bool {
+	return t != nil && t.closed.Load()
+}
+
 // Close expires all remaining active flows (firing flow_expire hooks) and
 // closes any closable hooks attached to the table. Safe to call multiple times.
 func (t *Table) Close() error {
@@ -542,6 +551,7 @@ func (t *Table) Close() error {
 	}
 	var err error
 	t.closeOnce.Do(func() {
+		t.closed.Store(true)
 		now := time.Now()
 		var remaining []*Flow
 		for i := range t.shards {

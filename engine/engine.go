@@ -220,6 +220,10 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return fmt.Errorf("engine has no bound inputs")
 	}
+	if e.flows != nil && e.flows.IsClosed() {
+		e.mu.Unlock()
+		return fmt.Errorf("engine flow table %q is closed", e.flows.Name())
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	rs := &runState{
@@ -331,6 +335,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	// Supervisor goroutine coordinates ordered, panic-free teardown once all
 	// inputs exit (either naturally, on fatal error, or after ctx cancellation).
 	go func() {
+		defer cancel()
 		inputWG.Wait()
 		for _, h := range fanInHandles {
 			h.inputWG.Wait()

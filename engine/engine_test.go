@@ -596,4 +596,9 @@ func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 	if expired.Load() != 1 {
 		t.Fatalf("expired hook count = %d; want 1", expired.Load())
 	}
+
+	// Restarting an Engine whose flow table was closed during shutdown must fail cleanly.
+	if err := eng.Start(context.Background()); err == nil {
+		t.Fatal("expected error restarting Engine with closed flow table")
+	}
 }
