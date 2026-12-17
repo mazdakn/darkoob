@@ -357,3 +357,40 @@ func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 		t.Fatalf("pipe pcap records = %d; want 1", len(recs))
 	}
 }
+
+func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "secret.pcap")
+	w, err := New(WithPath(outPath), WithLinkType(LinkTypeRaw))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("pcap file mode = %#o; want 0600", perm)
+	}
+
+	// Mismatched MetaCaptureLinkType must be rejected.
+	mismatch := &packet.Packet{
+		Meta: map[string]any{
+			packet.MetaCaptureRaw:      []byte{0x45, 0, 0, 20},
+			packet.MetaCaptureLinkType: LinkTypeEthernet,
+		},
+	}
+	if err := w.Write(context.Background(), mismatch); err == nil {
+		t.Fatal("expected error for mismatched MetaCaptureLinkType")
+	}
+
+	// Plain non-IP, non-UDP payload must not be dumped raw into a LinkTypeRaw stream.
+	nonIP := &packet.Packet{
+		Proto:   proto.TCP,
+		Payload: []byte("plain tcp payload"),
+	}
+	if err := w.Write(context.Background(), nonIP); err == nil {
+		t.Fatal("expected error writing non-IP payload to LinkTypeRaw pcap")
+	}
+}

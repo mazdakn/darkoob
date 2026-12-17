@@ -24,7 +24,6 @@ import (
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const (
@@ -197,10 +196,10 @@ func New(opts ...Option) (*Writer, error) {
 	}
 
 	if cfg.path != "" && cfg.writer != nil {
-		return nil, fmt.Errorf("pcap %q: specify either WithPath or WithWriter, not both", cfg.name)
+		return nil, fmt.Errorf("pcap %q: cannot specify both path and custom writer", cfg.name)
 	}
 	if cfg.path == "" && cfg.writer == nil {
-		return nil, fmt.Errorf("pcap %q: requires WithPath or WithWriter", cfg.name)
+		return nil, fmt.Errorf("pcap %q: requires WithPath", cfg.name)
 	}
 
 	var (
@@ -210,7 +209,7 @@ func New(opts ...Option) (*Writer, error) {
 	if cfg.writer != nil {
 		dst = cfg.writer
 	} else {
-		f, err := os.Create(cfg.path)
+		f, err := os.OpenFile(cfg.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("pcap %q: create %q: %w", cfg.name, cfg.path, err)
 		}
@@ -262,7 +261,7 @@ func (w *Writer) Name() string {
 	return w.name
 }
 
-// Path returns the configured output file path (empty when using WithWriter).
+// Path returns the configured output file path.
 func (w *Writer) Path() string {
 	return w.path
 }
@@ -376,6 +375,11 @@ func resolveSyncer(w io.Writer) syncer {
 func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
 	if rawVal, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok {
 		if raw, ok := rawVal.([]byte); ok && len(raw) > 0 {
+			if ltVal, hasLT := pkt.GetMeta(packet.MetaCaptureLinkType); hasLT {
+				if lt, ok := ltVal.(uint32); ok && lt != w.linkType {
+					return nil, 0, fmt.Errorf("capture link_type %d does not match pcap link_type %d", lt, w.linkType)
+				}
+			}
 			origLen := uint32(len(raw))
 			if origVal, ok := pkt.GetMeta(packet.MetaCaptureOrigLen); ok {
 				if n, ok := origVal.(uint32); ok && n > origLen {
@@ -388,12 +392,16 @@ func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
 		}
 	}
 
-	if w.linkType == LinkTypeRaw && pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {
-		synth, err := netutil.SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
+	if w.linkType == LinkTypeRaw {
+		raw, err := netutil.ExtractRawIP(pkt)
 		if err != nil {
 			return nil, 0, err
 		}
-		return synth, uint32(len(synth)), nil
+		origLen := uint32(len(raw))
+		if pkt.Size > origLen {
+			origLen = pkt.Size
+		}
+		return raw, origLen, nil
 	}
 
 	if len(pkt.Payload) > 0 {
