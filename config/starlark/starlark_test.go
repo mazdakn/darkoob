@@ -983,3 +983,18 @@ chain("cat", input = srv, output = out)
 		t.Fatalf("expected sink output file to be created: %v", err)
 	}
 }
+
+func TestFlowsDurationGuards(t *testing.T) {
+	badScripts := []string{
+		`flows(udp_timeout = float("nan"))`,
+		`flows(udp_timeout = float("inf"))`,
+		`flows(udp_timeout = 10000000000000)`,
+		`flows(udp_timeout = 1e-12)`,
+	}
+	for _, s := range badScripts {
+		full := s + "\nsrv = io.udp_server(\"edge\", listen = \"127.0.0.1:0\")\nchain(\"c\", input = srv)\n"
+		if _, err := darkoobstarlark.Load("bad_dur.star", full); err == nil {
+			t.Errorf("expected Load error for %s", s)
+		}
+	}
+}

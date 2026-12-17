@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -323,17 +324,24 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 			*dst = s
 			return nil
 		case starlark.Int:
+			const maxSec = math.MaxInt64 / int64(time.Second)
 			n, ok := x.Int64()
-			if !ok || n <= 0 {
-				return fmt.Errorf("flows: %s must be positive, got %s", name, x.String())
+			if !ok || n <= 0 || n > maxSec {
+				return fmt.Errorf("flows: %s out of range (1..%d seconds), got %s", name, maxSec, x.String())
 			}
 			*dst = (time.Duration(n) * time.Second).String()
 			return nil
 		case starlark.Float:
-			if float64(x) <= 0 {
-				return fmt.Errorf("flows: %s must be positive, got %v", name, float64(x))
+			const maxSec = float64(math.MaxInt64 / int64(time.Second))
+			f := float64(x)
+			if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f > maxSec {
+				return fmt.Errorf("flows: %s invalid duration %v", name, f)
 			}
-			*dst = time.Duration(float64(x) * float64(time.Second)).String()
+			d := time.Duration(f * float64(time.Second))
+			if d <= 0 {
+				return fmt.Errorf("flows: %s must be at least 1ns, got %v", name, f)
+			}
+			*dst = d.String()
 			return nil
 		default:
 			return fmt.Errorf("flows: %s must be a duration string or seconds, got %s", name, v.Type())

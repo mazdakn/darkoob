@@ -3,6 +3,7 @@ package config_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -889,5 +890,30 @@ func TestBuildResultClosesInLIFOOrder(t *testing.T) {
 	}
 	if len(order) != 2 || order[0] != "tx1" || order[1] != "h1" {
 		t.Fatalf("close order = %v; want [tx1 h1] (LIFO)", order)
+	}
+}
+
+func TestDurationParsingRejectsNaNInfAndOverflow(t *testing.T) {
+	badDurations := []any{
+		math.NaN(),
+		math.Inf(1),
+		math.Inf(-1),
+		int64(math.MaxInt64),
+		float64(1e15),
+		float64(1e-12),
+	}
+	for _, val := range badDurations {
+		spec := config.NewSpec()
+		spec.IO["srv"] = config.ModuleSpec{
+			Type: "udp_server",
+			Config: map[string]any{
+				"listen":         "127.0.0.1:0",
+				"client_timeout": val,
+			},
+		}
+		spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+		if _, err := config.Build(spec); err == nil {
+			t.Errorf("expected Build error for client_timeout=%v", val)
+		}
 	}
 }

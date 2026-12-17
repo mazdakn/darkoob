@@ -562,6 +562,8 @@ func (r *cfgReader) intVal(key string, apply func(int)) {
 	apply(n)
 }
 
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+
 func (r *cfgReader) duration(key string, apply func(time.Duration)) {
 	v, ok := r.lookup(key)
 	if !ok {
@@ -578,11 +580,32 @@ func (r *cfgReader) duration(key string, apply func(time.Duration)) {
 		}
 		apply(parsed)
 	case int:
-		apply(time.Duration(float64(d) * float64(time.Second)))
+		if int64(d) < -maxDurationSeconds || int64(d) > maxDurationSeconds {
+			r.fail(fmt.Errorf("%s: duration %d seconds overflows time.Duration", key, d))
+			return
+		}
+		apply(time.Duration(d) * time.Second)
 	case int64:
-		apply(time.Duration(float64(d) * float64(time.Second)))
+		if d < -maxDurationSeconds || d > maxDurationSeconds {
+			r.fail(fmt.Errorf("%s: duration %d seconds overflows time.Duration", key, d))
+			return
+		}
+		apply(time.Duration(d) * time.Second)
 	case float64:
-		apply(time.Duration(d * float64(time.Second)))
+		if math.IsNaN(d) || math.IsInf(d, 0) {
+			r.fail(fmt.Errorf("%s: invalid duration %v", key, d))
+			return
+		}
+		if d < -float64(maxDurationSeconds) || d > float64(maxDurationSeconds) {
+			r.fail(fmt.Errorf("%s: duration %v seconds overflows time.Duration", key, d))
+			return
+		}
+		dur := time.Duration(d * float64(time.Second))
+		if d > 0 && dur <= 0 {
+			r.fail(fmt.Errorf("%s: duration %v seconds is smaller than 1ns", key, d))
+			return
+		}
+		apply(dur)
 	default:
 		r.fail(fmt.Errorf("%s must be a duration string or seconds, got %T", key, v))
 	}
