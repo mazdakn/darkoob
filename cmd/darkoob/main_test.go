@@ -438,4 +438,17 @@ func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("cat output = %q; want %q", string(got), want)
 	}
+
+	// Negative --max-packets must fail.
+	badCmd := newRootCmd()
+	badCmd.SetErr(&bytes.Buffer{})
+	badCmd.SetArgs([]string{
+		"cat",
+		"--listen", "127.0.0.1:0",
+		"--max-packets", "-1",
+		"--log-level", "error",
+	})
+	if err := badCmd.Execute(); err == nil {
+		t.Fatal("expected error for negative --max-packets")
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -270,6 +271,9 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	if err := wErr.Write(context.Background(), &packet.Packet{Payload: []byte("x")}); err == nil {
 		t.Error("expected write error")
 	}
+	if wErr.packetsWritten.Load() != 0 || wErr.bytesWritten.Load() != 0 {
+		t.Fatalf("failed write incremented counters: pkts=%d bytes=%d", wErr.packetsWritten.Load(), wErr.bytesWritten.Load())
+	}
 
 	es := &errWriter{syncErr: errors.New("io error")}
 	wSyncErr, err := New(WithWriter(es), WithSync(true))
@@ -282,4 +286,130 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	if es.syncs != 1 {
 		t.Fatalf("syncs = %d; want 1", es.syncs)
 	}
+	if wSyncErr.packetsWritten.Load() != 0 || wSyncErr.bytesWritten.Load() != 0 {
+		t.Fatalf("failed sync incremented counters: pkts=%d bytes=%d", wSyncErr.packetsWritten.Load(), wSyncErr.bytesWritten.Load())
+	}
+}
+
+func TestWriterPipeStreamingAndOwnership(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
+
+	w, err := New(WithWriter(pw), WithSync(true), WithDelimiter([]byte("\n")))
+	if err != nil {
+		t.Fatalf("New pipe writer: %v", err)
+	}
+	if w.syncFile != nil {
+		t.Fatal("expected pipe *os.File to have nil syncFile")
+	}
+
+	if err := w.Write(context.Background(), &packet.Packet{Payload: []byte("ping")}); err != nil {
+		t.Fatalf("Write to pipe: %v", err)
+	}
+
+	buf := make([]byte, 16)
+	n, err := pr.Read(buf)
+	if err != nil {
+		t.Fatalf("Read from pipe: %v", err)
+	}
+	if got := string(buf[:n]); got != "ping\n" {
+		t.Fatalf("pipe read = %q; want %q", got, "ping\n")
+	}
+
+	// Close must not close the caller-supplied pipe writer.
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close pipe writer: %v", err)
+	}
+	if _, err := pw.Write([]byte("after-close")); err != nil {
+		t.Fatalf("caller write to pipe after Writer.Close failed: %v", err)
+	}
+	_ = pw.Close()
+	rest, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatalf("ReadAll pipe: %v", err)
+	}
+	if string(rest) != "after-close" {
+		t.Fatalf("post-close pipe read = %q; want %q", string(rest), "after-close")
+	}
+}
+
+func TestWriterBinaryPayloadAndMultiByteDelimiter(t *testing.T) {
+	var buf bytes.Buffer
+	delim := []byte{0x00, '\r', '\n'}
+	w, err := New(WithWriter(&buf), WithDelimiter(delim))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	p1 := []byte{0x00, 0x01, 0xfe, 0xff, 0x00}
+	p2 := []byte{0x80, 0x7f}
+	if err := w.Write(context.Background(), &packet.Packet{Payload: p1}); err != nil {
+		t.Fatalf("Write p1: %v", err)
+	}
+	if err := w.Write(context.Background(), &packet.Packet{Payload: p2}); err != nil {
+		t.Fatalf("Write p2: %v", err)
+	}
+
+	var want []byte
+	want = append(want, p1...)
+	want = append(want, delim...)
+	want = append(want, p2...)
+	want = append(want, delim...)
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Fatalf("binary output = %x; want %x", buf.Bytes(), want)
+	}
+}
+
+func TestWriterLiteralStdoutAndStderrFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, rel := range []string{"./stdout", "./stderr"} {
+		w, err := New(WithPath(rel))
+		if err != nil {
+			t.Fatalf("New(%q): %v", rel, err)
+		}
+		if w.ownedFile == nil {
+			t.Fatalf("New(%q): expected real owned file, not standard stream", rel)
+		}
+		if err := w.Write(context.Background(), &packet.Packet{Payload: []byte(rel)}); err != nil {
+			t.Fatalf("Write(%q): %v", rel, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("Close(%q): %v", rel, err)
+		}
+		got, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", rel, err)
+		}
+		if string(got) != rel {
+			t.Fatalf("ReadFile(%q) = %q; want %q", rel, string(got), rel)
+		}
+	}
+}
+
+func TestWriterConcurrentWriteAndClose(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "race.bin")
+	w, err := New(WithPath(outPath), WithSync(true))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				_ = w.Write(context.Background(), &packet.Packet{Payload: []byte("pkt")})
+			}
+		})
+	}
+	wg.Go(func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("concurrent Close: %v", err)
+		}
+	})
+	wg.Wait()
 }

@@ -762,4 +762,22 @@ func TestBuildFileValidation(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("file rejects unsupported hooks", func(t *testing.T) {
+		spec := config.NewSpec()
+		spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+		spec.IO["sink"] = config.ModuleSpec{
+			Type: "file",
+			Hooks: map[string][]config.ModuleRef{
+				"write": {{Inline: &config.ModuleSpec{Type: "starlark", Config: map[string]any{"code": "def hook(ctx): pass"}}}},
+			},
+		}
+		spec.Chains["c"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "srv"}},
+			To:   &config.EndpointRef{Module: "sink"},
+		}
+		if _, err := config.Build(spec); err == nil || !strings.Contains(err.Error(), "does not support hooks") {
+			t.Fatalf("expected unsupported hooks error, got %v", err)
+		}
+	})
 }
