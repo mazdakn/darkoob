@@ -825,3 +825,69 @@ func TestValidateRejectsDuplicateInputBindingsAndInvalidRouteMatch(t *testing.T)
 		t.Fatalf("expected route match validation error, got %v", err)
 	}
 }
+
+type orderCloserHook struct {
+	name   string
+	closed *[]string
+}
+
+func (h *orderCloserHook) Name() string { return h.name }
+func (h *orderCloserHook) Run(_ context.Context, _ *hook.Context) (hook.Action, error) {
+	return hook.Allow, nil
+}
+func (h *orderCloserHook) Close() error {
+	*h.closed = append(*h.closed, h.name)
+	return nil
+}
+
+type orderCloserTx struct {
+	name   string
+	closed *[]string
+}
+
+func (tx *orderCloserTx) Name() string { return tx.name }
+func (tx *orderCloserTx) Process(_ context.Context, p *packet.Packet) (*packet.Packet, module.Action, error) {
+	return p, module.Continue, nil
+}
+func (tx *orderCloserTx) Close() error {
+	*tx.closed = append(*tx.closed, tx.name)
+	return nil
+}
+
+func TestBuildResultClosesInLIFOOrder(t *testing.T) {
+	var order []string
+	reg := config.DefaultRegistry()
+	if err := reg.RegisterHook("order_hook", func(_ config.BuildContext, name string, _ map[string]any) (hook.Hook, error) {
+		return &orderCloserHook{name: name, closed: &order}, nil
+	}); err != nil {
+		t.Fatalf("RegisterHook: %v", err)
+	}
+	if err := reg.RegisterTransform("order_tx", func(_ config.BuildContext, name string, _ map[string]any) (module.Transformer, error) {
+		return &orderCloserTx{name: name, closed: &order}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTransform: %v", err)
+	}
+
+	spec := config.NewSpec()
+	spec.Hooks["h1"] = config.ModuleSpec{Type: "order_hook"}
+	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
+	spec.Transforms["tx1"] = config.ModuleSpec{
+		Type:  "order_tx",
+		Hooks: map[string][]config.ModuleRef{"packet": {{Ref: "h1"}}},
+	}
+	spec.Chains["c"] = config.ChainSpec{
+		From:       []config.EndpointRef{{Module: "srv"}},
+		Transforms: []config.ModuleRef{{Ref: "tx1"}},
+	}
+
+	res, err := config.Build(spec, config.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := res.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if len(order) != 2 || order[0] != "tx1" || order[1] != "h1" {
+		t.Fatalf("close order = %v; want [tx1 h1] (LIFO)", order)
+	}
+}

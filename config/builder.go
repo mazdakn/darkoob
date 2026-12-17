@@ -52,8 +52,8 @@ func (r *BuildResult) Close() error {
 	}
 	var firstErr error
 	if len(r.closers) > 0 {
-		for _, c := range r.closers {
-			if err := c.Close(); err != nil && firstErr == nil {
+		for i := len(r.closers) - 1; i >= 0; i-- {
+			if err := r.closers[i].Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -134,8 +134,8 @@ func (b *builder) trackCloser(v any) {
 }
 
 func (b *builder) cleanup() {
-	for _, c := range b.closers {
-		_ = c.Close()
+	for i := len(b.closers) - 1; i >= 0; i-- {
+		_ = b.closers[i].Close()
 	}
 }
 
