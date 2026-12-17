@@ -86,11 +86,11 @@ var contextAttrs = map[string]contextAttrSpec{
 	"module":       {get: func(c *starlarkContext) starlark.Value { return starlark.String(c.hctx.Module()) }},
 	"capabilities": {get: func(c *starlarkContext) starlark.Value { return stringsToStarlarkList(c.hctx.Capabilities().Names()) }},
 	"has_cap":      {get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.has_cap", c.methodHasCap) }},
-	"fields":       {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return goMapToStarlarkDict(c.hctx.Fields()) }},
+	"fields":       {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return frozenGoMapToStarlarkDict(c.hctx.Fields()) }},
 	"get":          {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.get", c.methodGet) }},
 	"has":          {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.has", c.methodHas) }},
 	"keys":         {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.keys", c.methodKeys) }},
-	"meta":         {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return goMapToStarlarkDict(c.hctx.Meta()) }},
+	"meta":         {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return frozenGoMapToStarlarkDict(c.hctx.Meta()) }},
 	"get_meta":     {cap: hook.CapRead, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.get_meta", c.methodGetMeta) }},
 	"set":          {cap: hook.CapWrite, get: func(c *starlarkContext) starlark.Value { return starlark.NewBuiltin("hook_context.set", c.methodSet) }},
 	"writable_fields": {cap: hook.CapWrite, get: func(c *starlarkContext) starlark.Value {
@@ -333,7 +333,7 @@ var flowAttrs = map[string]flowAttrSpec{
 		info, _ := f.parent.hctx.FlowInfo()
 		return starlark.MakeUint64(info.RevBytes)
 	}},
-	"meta":     {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value { return goMapToStarlarkDict(f.parent.hctx.FlowMeta()) }},
+	"meta":     {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value { return frozenGoMapToStarlarkDict(f.parent.hctx.FlowMeta()) }},
 	"get_meta": {cap: hook.CapRead, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.get_meta", f.methodGetMeta) }},
 	"set_meta": {cap: hook.CapMeta, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.set_meta", f.methodSetMeta) }},
 	"del_meta": {cap: hook.CapMeta, get: func(f *starlarkFlow) starlark.Value { return starlark.NewBuiltin("flow.del_meta", f.methodDelMeta) }},
@@ -419,6 +419,12 @@ func stringsToStarlarkList(items []string) *starlark.List {
 		elems[i] = starlark.String(s)
 	}
 	return starlark.NewList(elems)
+}
+
+func frozenGoMapToStarlarkDict(m map[string]any) *starlark.Dict {
+	d := goMapToStarlarkDict(m)
+	d.Freeze()
+	return d
 }
 
 func goMapToStarlarkDict(m map[string]any) *starlark.Dict {

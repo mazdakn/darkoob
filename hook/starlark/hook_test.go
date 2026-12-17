@@ -510,3 +510,57 @@ def hook(ctx):
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }
+
+func TestStarlarkHookFrozenDictsByteAtIndexAndPooledBudget(t *testing.T) {
+	evSpec := hook.EventSpec{Name: "ev", Capabilities: hook.CapAll}
+
+	for _, tc := range []struct {
+		name string
+		code string
+	}{
+		{"fields", `def hook(ctx): ctx.fields["a"] = 1; return ALLOW`},
+		{"meta", `def hook(ctx): ctx.meta["a"] = 1; return ALLOW`},
+		{"flow_meta", `def hook(ctx): ctx.flow.meta["a"] = 1; return ALLOW`},
+	} {
+		t.Run("frozen_"+tc.name, func(t *testing.T) {
+			hk, err := starlarkhook.New(starlarkhook.WithCode(tc.code))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ev := newTestEvent(evSpec, "m").WithField("x", 1)
+			ev.WithFlow(hook.FlowInfo{ID: 1, State: "new", Direction: "forward"}, map[string]any{"k": "v"})
+			if _, err := hk.Run(context.Background(), ev.Context()); err == nil || !strings.Contains(err.Error(), "frozen") {
+				t.Fatalf("expected frozen dict error for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// byte_at reports original negative index when out of range.
+	negHook, err := starlarkhook.New(starlarkhook.WithCode(`def hook(ctx): return byte_at("ab", -5) == 0`))
+	if err != nil {
+		t.Fatalf("New negHook: %v", err)
+	}
+	if _, err := negHook.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err == nil || !strings.Contains(err.Error(), "index -5 out of range") {
+		t.Fatalf("expected original negative index -5 in error, got %v", err)
+	}
+
+	// Pooled threads reset their per-invocation step budget accurately across many calls.
+	budgetHook, err := starlarkhook.New(
+		starlarkhook.WithMaxSteps(100),
+		starlarkhook.WithCode(`
+def hook(ctx):
+    total = 0
+    for i in range(5):
+        total += i
+    return ALLOW
+`),
+	)
+	if err != nil {
+		t.Fatalf("New budgetHook: %v", err)
+	}
+	for iter := range 20 {
+		if act, err := budgetHook.Run(context.Background(), newTestEvent(evSpec, "m").Context()); err != nil || act != hook.Allow {
+			t.Fatalf("pooled call %d failed: act=%v err=%v", iter, act, err)
+		}
+	}
+}

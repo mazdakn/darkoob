@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
+	"sync"
 
 	"go.starlark.net/starlark"
 
@@ -112,6 +114,12 @@ func (a actionValue) Freeze()               {}
 func (a actionValue) Truth() starlark.Bool  { return starlark.Bool(hook.Action(a) == hook.Allow) }
 func (a actionValue) Hash() (uint32, error) { return uint32(a) + 1, nil }
 
+type hookCallState struct {
+	thread starlark.Thread
+	sc     starlarkContext
+	args   starlark.Tuple
+}
+
 // Hook runs a pre-compiled, frozen Starlark function against a *hook.Context.
 // It is safe for concurrent use by multiple goroutines.
 type Hook struct {
@@ -119,6 +127,8 @@ type Hook struct {
 	entryFn  starlark.Callable
 	maxSteps uint64
 	logger   *slog.Logger
+	printFn  func(*starlark.Thread, string)
+	pool     sync.Pool
 }
 
 var _ hook.Hook = (*Hook)(nil)
@@ -198,11 +208,16 @@ func New(opts ...Option) (*Hook, error) {
 		return nil, fmt.Errorf("starlark hook %q: entry %q is %s, expected callable function", o.name, o.entry, entryVal.Type())
 	}
 
+	name := o.name
+	logger := o.logger
 	return &Hook{
-		name:     o.name,
+		name:     name,
 		entryFn:  entryFn,
 		maxSteps: o.maxSteps,
-		logger:   o.logger,
+		logger:   logger,
+		printFn: func(_ *starlark.Thread, msg string) {
+			logger.Debug("starlark hook print", "hook", name, "msg", msg)
+		},
 	}, nil
 }
 
@@ -223,24 +238,54 @@ func (h *Hook) Run(ctx context.Context, hctx *hook.Context) (hook.Action, error)
 		}
 	}
 
-	thread := &starlark.Thread{
-		Name: h.name,
-		Print: func(_ *starlark.Thread, msg string) {
-			h.logger.Debug("starlark hook print", "hook", h.name, "msg", msg)
-		},
+	var st *hookCallState
+	if v := h.pool.Get(); v != nil {
+		st = v.(*hookCallState)
+	} else {
+		st = &hookCallState{
+			thread: starlark.Thread{
+				Name:  h.name,
+				Print: h.printFn,
+			},
+		}
+		st.args = starlark.Tuple{&st.sc}
 	}
-	thread.SetMaxExecutionSteps(h.maxSteps)
+	steps := st.thread.ExecutionSteps()
+	if steps > math.MaxUint64-h.maxSteps {
+		st.thread = starlark.Thread{
+			Name:  h.name,
+			Print: h.printFn,
+		}
+		steps = 0
+	}
+	st.thread.SetMaxExecutionSteps(steps + h.maxSteps)
+	st.sc.hctx = hctx
+	st.sc.frozen = false
+	st.sc.capErr = nil
+
+	var stopCancel func() bool
 	if ctx != nil && ctx.Done() != nil {
-		stopCancel := context.AfterFunc(ctx, func() {
+		thread := &st.thread
+		stopCancel = context.AfterFunc(ctx, func() {
 			thread.Cancel("context canceled")
 		})
-		defer stopCancel()
 	}
 
-	sc := &starlarkContext{hctx: hctx}
-	ret, err := starlark.Call(thread, h.entryFn, starlark.Tuple{sc}, nil)
-	if sc.capErr != nil {
-		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, sc.capErr)
+	ret, err := starlark.Call(&st.thread, h.entryFn, st.args, nil)
+	canceled := false
+	if stopCancel != nil {
+		canceled = !stopCancel()
+	}
+	capErr := st.sc.capErr
+	if !canceled && err == nil && capErr == nil {
+		st.sc.hctx = nil
+		st.sc.frozen = false
+		st.sc.capErr = nil
+		h.pool.Put(st)
+	}
+
+	if capErr != nil {
+		return hook.Deny, fmt.Errorf("starlark hook %q: %w", h.name, capErr)
 	}
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
@@ -314,11 +359,12 @@ func builtinByteAt(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "data", &data, "index", &idx); err != nil {
 		return nil, err
 	}
+	origIdx := idx
 	if idx < 0 {
 		idx += len(data)
 	}
 	if idx < 0 || idx >= len(data) {
-		return nil, fmt.Errorf("byte_at: index %d out of range for length %d", idx, len(data))
+		return nil, fmt.Errorf("byte_at: index %d out of range for length %d", origIdx, len(data))
 	}
 	return starlark.MakeInt(int(data[idx])), nil
 }

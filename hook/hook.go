@@ -776,6 +776,9 @@ func (r *Runner) NewEvent(event, moduleName string) (*Event, error) {
 
 // Add appends h to the hook chain for event.
 func (r *Runner) Add(event string, h Hook) error {
+	if r == nil {
+		return fmt.Errorf("hook runner must not be nil")
+	}
 	if event == "" {
 		return fmt.Errorf("hook event name must not be empty")
 	}

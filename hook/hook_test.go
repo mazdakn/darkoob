@@ -465,4 +465,10 @@ func TestFuncHookAndFlowContext(t *testing.T) {
 	if err := ro.SetFlowMeta("k", "v"); !errors.Is(err, hook.ErrCapabilityDenied) {
 		t.Fatalf("expected ErrCapabilityDenied, got %v", err)
 	}
+
+	// Nil runner Add returns an error instead of panicking.
+	var nilRunner *hook.Runner
+	if err := nilRunner.Add("packet", fh); err == nil {
+		t.Fatal("expected error calling Add on nil Runner")
+	}
 }
