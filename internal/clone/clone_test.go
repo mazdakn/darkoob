@@ -45,3 +45,44 @@ func TestMapAndValueDeepCopy(t *testing.T) {
 		t.Errorf("num = %v; want 42", got)
 	}
 }
+
+func TestCloneGenericContainersAndCycles(t *testing.T) {
+	// Typed slices and maps are deep-copied instead of aliased.
+	type item struct{ id int }
+	ptrs := []*item{{id: 1}, {id: 2}}
+	intMap := map[string][]int{"nums": {1, 2, 3}}
+
+	orig := map[string]any{
+		"ptrs":   ptrs,
+		"intMap": intMap,
+		"nilAny": []any(nil),
+	}
+	cp := clone.Map(orig)
+
+	cp["ptrs"].([]*item)[0] = &item{id: 99}
+	cp["intMap"].(map[string][]int)["nums"][0] = 999
+	if orig["ptrs"].([]*item)[0].id != 1 {
+		t.Fatal("typed slice was aliased across clone")
+	}
+	if orig["intMap"].(map[string][]int)["nums"][0] != 1 {
+		t.Fatal("typed map/nested slice was aliased across clone")
+	}
+	if cp["nilAny"].([]any) != nil {
+		t.Fatal("expected nil []any to stay nil")
+	}
+
+	// Cyclic map and cyclic slice must not stack overflow.
+	cycMap := map[string]any{}
+	cycMap["self"] = cycMap
+	cpMap := clone.Map(cycMap)
+	if cpMap["self"] == nil {
+		t.Fatal("expected cyclic map clone to preserve self reference")
+	}
+
+	cycSlice := make([]any, 1)
+	cycSlice[0] = cycSlice
+	cpSlice := clone.Value(cycSlice).([]any)
+	if len(cpSlice) != 1 || cpSlice[0] == nil {
+		t.Fatal("expected cyclic slice clone to preserve self reference")
+	}
+}
