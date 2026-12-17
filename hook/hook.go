@@ -103,6 +103,7 @@ type Event struct {
 	flowMetaSet     map[string]any
 	flowMetaDel     map[string]struct{}
 	flowMetaChanged bool
+	onFieldSet      func(*Event, string, any)
 }
 
 // Event returns the event name.
@@ -111,6 +112,17 @@ func (e *Event) Event() string {
 		return ""
 	}
 	return e.compiled.spec.Name
+}
+
+// WithOnFieldSet installs an optional host callback invoked whenever a hook
+// mutates a field via Context.SetField (useful for keeping aliased fields in
+// sync without adding synthetic entries to ChangedKeys).
+func (e *Event) WithOnFieldSet(fn func(*Event, string, any)) *Event {
+	if e == nil {
+		return nil
+	}
+	e.onFieldSet = fn
+	return e
 }
 
 // WithField sets an initial module-provided field and returns e for chaining.
@@ -325,6 +337,9 @@ func (e *Event) setFieldInternal(key string, val any) {
 		e.changedKeys = slices.Delete(e.changedKeys, idx, idx+1)
 	}
 	e.changedKeys = append(e.changedKeys, key)
+	if e.onFieldSet != nil {
+		e.onFieldSet(e, key, val)
+	}
 }
 
 // Context is the capability-scoped handle passed to Hook.Run. Every operation

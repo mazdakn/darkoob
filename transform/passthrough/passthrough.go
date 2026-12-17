@@ -171,7 +171,8 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		WithField("ingress_iface", pkt.IngressIface).
 		WithField("egress_iface", pkt.EgressIface).
 		WithField("name", pkt.Name).
-		WithMeta(pkt.Meta)
+		WithMeta(pkt.Meta).
+		WithOnFieldSet(syncPacketFieldAliases)
 
 	if pkt.Flow != nil {
 		ev.WithFlow(hook.FlowInfo{
@@ -205,8 +206,12 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		set, del := ev.FlowMetaDelta()
 		pkt.Flow.ApplyMetaDelta(set, del)
 	}
-	if wireChanged && hadOrigRaw {
-		if curRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok && sameCaptureRaw(origRaw, curRaw) {
+	if wireChanged {
+		if curRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw); !ok {
+			if pkt.Meta != nil {
+				delete(pkt.Meta, packet.MetaCaptureOrigLen)
+			}
+		} else if hadOrigRaw && sameCaptureRaw(origRaw, curRaw) {
 			pkt.InvalidateCaptureRaw()
 		}
 	}
@@ -241,15 +246,72 @@ func isWireField(key string) bool {
 }
 
 func sameCaptureRaw(a, b any) bool {
-	switch av := a.(type) {
+	ab, okA := asRawBytes(a)
+	bb, okB := asRawBytes(b)
+	return okA && okB && bytes.Equal(ab, bb)
+}
+
+func asRawBytes(v any) ([]byte, bool) {
+	switch x := v.(type) {
 	case []byte:
-		bv, ok := b.([]byte)
-		return ok && bytes.Equal(av, bv)
+		return x, true
 	case string:
-		bv, ok := b.(string)
-		return ok && av == bv
+		return []byte(x), true
 	default:
-		return false
+		return nil, false
+	}
+}
+
+func syncPacketFieldAliases(ev *hook.Event, key string, val any) {
+	switch key {
+	case "src", "dst":
+		s, err := toString(key, val)
+		if err != nil {
+			return
+		}
+		if s == "" {
+			ev.WithField(key+"_ip", "").WithField(key+"_port", 0)
+			return
+		}
+		if ap, err := netip.ParseAddrPort(s); err == nil {
+			ev.WithField(key+"_ip", ap.Addr().String()).WithField(key+"_port", int(ap.Port()))
+		}
+	case "src_ip", "dst_ip":
+		base := key[:3]
+		s, err := toString(key, val)
+		if err != nil {
+			return
+		}
+		var port uint16
+		if pv, ok := ev.Field(base + "_port"); ok {
+			if p, err := conv.ToUint16(pv); err == nil {
+				port = p
+			}
+		}
+		if s == "" {
+			ev.WithField(base, "")
+			return
+		}
+		if ip, err := netip.ParseAddr(s); err == nil {
+			ev.WithField(base, netip.AddrPortFrom(ip, port).String())
+		}
+	case "src_port", "dst_port":
+		base := key[:3]
+		p, err := conv.ToUint16(val)
+		if err != nil {
+			return
+		}
+		if iv, ok := ev.Field(base + "_ip"); ok {
+			if s, err := toString(base+"_ip", iv); err == nil && s != "" {
+				if ip, err := netip.ParseAddr(s); err == nil {
+					ev.WithField(base, netip.AddrPortFrom(ip, p).String())
+				}
+			}
+		}
+	case "payload":
+		if raw, err := toBytes(key, val); err == nil {
+			ev.WithField("size", len(raw))
+		}
 	}
 }
 
@@ -311,7 +373,9 @@ func applyField(pkt *packet.Packet, key string, val any) error {
 	case "dst_port":
 		return applyPort(&pkt.Dst, key, val)
 	case "proto":
-		switch val.(type) {
+		switch v := val.(type) {
+		case proto.Proto:
+			pkt.Proto = v
 		case string, []byte:
 			s, _ := toString(key, val)
 			pr, err := proto.Parse(s)

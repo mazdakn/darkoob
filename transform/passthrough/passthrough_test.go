@@ -540,3 +540,66 @@ func TestPassthroughFlowMetaDeltaPreservesConcurrentUpdates(t *testing.T) {
 		t.Fatal("expected remove_me to be deleted")
 	}
 }
+
+func TestPassthroughProtoTypeAliasSyncAndOrigLenInvalidation(t *testing.T) {
+	h1 := newTestHook("mut-src-proto", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		if err := hctx.SetField("proto", proto.TCP); err != nil {
+			return hook.Deny, err
+		}
+		if err := hctx.SetField("src", "10.9.8.7:4321"); err != nil {
+			return hook.Deny, err
+		}
+		if err := hctx.SetField("payload", []byte("new-payload")); err != nil {
+			return hook.Deny, err
+		}
+		// Delete capture.raw while keeping capture.orig_len; orig_len must be invalidated.
+		if err := hctx.DelMeta(packet.MetaCaptureRaw); err != nil {
+			return hook.Deny, err
+		}
+		return hook.Allow, nil
+	})
+	var seenIP string
+	var seenPort, seenSize int
+	h2 := newTestHook("read-aliases", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+		if v, ok := hctx.Field("src_ip"); ok {
+			seenIP = v.(string)
+		}
+		if v, ok := hctx.Field("src_port"); ok {
+			seenPort = v.(int)
+		}
+		if v, ok := hctx.Field("size"); ok {
+			seenSize = v.(int)
+		}
+		return hook.Allow, nil
+	})
+
+	tx, err := passthrough.New(
+		passthrough.WithHook(passthrough.EventPacket, h1),
+		passthrough.WithHook(passthrough.EventPacket, h2),
+	)
+	if err != nil {
+		t.Fatalf("passthrough.New: %v", err)
+	}
+	defer func() { _ = tx.Close() }()
+
+	pkt, _ := packet.New(
+		packet.WithProto(proto.UDP),
+		packet.WithSrcAddrPort("1.2.3.4:1111"),
+		packet.WithPayload([]byte("hi")),
+		packet.WithMeta(packet.MetaCaptureRaw, []byte("raw")),
+		packet.WithMeta(packet.MetaCaptureOrigLen, uint32(99)),
+	)
+	out, act, err := tx.Process(context.Background(), pkt)
+	if err != nil || act != module.Continue {
+		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if out.Proto != proto.TCP {
+		t.Fatalf("Proto = %v; want TCP", out.Proto)
+	}
+	if seenIP != "10.9.8.7" || seenPort != 4321 || seenSize != len("new-payload") {
+		t.Fatalf("hook2 observed stale aliases: ip=%q port=%d size=%d", seenIP, seenPort, seenSize)
+	}
+	if _, ok := out.GetMeta(packet.MetaCaptureOrigLen); ok {
+		t.Fatal("expected MetaCaptureOrigLen to be cleared on wire mutation when MetaCaptureRaw absent")
+	}
+}
