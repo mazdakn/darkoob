@@ -54,7 +54,7 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 - **Rule matching semantics**:
   - All configured criteria on a rule are **ANDed** together (protocol, source endpoint, destination endpoint, payload regex).
   - Repeated inline options of the same type (e.g., multiple ports or CIDRs) coalesce into a set (**OR** within that set).
-  - Both positive (`With*`) and negated (`WithNot*`) variants are supported for protocol, IP/CIDR, port, `ip:port`, interface, flow state/direction, and named `set.EndpointSet` matchers.
+  - Both positive (`With*`) and negated (`WithNot*`) variants are supported for protocol, IP/CIDR, port, `ip:port`, interface, and flow state/direction matchers.
   - Payload matching uses Go's RE2 regular expressions (`regexp`).
 - **Counters**: Each matching rule atomically increments `Rule.PacketCount()` (by `1`) and `Rule.ByteCount()` (by `pkt.Size`).
 - **Tracing**: When `WithTrace(true)` (`trace = True`) is enabled, `Process` records every rule inspected during evaluation (`[]*Rule`) under `pkt.Meta[filter.TraceMetaKey]` (`"filter.trace"`).
@@ -85,7 +85,6 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 | `WithDstAddrPort` / `WithNotDstAddrPort` | `dst_addr_port` / `not_dst_addr_port` | Destination `ip:port` |
 | `WithSrcIface` / `WithNotSrcIface` | `src_iface` / `not_src_iface` | Ingress interface name |
 | `WithDstIface` / `WithNotDstIface` | `dst_iface` / `not_dst_iface` | Egress interface name |
-| `WithSrcSet` / `WithNotSrcSet` / `WithDstSet` / `WithNotDstSet` | *(Go API only)* | Reusable `set.EndpointSet` |
 | `WithState` / `WithNotState` | `state` / `not_state` | Tracked flow lifecycle state (`"new"`, `"established"`, `"closing"`, `"closed"`) |
 | `WithDirection` / `WithNotDirection` | `direction` / `not_direction` | Tracked flow direction (`"forward"`, `"reverse"`) |
 | `WithPayload` | `payload` | Regular expression matched against `pkt.Payload` |

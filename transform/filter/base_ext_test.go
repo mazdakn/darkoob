@@ -3,11 +3,10 @@ package filter_test
 import (
 	"testing"
 
-	"github.com/mazdakn/darkoob/transform/filter"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/port"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/net/set"
+	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 func expectMatchResult(t *testing.T, result *filter.Result, expectedVerdict filter.Action, expectedRule string) {
@@ -53,14 +52,6 @@ func mustParsePort(t *testing.T, raw string) port.Port {
 	return p
 }
 
-func mustAddToSet(t *testing.T, err error) {
-	t.Helper()
-
-	if err != nil {
-		t.Fatalf("add to set: %v", err)
-	}
-}
-
 func mustNewPacket(t testing.TB, opts ...packet.Option) *packet.Packet {
 	t.Helper()
 	pkt, err := packet.New(opts...)
@@ -75,26 +66,15 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
 	udp := mustParseProto(t, "udp")
+	httpPort := mustParsePort(t, "http")
 	https := mustParsePort(t, "https")
-
-	adminSources := set.NewIPSet()
-	mustAddToSet(t, adminSources.Add("10.0.0.0/8"))
-
-	mgmtIfaces := set.NewIfaceSet()
-	mustAddToSet(t, mgmtIfaces.Add("mgmt0"))
-
-	webPorts := set.NewPortSet()
-	mustAddToSet(t, webPorts.Add("http"))
-	mustAddToSet(t, webPorts.Add(https))
-
-	dnsTargets := set.NewIPPortSet()
-	mustAddToSet(t, dnsTargets.Add("8.8.8.8,53"))
 
 	allowAdminWeb, err := filter.NewRule(
 		filter.WithName("allow-admin-web"),
-		filter.WithSrcSet(adminSources),
-		filter.WithSrcSet(mgmtIfaces),
-		filter.WithDstSet(webPorts),
+		filter.WithSrcNet("10.0.0.0/8"),
+		filter.WithSrcIface("mgmt0"),
+		filter.WithDstPort(httpPort.Resolve()),
+		filter.WithDstPort(https.Resolve()),
 		filter.WithProto(tcp),
 		filter.WithAction(accept),
 	)
@@ -104,7 +84,7 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 
 	allowDNS, err := filter.NewRule(
 		filter.WithName("allow-public-dns"),
-		filter.WithDstSet(dnsTargets),
+		filter.WithDstAddrPort("8.8.8.8:53"),
 		filter.WithProto(udp),
 		filter.WithAction(accept),
 	)
@@ -202,9 +182,6 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	tcp := mustParseProto(t, "tcp")
 	appPort := mustParsePort(t, "8080")
 
-	trustedSources := set.NewIPSet()
-	mustAddToSet(t, trustedSources.Add("192.0.2.0/24"))
-
 	// Add higher-order drop rule before lower-order accept rule to verify
 	// Engine.AddRule sorts rules by ascending Order.
 	dropApp, err := filter.NewRule(
@@ -221,7 +198,7 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	allowTrustedApp, err := filter.NewRule(
 		filter.WithName("allow-trusted-app"),
 		filter.WithOrder(10),
-		filter.WithSrcSet(trustedSources),
+		filter.WithSrcNet("192.0.2.0/24"),
 		filter.WithDstPort(appPort.Resolve()),
 		filter.WithProto(tcp),
 		filter.WithAction(accept),

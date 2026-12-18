@@ -58,17 +58,13 @@ func ParseAction(s string) (Action, error) {
 	}
 }
 
-// endpointFilter holds the inline and named-set conditions for a single packet
-// endpoint (source or destination) and polarity (positive or negated). Keeping
-// inline sets separate from named sets ensures repeated inline options (e.g.
-// WithSrcPort) coalesce with each other without mutating caller-owned sets
-// attached via WithSrcSet/WithDstSet.
+// endpointFilter holds the inline match conditions for a single packet
+// endpoint (source or destination) and polarity (positive or negated).
 type endpointFilter struct {
 	ips     *set.IPSet
 	ports   *set.PortSet
 	ipPorts *set.IPPortSet
 	ifaces  *set.IfaceSet
-	named   []set.EndpointSet
 }
 
 func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) bool {
@@ -78,19 +74,17 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	if f.ips != nil && f.ips.Match(ap.Addr()) == negate {
 		return false
 	}
-	if f.ports != nil && f.ports.MatchEndpoint(ap, iface) == negate {
-		return false
+	if f.ports != nil {
+		matched := ap != (netip.AddrPort{}) && f.ports.Match(ap.Port())
+		if matched == negate {
+			return false
+		}
 	}
 	if f.ipPorts != nil && f.ipPorts.Match(ap) == negate {
 		return false
 	}
 	if f.ifaces != nil && f.ifaces.Match(iface) == negate {
 		return false
-	}
-	for _, s := range f.named {
-		if s.MatchEndpoint(ap, iface) == negate {
-			return false
-		}
 	}
 	return true
 }
@@ -187,41 +181,6 @@ func WithProto(p proto.Proto) RuleOption {
 
 func WithNotProto(p proto.Proto) RuleOption {
 	return withProto(p, true)
-}
-
-// Named set options.
-
-func withEndpointSet(s set.EndpointSet, dst, negate bool) RuleOption {
-	return func(r *Rule) error {
-		if s == nil {
-			return fmt.Errorf("set must not be nil")
-		}
-		f := r.endpoint(dst, negate)
-		f.named = append(f.named, s)
-		return nil
-	}
-}
-
-// WithSrcSet matches packets whose source-derived value (address, port,
-// address:port, or ingress interface) is in s.
-func WithSrcSet(s set.EndpointSet) RuleOption {
-	return withEndpointSet(s, false, false)
-}
-
-// WithNotSrcSet matches packets whose source-derived value is not in s.
-func WithNotSrcSet(s set.EndpointSet) RuleOption {
-	return withEndpointSet(s, false, true)
-}
-
-// WithDstSet matches packets whose destination-derived value (address, port,
-// address:port, or egress interface) is in s.
-func WithDstSet(s set.EndpointSet) RuleOption {
-	return withEndpointSet(s, true, false)
-}
-
-// WithNotDstSet matches packets whose destination-derived value is not in s.
-func WithNotDstSet(s set.EndpointSet) RuleOption {
-	return withEndpointSet(s, true, true)
 }
 
 // Source and destination port options.

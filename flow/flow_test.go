@@ -85,7 +85,6 @@ func TestTableSymmetricBidirectionalTracking(t *testing.T) {
 
 	// Flow metadata written on forward direction must be visible on reverse.
 	f1.SetMeta("tags", []string{"dns"})
-	f1.SetExt("parser", 42)
 
 	f2, dir2, allowed, err := tbl.Track(ctx, rev, 128, []byte("answer"))
 	if err != nil || !allowed || f2 != f1 {
@@ -97,8 +96,10 @@ func TestTableSymmetricBidirectionalTracking(t *testing.T) {
 	if f2.RevPackets() != 1 || f2.RevBytes() != 128 {
 		t.Fatalf("unexpected reverse counters: %d/%d", f2.RevPackets(), f2.RevBytes())
 	}
-	if v, ok := f2.GetExt("parser"); !ok || v != 42 {
-		t.Fatalf("GetExt(parser) = (%v, %v); want (42, true)", v, ok)
+	if v, ok := f2.GetMeta("tags"); !ok {
+		t.Fatal("GetMeta(tags) missing on reverse flow")
+	} else if tags, ok := v.([]string); !ok || len(tags) != 1 || tags[0] != "dns" {
+		t.Fatalf("GetMeta(tags) = %#v; want []string{\"dns\"}", v)
 	}
 
 	// Lookup should find both directions without mutating counters.

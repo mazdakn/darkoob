@@ -104,11 +104,6 @@ func (s *IPPortSet) Match(ap netip.AddrPort) bool {
 	return false
 }
 
-// MatchEndpoint implements EndpointSet by matching against ap.
-func (s *IPPortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
-	return s.Match(ap)
-}
-
 // String returns a human-readable representation of the IPPortSet.
 func (s *IPPortSet) String() string {
 	s.mu.RLock()

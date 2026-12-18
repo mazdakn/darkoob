@@ -3,7 +3,6 @@ package set
 import (
 	"cmp"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -99,15 +98,6 @@ func (p *PortSet) Match(port uint16) bool {
 		}
 	}
 	return false
-}
-
-// MatchEndpoint implements EndpointSet by matching against ap.Port().
-// A zero (unset) netip.AddrPort{} never matches.
-func (p *PortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
-	if ap == (netip.AddrPort{}) {
-		return false
-	}
-	return p.Match(ap.Port())
 }
 
 // String returns a human-readable representation of the PortSet.

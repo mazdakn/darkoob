@@ -2,7 +2,6 @@ package set
 
 import (
 	"fmt"
-	"net/netip"
 	"strings"
 	"sync"
 	"unicode"
@@ -57,11 +56,6 @@ func (s *IfaceSet) Match(iface string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.exists(iface)
-}
-
-// MatchEndpoint implements EndpointSet by matching against iface.
-func (s *IfaceSet) MatchEndpoint(_ netip.AddrPort, iface string) bool {
-	return s.Match(iface)
 }
 
 // String returns a human-readable representation of the IfaceSet.

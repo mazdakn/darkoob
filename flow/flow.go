@@ -174,7 +174,6 @@ type Flow struct {
 	replyTuple Tuple
 	aliases    []Tuple
 	meta       map[string]any
-	ext        map[any]any
 }
 
 func newFlow(id ID, orig, reply Tuple, now time.Time, initialMeta map[string]any) *Flow {
@@ -341,52 +340,6 @@ func (f *Flow) Meta() map[string]any {
 	cp := clone.Map(f.meta)
 	f.mu.RUnlock()
 	return cp
-}
-
-// ReplaceMeta replaces the flow's metadata map with a deep clone of m.
-func (f *Flow) ReplaceMeta(m map[string]any) {
-	if f == nil {
-		return
-	}
-	cp := clone.Map(m)
-	f.mu.Lock()
-	f.meta = cp
-	f.mu.Unlock()
-}
-
-// GetExt retrieves an arbitrary typed extension value stored under key (for
-// example, L4/L7 protocol parser state attached by Go modules).
-func (f *Flow) GetExt(key any) (any, bool) {
-	if f == nil {
-		return nil, false
-	}
-	f.mu.RLock()
-	v, ok := f.ext[key]
-	f.mu.RUnlock()
-	return v, ok
-}
-
-// SetExt stores an arbitrary typed extension value under key.
-func (f *Flow) SetExt(key, val any) {
-	if f == nil || key == nil {
-		return
-	}
-	f.mu.Lock()
-	if f.ext == nil {
-		f.ext = make(map[any]any)
-	}
-	f.ext[key] = val
-	f.mu.Unlock()
-}
-
-// DelExt removes an extension value stored under key.
-func (f *Flow) DelExt(key any) {
-	if f == nil {
-		return
-	}
-	f.mu.Lock()
-	delete(f.ext, key)
-	f.mu.Unlock()
 }
 
 func (f *Flow) updateLastSeen(now time.Time) {

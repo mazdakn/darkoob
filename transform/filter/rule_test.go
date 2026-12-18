@@ -7,7 +7,6 @@ import (
 
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/net/set"
 )
 
 func mustNew(opts ...RuleOption) *Rule {
@@ -671,284 +670,27 @@ func TestCombinedPositiveAndNegativeRuleMatch(t *testing.T) {
 	}
 }
 
-func TestWithSetNilFails(t *testing.T) {
-	r, err := NewRule(WithSrcSet(nil))
-	if err == nil {
-		t.Fatal("NewRule(WithSrcSet(nil)) expected error, got nil")
+func TestPortZeroRejectsUnsetEndpoint(t *testing.T) {
+	rSrc := mustNew(WithSrcPort(0))
+	rDst := mustNew(WithDstPort(0))
+
+	pktUnset := mustNewPacket(t)
+	if rSrc.Match(pktUnset) {
+		t.Error("WithSrcPort(0) matched packet with unset Src")
 	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
+	if rDst.Match(pktUnset) {
+		t.Error("WithDstPort(0) matched packet with unset Dst")
 	}
 
-	r, err = NewRule(WithNotSrcSet(nil))
-	if err == nil {
-		t.Fatal("NewRule(WithNotSrcSet(nil)) expected error, got nil")
-	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
-	}
-
-	r, err = NewRule(WithDstSet(nil))
-	if err == nil {
-		t.Fatal("NewRule(WithDstSet(nil)) expected error, got nil")
-	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
-	}
-
-	r, err = NewRule(WithNotDstSet(nil))
-	if err == nil {
-		t.Fatal("NewRule(WithNotDstSet(nil)) expected error, got nil")
-	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
-	}
-}
-
-func TestNamedSetRuleMatchWithNamedPortString(t *testing.T) {
-	// Build a port set using well-known port names as strings.
-	portSet := set.NewPortSet()
-	_ = portSet.Add("http")
-	_ = portSet.Add("https")
-
-	pktHTTP := mustNewPacket(t, packet.WithDstPort(80))
-	pktHTTPS := mustNewPacket(t, packet.WithDstPort(443))
-	pktOther := mustNewPacket(t, packet.WithDstPort(8080))
-
-	r := mustNew(WithDstSet(portSet))
-	if !r.Match(pktHTTP) {
-		t.Error("r.Match(pktHTTP) = false; want true")
-	}
-	if !r.Match(pktHTTPS) {
-		t.Error("r.Match(pktHTTPS) = false; want true")
-	}
-	if r.Match(pktOther) {
-		t.Error("r.Match(pktOther) = true; want false")
-	}
-}
-
-func TestNamedSetRuleMatch(t *testing.T) {
-	ipSet := set.NewIPSet()
-	_ = ipSet.Add("10.0.0.0/8")
-
-	portSet := set.NewPortSet()
-	_ = portSet.Add(uint16(80))
-
-	pktMatch := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(55555), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("1.1.1.1"), packet.WithDstPort(80),
+	pktExplicitZero := mustNewPacket(t,
+		packet.WithSrcAddrPort("10.0.0.1:0"),
+		packet.WithDstAddrPort("10.0.0.2:0"),
 	)
-	pktNoMatchIP := mustNewPacket(t,
-		packet.WithSrcAddr("192.168.1.1"), packet.WithSrcPort(55555), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("1.1.1.1"), packet.WithDstPort(80),
-	)
-	pktNoMatchPort := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(55555), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("1.1.1.1"), packet.WithDstPort(443),
-	)
-
-	r := mustNew(WithSrcSet(ipSet), WithDstSet(portSet))
-	if !r.Match(pktMatch) {
-		t.Error("r.Match(pktMatch) = false; want true")
+	if !rSrc.Match(pktExplicitZero) {
+		t.Error("WithSrcPort(0) did not match packet with explicit 10.0.0.1:0")
 	}
-	if r.Match(pktNoMatchIP) {
-		t.Error("r.Match(pktNoMatchIP) = true; want false")
-	}
-	if r.Match(pktNoMatchPort) {
-		t.Error("r.Match(pktNoMatchPort) = true; want false")
-	}
-}
-
-func TestNamedSetRuleMatchDstIPSet(t *testing.T) {
-	ipSet := set.NewIPSet()
-	_ = ipSet.Add("1.1.1.0/24")
-
-	pktMatch := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithDstAddr("1.1.1.1"),
-	)
-	pktNoMatch := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithDstAddr("2.2.2.2"),
-	)
-
-	r := mustNew(WithDstSet(ipSet))
-	if !r.Match(pktMatch) {
-		t.Error("r.Match(pktMatch) = false; want true")
-	}
-	if r.Match(pktNoMatch) {
-		t.Error("r.Match(pktNoMatch) = true; want false")
-	}
-}
-
-func TestNamedSetRuleMatchSrcPortSet(t *testing.T) {
-	portSet := set.NewPortSet()
-	_ = portSet.Add(uint16(55555))
-
-	pktMatch := mustNewPacket(t,
-		packet.WithSrcPort(55555),
-	)
-	pktNoMatch := mustNewPacket(t,
-		packet.WithSrcPort(12345),
-	)
-
-	r := mustNew(WithSrcSet(portSet))
-	if !r.Match(pktMatch) {
-		t.Error("r.Match(pktMatch) = false; want true")
-	}
-	if r.Match(pktNoMatch) {
-		t.Error("r.Match(pktNoMatch) = true; want false")
-	}
-}
-
-func TestNegatedNamedSetRuleMatch(t *testing.T) {
-	// NotSrcIPSet: packets whose source is in the set should NOT match.
-	srcIPSet := set.NewIPSet()
-	_ = srcIPSet.Add("10.0.0.0/8")
-
-	rNegSrc := mustNew(WithNotSrcSet(srcIPSet))
-	pktInSet := mustNewPacket(t, packet.WithSrcAddr("10.1.2.3"))
-	pktOutSet := mustNewPacket(t, packet.WithSrcAddr("192.168.1.1"))
-	if rNegSrc.Match(pktInSet) {
-		t.Error("rNegSrc.Match(pktInSet) = true; want false")
-	}
-	if !rNegSrc.Match(pktOutSet) {
-		t.Error("rNegSrc.Match(pktOutSet) = false; want true")
-	}
-
-	// NotDstIPSet: packets whose destination is in the set should NOT match.
-	dstIPSet := set.NewIPSet()
-	_ = dstIPSet.Add("1.1.1.0/24")
-
-	rNegDst := mustNew(WithNotDstSet(dstIPSet))
-	pktDstIn := mustNewPacket(t, packet.WithDstAddr("1.1.1.1"))
-	pktDstOut := mustNewPacket(t, packet.WithDstAddr("2.2.2.2"))
-	if rNegDst.Match(pktDstIn) {
-		t.Error("rNegDst.Match(pktDstIn) = true; want false")
-	}
-	if !rNegDst.Match(pktDstOut) {
-		t.Error("rNegDst.Match(pktDstOut) = false; want true")
-	}
-
-	// NotSrcPortSet: packets whose source port is in the set should NOT match.
-	srcPortSet := set.NewPortSet()
-	_ = srcPortSet.Add(uint16(55555))
-
-	rNotSrcPort := mustNew(WithNotSrcSet(srcPortSet))
-	pktSrcPortIn := mustNewPacket(t, packet.WithSrcPort(55555))
-	pktSrcPortOut := mustNewPacket(t, packet.WithSrcPort(12345))
-	if rNotSrcPort.Match(pktSrcPortIn) {
-		t.Error("rNotSrcPort.Match(pktSrcPortIn) = true; want false")
-	}
-	if !rNotSrcPort.Match(pktSrcPortOut) {
-		t.Error("rNotSrcPort.Match(pktSrcPortOut) = false; want true")
-	}
-
-	// NotDstPortSet: packets whose destination port is in the set should NOT match.
-	dstPortSet := set.NewPortSet()
-	_ = dstPortSet.Add(uint16(80))
-
-	rNotDstPort := mustNew(WithNotDstSet(dstPortSet))
-	pktDstPortIn := mustNewPacket(t, packet.WithDstPort(80))
-	pktDstPortOut := mustNewPacket(t, packet.WithDstPort(443))
-	if rNotDstPort.Match(pktDstPortIn) {
-		t.Error("rNotDstPort.Match(pktDstPortIn) = true; want false")
-	}
-	if !rNotDstPort.Match(pktDstPortOut) {
-		t.Error("rNotDstPort.Match(pktDstPortOut) = false; want true")
-	}
-}
-
-func TestCombinedPositiveAndNegativeNamedSetMatch(t *testing.T) {
-	// Match src in 10.0.0.0/8 named set but NOT in 10.10.0.0/16 named set.
-	posSet := set.NewIPSet()
-	_ = posSet.Add("10.0.0.0/8")
-
-	negSet := set.NewIPSet()
-	_ = negSet.Add("10.10.0.0/16")
-
-	r := mustNew(WithSrcSet(posSet), WithNotSrcSet(negSet))
-
-	// In 10.0.0.0/8, not in 10.10.0.0/16 → should match
-	pktMatch := mustNewPacket(t, packet.WithSrcAddr("10.1.2.3"))
-	if !r.Match(pktMatch) {
-		t.Error("r.Match(pktMatch) = false; want true")
-	}
-	// In 10.0.0.0/8 AND in 10.10.0.0/16 → excluded by neg
-	pktNotHit := mustNewPacket(t, packet.WithSrcAddr("10.10.0.5"))
-	if r.Match(pktNotHit) {
-		t.Error("r.Match(pktNotHit) = true; want false")
-	}
-	// Not in 10.0.0.0/8 at all → excluded by positive
-	pktOutside := mustNewPacket(t, packet.WithSrcAddr("172.16.0.1"))
-	if r.Match(pktOutside) {
-		t.Error("r.Match(pktOutside) = true; want false")
-	}
-}
-
-func TestIPPortSetRuleMatch(t *testing.T) {
-	srcSet := set.NewIPPortSet()
-	_ = srcSet.Add("10.0.0.0/8,1000-2000")
-	dstSet := set.NewIPPortSet()
-	_ = dstSet.Add("1.1.1.1,443")
-
-	r := mustNew(WithSrcSet(srcSet), WithDstSet(dstSet))
-
-	pktMatch := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(1500), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("1.1.1.1"), packet.WithDstPort(443),
-	)
-	if !r.Match(pktMatch) {
-		t.Error("r.Match(pktMatch) = false; want true")
-	}
-
-	pktNoMatch := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(999), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("1.1.1.1"), packet.WithDstPort(443),
-	)
-	if r.Match(pktNoMatch) {
-		t.Error("r.Match(pktNoMatch) = true; want false")
-	}
-}
-
-func TestNegatedIPPortSetRuleMatch(t *testing.T) {
-	negSet := set.NewIPPortSet()
-	_ = negSet.Add("10.0.0.0/8,53")
-
-	r := mustNew(WithNotSrcSet(negSet), WithNotDstSet(negSet))
-
-	// src port 53 and dst port 53 both in set → not matched
-	pkt1 := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(53), packet.WithProto(proto.UDP),
-		packet.WithDstAddr("10.2.3.4"), packet.WithDstPort(53),
-	)
-	if r.Match(pkt1) {
-		t.Error("r.Match(pkt1) = true; want false")
-	}
-
-	// src 10.1.2.3:53 is excluded; any protocol is excluded now
-	pkt2 := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(53), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("10.2.3.4"), packet.WithDstPort(53),
-	)
-	if r.Match(pkt2) {
-		t.Error("r.Match(pkt2) = true; want false")
-	}
-
-	// src port not in set → src passes; dst also excluded → not matched
-	pkt3 := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(80), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("10.2.3.4"), packet.WithDstPort(53),
-	)
-	if r.Match(pkt3) {
-		t.Error("r.Match(pkt3) = true; want false")
-	}
-
-	// neither src nor dst in set → matched
-	pkt4 := mustNewPacket(t,
-		packet.WithSrcAddr("10.1.2.3"), packet.WithSrcPort(80), packet.WithProto(proto.TCP),
-		packet.WithDstAddr("10.2.3.4"), packet.WithDstPort(80),
-	)
-	if !r.Match(pkt4) {
-		t.Error("r.Match(pkt4) = false; want true")
+	if !rDst.Match(pktExplicitZero) {
+		t.Error("WithDstPort(0) did not match packet with explicit 10.0.0.2:0")
 	}
 }
 
@@ -1134,136 +876,6 @@ func TestEgressIfaceAndNotEgressIfaceMatch(t *testing.T) {
 	}
 }
 
-func TestIfaceSetRuleMatch(t *testing.T) {
-	ifaceSet := set.NewIfaceSet()
-	_ = ifaceSet.Add("eth0")
-	_ = ifaceSet.Add("eth1")
-
-	pktIngressEth0 := mustNewPacket(t, packet.WithSrcAddr("10.0.0.1"), packet.WithIngressIface("eth0"))
-	pktIngressEth1 := mustNewPacket(t, packet.WithSrcAddr("10.0.0.2"), packet.WithIngressIface("eth1"))
-	pktIngressEth2 := mustNewPacket(t, packet.WithSrcAddr("10.0.0.3"), packet.WithIngressIface("eth2"))
-	pktNoIface := mustNewPacket(t, packet.WithSrcAddr("10.0.0.4"))
-
-	// IfaceSet on Source — matches against ingress iface.
-	rSrc := mustNew(WithSrcSet(ifaceSet))
-	if !rSrc.Match(pktIngressEth0) {
-		t.Error("rSrc.Match(pktIngressEth0) = false; want true")
-	}
-	if !rSrc.Match(pktIngressEth1) {
-		t.Error("rSrc.Match(pktIngressEth1) = false; want true")
-	}
-	if rSrc.Match(pktIngressEth2) {
-		t.Error("rSrc.Match(pktIngressEth2) = true; want false")
-	}
-	if rSrc.Match(pktNoIface) {
-		t.Error("rSrc.Match(pktNoIface) = true; want false")
-	}
-
-	pktEgressEth0 := mustNewPacket(t, packet.WithDstAddr("10.0.0.1"), packet.WithEgressIface("eth0"))
-	pktEgressEth1 := mustNewPacket(t, packet.WithDstAddr("10.0.0.2"), packet.WithEgressIface("eth1"))
-	pktEgressEth2 := mustNewPacket(t, packet.WithDstAddr("10.0.0.3"), packet.WithEgressIface("eth2"))
-
-	// IfaceSet on Destination — matches against egress iface.
-	rDst := mustNew(WithDstSet(ifaceSet))
-	if !rDst.Match(pktEgressEth0) {
-		t.Error("rDst.Match(pktEgressEth0) = false; want true")
-	}
-	if !rDst.Match(pktEgressEth1) {
-		t.Error("rDst.Match(pktEgressEth1) = false; want true")
-	}
-	if rDst.Match(pktEgressEth2) {
-		t.Error("rDst.Match(pktEgressEth2) = true; want false")
-	}
-}
-
-func TestNotIfaceSetRuleMatch(t *testing.T) {
-	ifaceSet := set.NewIfaceSet()
-	_ = ifaceSet.Add("eth0")
-
-	pktIngressEth0 := mustNewPacket(t, packet.WithSrcAddr("10.0.0.1"), packet.WithIngressIface("eth0"))
-	pktIngressEth1 := mustNewPacket(t, packet.WithSrcAddr("10.0.0.2"), packet.WithIngressIface("eth1"))
-
-	// NotSrcIfaceSet: packets on ingress eth0 should NOT match.
-	rNotSrc := mustNew(WithNotSrcSet(ifaceSet))
-	if rNotSrc.Match(pktIngressEth0) {
-		t.Error("rNotSrc.Match(pktIngressEth0) = true; want false")
-	}
-	if !rNotSrc.Match(pktIngressEth1) {
-		t.Error("rNotSrc.Match(pktIngressEth1) = false; want true")
-	}
-
-	pktEgressEth0 := mustNewPacket(t, packet.WithDstAddr("10.0.0.1"), packet.WithEgressIface("eth0"))
-	pktEgressEth1 := mustNewPacket(t, packet.WithDstAddr("10.0.0.2"), packet.WithEgressIface("eth1"))
-
-	// NotDstIfaceSet: packets on egress eth0 should NOT match.
-	rNotDst := mustNew(WithNotDstSet(ifaceSet))
-	if rNotDst.Match(pktEgressEth0) {
-		t.Error("rNotDst.Match(pktEgressEth0) = true; want false")
-	}
-	if !rNotDst.Match(pktEgressEth1) {
-		t.Error("rNotDst.Match(pktEgressEth1) = false; want true")
-	}
-}
-
-func TestInlineOptionDoesNotMutateNamedSet(t *testing.T) {
-	sharedPorts := set.NewPortSet()
-	if err := sharedPorts.Add(uint16(80)); err != nil {
-		t.Fatalf("sharedPorts.Add: %v", err)
-	}
-
-	// Combining WithSrcSet(sharedPorts) and WithSrcPort(8080) must not add
-	// 8080 to sharedPorts, and must require both conditions to hold.
-	r := mustNew(WithSrcSet(sharedPorts), WithSrcPort(8080))
-	if sharedPorts.Match(8080) {
-		t.Fatal("WithSrcPort mutated caller-owned named PortSet")
-	}
-	if r.Match(mustNewPacket(t, packet.WithSrcPort(80))) {
-		t.Error("r.Match(port 80) = true; want false (does not match inline port 8080)")
-	}
-	if r.Match(mustNewPacket(t, packet.WithSrcPort(8080))) {
-		t.Error("r.Match(port 8080) = true; want false (not in sharedPorts)")
-	}
-
-	// Same isolation for negated sets: neither 80 (named) nor 8080 (inline)
-	// should match, while 443 should match, and sharedPorts remains unchanged.
-	rNot := mustNew(WithNotSrcSet(sharedPorts), WithNotSrcPort(8080))
-	if sharedPorts.Match(8080) {
-		t.Fatal("WithNotSrcPort mutated caller-owned named PortSet")
-	}
-	if rNot.Match(mustNewPacket(t, packet.WithSrcPort(80))) {
-		t.Error("rNot.Match(port 80) = true; want false")
-	}
-	if rNot.Match(mustNewPacket(t, packet.WithSrcPort(8080))) {
-		t.Error("rNot.Match(port 8080) = true; want false")
-	}
-	if !rNot.Match(mustNewPacket(t, packet.WithSrcPort(443))) {
-		t.Error("rNot.Match(port 443) = false; want true")
-	}
-}
-
-func TestMultipleNamedSetsOnSameEndpoint(t *testing.T) {
-	netA := set.NewIPSet()
-	_ = netA.Add("10.0.0.0/8")
-	netB := set.NewIPSet()
-	_ = netB.Add("10.1.0.0/16")
-
-	rPos := mustNew(WithSrcSet(netA), WithSrcSet(netB))
-	if !rPos.Match(mustNewPacket(t, packet.WithSrcAddr("10.1.2.3"))) {
-		t.Error("rPos should match IP in both sets")
-	}
-	if rPos.Match(mustNewPacket(t, packet.WithSrcAddr("10.2.0.1"))) {
-		t.Error("rPos should not match IP in only one set")
-	}
-
-	rNeg := mustNew(WithNotSrcSet(netA), WithNotSrcSet(netB))
-	if rNeg.Match(mustNewPacket(t, packet.WithSrcAddr("10.2.0.1"))) {
-		t.Error("rNeg should not match IP in netA")
-	}
-	if !rNeg.Match(mustNewPacket(t, packet.WithSrcAddr("192.168.1.1"))) {
-		t.Error("rNeg should match IP in neither set")
-	}
-}
-
 func BenchmarkRuleMatchInline(b *testing.B) {
 	r := mustNew(
 		WithProto(proto.TCP),
@@ -1277,25 +889,6 @@ func BenchmarkRuleMatchInline(b *testing.B) {
 		packet.WithSrcAddr("10.1.2.3"),
 		packet.WithSrcPort(54321),
 		packet.WithDstAddr("1.1.1.1"),
-		packet.WithDstPort(443),
-	)
-
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = r.Match(pkt)
-	}
-}
-
-func BenchmarkRuleMatchNamedSets(b *testing.B) {
-	nets := set.NewIPSet()
-	_ = nets.Add("10.0.0.0/8")
-	ports := set.NewPortSet()
-	_ = ports.Add(uint16(80))
-	_ = ports.Add(uint16(443))
-
-	r := mustNew(WithSrcSet(nets), WithDstSet(ports))
-	pkt := mustNewPacket(b,
-		packet.WithSrcAddr("10.1.2.3"),
 		packet.WithDstPort(443),
 	)
 

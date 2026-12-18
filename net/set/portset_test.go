@@ -1,7 +1,6 @@
 package set
 
 import (
-	"net/netip"
 	"testing"
 
 	"github.com/mazdakn/darkoob/net/port"
@@ -210,18 +209,5 @@ func TestPortSetStringWithRangeAndPort(t *testing.T) {
 	}
 	if got := ps.String(); got != "{80,1024-65535}" {
 		t.Errorf("ps.String() = %q; want {80,1024-65535}", got)
-	}
-}
-
-func TestPortSetMatchEndpointRejectsZeroAddrPort(t *testing.T) {
-	ps := NewPortSet()
-	if err := ps.Add(uint16(0)); err != nil {
-		t.Fatalf("ps.Add(0): %v", err)
-	}
-	if ps.MatchEndpoint(netip.AddrPort{}, "") {
-		t.Error("expected zero netip.AddrPort{} not to match port 0")
-	}
-	if !ps.MatchEndpoint(netip.MustParseAddrPort("10.0.0.1:0"), "") {
-		t.Error("expected valid 10.0.0.1:0 to match port 0")
 	}
 }
