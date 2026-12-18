@@ -15,7 +15,6 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
 	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
-	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
@@ -70,6 +69,52 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		"chain":     starlark.NewBuiltin("chain", e.builtinChain),
 		"var":       starlark.NewBuiltin("var", e.builtinVar),
 		"vars":      varsDict,
+	}
+}
+
+type optBuilder[O any] struct {
+	prefix string
+	opts   []O
+	err    error
+}
+
+func newOptBuilder[O any](prefix string, base ...O) *optBuilder[O] {
+	return &optBuilder[O]{prefix: prefix, opts: base}
+}
+
+func (b *optBuilder[O]) fail(err error) {
+	if b.err == nil && err != nil {
+		b.err = fmt.Errorf("%s: %w", b.prefix, err)
+	}
+}
+
+func (b *optBuilder[O]) intOpt(field string, v starlark.Value, fn func(int) O) {
+	if b.err != nil || !isSet(v) {
+		return
+	}
+	n, err := unpackInt(field, v)
+	if err != nil {
+		b.fail(err)
+		return
+	}
+	b.opts = append(b.opts, fn(n))
+}
+
+func (b *optBuilder[O]) durOpt(field string, v starlark.Value, fn func(time.Duration) O) {
+	if b.err != nil || !isSet(v) {
+		return
+	}
+	d, err := unpackDuration(field, v)
+	if err != nil {
+		b.fail(err)
+		return
+	}
+	b.opts = append(b.opts, fn(d))
+}
+
+func (b *optBuilder[O]) nonEmptyStrOpt(val string, fn func(string) O) {
+	if b.err == nil && val != "" {
+		b.opts = append(b.opts, fn(val))
 	}
 }
 
@@ -146,6 +191,32 @@ type flowScriptSpec struct {
 	maxSteps uint64
 }
 
+func appendFlowHooks[H any](
+	dst []flow.Option,
+	event string,
+	scripts []flowScriptSpec,
+	logger *slog.Logger,
+	compile func(flowstarlark.Options) (H, error),
+	wrap func(H) flow.Option,
+) ([]flow.Option, error) {
+	for i, sc := range scripts {
+		h, err := compile(flowstarlark.Options{
+			Name:     fmt.Sprintf("flows:%s[%d]", event, i),
+			Code:     sc.code,
+			HasCode:  sc.code != "",
+			File:     sc.file,
+			Entry:    sc.entry,
+			MaxSteps: sc.maxSteps,
+			Logger:   logger,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", event, i, err)
+		}
+		dst = append(dst, wrap(h))
+	}
+	return dst, nil
+}
+
 func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if len(args) > 0 {
 		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
@@ -170,99 +241,63 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, err
 	}
 
-	var opts []flow.Option
+	ob := newOptBuilder[flow.Option]("flows")
 	if isSet(maxFlowsVal) {
 		n, err := unpackInt("max_flows", maxFlowsVal)
 		if err != nil {
-			return nil, fmt.Errorf("flows: %w", err)
+			ob.fail(err)
+		} else if n < 0 {
+			ob.fail(fmt.Errorf("max_flows must be non-negative, got %d", n))
+		} else {
+			ob.opts = append(ob.opts, flow.WithMaxFlows(n))
 		}
-		if n < 0 {
-			return nil, fmt.Errorf("flows: max_flows must be non-negative, got %d", n)
-		}
-		opts = append(opts, flow.WithMaxFlows(n))
 	}
-	addDur := func(label string, v starlark.Value, optFn func(time.Duration) flow.Option) error {
+	ob.durOpt("default_timeout", defTOVal, flow.WithDefaultTimeout)
+	ob.durOpt("udp_timeout", udpTOVal, flow.WithUDPTimeout)
+	ob.durOpt("tcp_timeout", tcpTOVal, flow.WithTCPTimeout)
+	ob.durOpt("icmp_timeout", icmpTOVal, flow.WithICMPTimeout)
+	ob.durOpt("closing_timeout", closeTOVal, flow.WithClosingTimeout)
+	if ob.err != nil {
+		return nil, ob.err
+	}
+
+	unpackEvent := func(label string, v starlark.Value) ([]flowScriptSpec, error) {
 		if !isSet(v) {
-			return nil
+			return nil, nil
 		}
-		d, err := unpackDuration(label, v)
+		scripts, err := e.unpackFlowScripts(v)
 		if err != nil {
-			return fmt.Errorf("flows: %w", err)
+			return nil, fmt.Errorf("flows: %s: %w", label, err)
 		}
-		opts = append(opts, optFn(d))
-		return nil
+		return scripts, nil
 	}
-	if err := addDur("default_timeout", defTOVal, flow.WithDefaultTimeout); err != nil {
+	createScripts, err := unpackEvent("on_create", onCreateVal)
+	if err != nil {
 		return nil, err
 	}
-	if err := addDur("udp_timeout", udpTOVal, flow.WithUDPTimeout); err != nil {
+	estScripts, err := unpackEvent("on_established", onEstVal)
+	if err != nil {
 		return nil, err
 	}
-	if err := addDur("tcp_timeout", tcpTOVal, flow.WithTCPTimeout); err != nil {
-		return nil, err
-	}
-	if err := addDur("icmp_timeout", icmpTOVal, flow.WithICMPTimeout); err != nil {
-		return nil, err
-	}
-	if err := addDur("closing_timeout", closeTOVal, flow.WithClosingTimeout); err != nil {
+	expScripts, err := unpackEvent("on_expire", onExpVal)
+	if err != nil {
 		return nil, err
 	}
 
-	var createScripts, estScripts, expScripts []flowScriptSpec
-	var err error
-	if isSet(onCreateVal) {
-		if createScripts, err = e.unpackFlowScripts(onCreateVal); err != nil {
-			return nil, fmt.Errorf("flows: on_create: %w", err)
-		}
-	}
-	if isSet(onEstVal) {
-		if estScripts, err = e.unpackFlowScripts(onEstVal); err != nil {
-			return nil, fmt.Errorf("flows: on_established: %w", err)
-		}
-	}
-	if isSet(onExpVal) {
-		if expScripts, err = e.unpackFlowScripts(onExpVal); err != nil {
-			return nil, fmt.Errorf("flows: on_expire: %w", err)
-		}
-	}
-
+	baseOpts := ob.opts
 	e.flowsEnabled = enabled
 	e.flowBuild = func(logger *slog.Logger) (*flow.Table, error) {
-		allOpts := make([]flow.Option, 0, len(opts)+1+len(createScripts)+len(estScripts)+len(expScripts))
+		allOpts := make([]flow.Option, 0, len(baseOpts)+1+len(createScripts)+len(estScripts)+len(expScripts))
 		allOpts = append(allOpts, flow.WithLogger(logger))
-		allOpts = append(allOpts, opts...)
-
-		toOpts := func(name string, sc flowScriptSpec) flowstarlark.Options {
-			return flowstarlark.Options{
-				Name:     name,
-				Code:     sc.code,
-				HasCode:  sc.code != "",
-				File:     sc.file,
-				Entry:    sc.entry,
-				MaxSteps: sc.maxSteps,
-				Logger:   logger,
-			}
+		allOpts = append(allOpts, baseOpts...)
+		if allOpts, err = appendFlowHooks(allOpts, "on_create", createScripts, logger, flowstarlark.OnCreate, flow.WithOnCreate); err != nil {
+			return nil, err
 		}
-		for i, sc := range createScripts {
-			fn, err := flowstarlark.OnCreate(toOpts(fmt.Sprintf("flows:on_create[%d]", i), sc))
-			if err != nil {
-				return nil, fmt.Errorf("on_create[%d]: %w", i, err)
-			}
-			allOpts = append(allOpts, flow.WithOnCreate(fn))
+		if allOpts, err = appendFlowHooks(allOpts, "on_established", estScripts, logger, flowstarlark.OnEstablished, flow.WithOnEstablished); err != nil {
+			return nil, err
 		}
-		for i, sc := range estScripts {
-			fn, err := flowstarlark.OnEstablished(toOpts(fmt.Sprintf("flows:on_established[%d]", i), sc))
-			if err != nil {
-				return nil, fmt.Errorf("on_established[%d]: %w", i, err)
-			}
-			allOpts = append(allOpts, flow.WithOnEstablished(fn))
-		}
-		for i, sc := range expScripts {
-			fn, err := flowstarlark.OnExpire(toOpts(fmt.Sprintf("flows:on_expire[%d]", i), sc))
-			if err != nil {
-				return nil, fmt.Errorf("on_expire[%d]: %w", i, err)
-			}
-			allOpts = append(allOpts, flow.WithOnExpire(fn))
+		if allOpts, err = appendFlowHooks(allOpts, "on_expire", expScripts, logger, flowstarlark.OnExpire, flow.WithOnExpire); err != nil {
+			return nil, err
 		}
 		return flow.NewTable(allOpts...)
 	}
@@ -278,44 +313,44 @@ func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]flowScriptSpec, error
 			}
 			return flowScriptSpec{code: string(x)}, nil
 		case *starlark.Dict:
-			goVal, err := starutil.ToGo(x, nil)
-			if err != nil {
-				return flowScriptSpec{}, err
-			}
-			m := goVal.(map[string]any)
 			var sc flowScriptSpec
-			for _, k := range slices.Sorted(maps.Keys(m)) {
-				val := m[k]
-				if val == nil {
+			for _, kv := range x.Items() {
+				keyVal, ok := kv[0].(starlark.String)
+				if !ok {
+					return flowScriptSpec{}, fmt.Errorf("script dict keys must be strings, got %s", kv[0].Type())
+				}
+				k := string(keyVal)
+				val := kv[1]
+				if val == starlark.None {
 					continue
 				}
 				switch k {
 				case "code":
-					s, ok := val.(string)
+					s, ok := val.(starlark.String)
 					if !ok {
-						return flowScriptSpec{}, fmt.Errorf("code must be a string, got %T", val)
+						return flowScriptSpec{}, fmt.Errorf("code must be a string, got %s", val.Type())
 					}
-					sc.code = s
+					sc.code = string(s)
 				case "file":
-					s, ok := val.(string)
+					s, ok := val.(starlark.String)
 					if !ok {
-						return flowScriptSpec{}, fmt.Errorf("file must be a string, got %T", val)
+						return flowScriptSpec{}, fmt.Errorf("file must be a string, got %s", val.Type())
 					}
-					resolved, err := e.resolveSandboxedPath(s)
+					resolved, err := e.resolveSandboxedPath(string(s))
 					if err != nil {
 						return flowScriptSpec{}, err
 					}
 					sc.file = resolved
 				case "entry":
-					s, ok := val.(string)
+					s, ok := val.(starlark.String)
 					if !ok {
-						return flowScriptSpec{}, fmt.Errorf("entry must be a string, got %T", val)
+						return flowScriptSpec{}, fmt.Errorf("entry must be a string, got %s", val.Type())
 					}
-					sc.entry = s
+					sc.entry = string(s)
 				case "max_steps":
-					n, ok := val.(int)
-					if !ok {
-						return flowScriptSpec{}, fmt.Errorf("max_steps must be an int, got %T", val)
+					n, err := unpackInt("max_steps", val)
+					if err != nil {
+						return flowScriptSpec{}, err
 					}
 					if n <= 0 {
 						return flowScriptSpec{}, fmt.Errorf("max_steps must be positive, got %d", n)
@@ -342,8 +377,8 @@ func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]flowScriptSpec, error
 
 func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
-		name, listen       string
-		readBuf, workersV  starlark.Value
+		name, listen      string
+		readBuf, workersV starlark.Value
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
@@ -356,34 +391,25 @@ func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	if listen == "" {
 		return nil, fmt.Errorf("io.udp_server(%q): listen must not be empty", name)
 	}
-	opts := []udpserver.Option{
+	ob := newOptBuilder(fmt.Sprintf("io.udp_server(%q)", name),
 		udpserver.WithName(name),
 		udpserver.WithListenAddr(listen),
-	}
-	if isSet(readBuf) {
-		n, err := unpackInt("read_buffer_size", readBuf)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_server(%q): %w", name, err)
-		}
-		opts = append(opts, udpserver.WithReadBufferSize(n))
-	}
-	if isSet(workersV) {
-		n, err := unpackInt("workers", workersV)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_server(%q): %w", name, err)
-		}
-		opts = append(opts, udpserver.WithWorkers(n))
+	)
+	ob.intOpt("read_buffer_size", readBuf, udpserver.WithReadBufferSize)
+	ob.intOpt("workers", workersV, udpserver.WithWorkers)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return udpserver.New(append(slices.Clone(opts), udpserver.WithLogger(b.logger))...)
+		return udpserver.New(append(slices.Clone(ob.opts), udpserver.WithLogger(b.logger))...)
 	})
 }
 
 func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
-		name, remote                                           string
-		usePacketDst, bidirectional                            bool
-		sessTO, maxSess, readBuf, replyBuf                     starlark.Value
+		name, remote                       string
+		usePacketDst, bidirectional        bool
+		sessTO, maxSess, readBuf, replyBuf starlark.Value
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
@@ -400,44 +426,21 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	if remote == "" && !usePacketDst {
 		return nil, fmt.Errorf("io.udp_client(%q): remote or use_packet_dst=True is required", name)
 	}
-	opts := []udpclient.Option{
+	ob := newOptBuilder(fmt.Sprintf("io.udp_client(%q)", name),
 		udpclient.WithName(name),
 		udpclient.WithUsePacketDst(usePacketDst),
 		udpclient.WithBidirectional(bidirectional),
-	}
-	if remote != "" {
-		opts = append(opts, udpclient.WithRemoteAddr(remote))
-	}
-	if isSet(sessTO) {
-		d, err := unpackDuration("session_timeout", sessTO)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
-		}
-		opts = append(opts, udpclient.WithSessionTimeout(d))
-	}
-	if isSet(maxSess) {
-		n, err := unpackInt("max_sessions", maxSess)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
-		}
-		opts = append(opts, udpclient.WithMaxSessions(n))
-	}
-	if isSet(readBuf) {
-		n, err := unpackInt("read_buffer_size", readBuf)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
-		}
-		opts = append(opts, udpclient.WithReadBufferSize(n))
-	}
-	if isSet(replyBuf) {
-		n, err := unpackInt("reply_buffer_size", replyBuf)
-		if err != nil {
-			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
-		}
-		opts = append(opts, udpclient.WithReplyBufferSize(n))
+	)
+	ob.nonEmptyStrOpt(remote, udpclient.WithRemoteAddr)
+	ob.durOpt("session_timeout", sessTO, udpclient.WithSessionTimeout)
+	ob.intOpt("max_sessions", maxSess, udpclient.WithMaxSessions)
+	ob.intOpt("read_buffer_size", readBuf, udpclient.WithReadBufferSize)
+	ob.intOpt("reply_buffer_size", replyBuf, udpclient.WithReplyBufferSize)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		all := append(slices.Clone(opts), udpclient.WithLogger(b.logger))
+		all := append(slices.Clone(ob.opts), udpclient.WithLogger(b.logger))
 		if b.flows != nil {
 			all = append(all, udpclient.WithFlowTable(b.flows))
 		}
@@ -447,8 +450,8 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 
 func (e *scriptEnv) builtinAFPacket(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
-		name, iface          string
-		snaplenV, maxPktsV   starlark.Value
+		name, iface        string
+		snaplenV, maxPktsV starlark.Value
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
@@ -458,26 +461,15 @@ func (e *scriptEnv) builtinAFPacket(_ *starlark.Thread, fn *starlark.Builtin, ar
 	); err != nil {
 		return nil, err
 	}
-	opts := []afpacket.Option{afpacket.WithName(name)}
-	if iface != "" {
-		opts = append(opts, afpacket.WithInterface(iface))
-	}
-	if isSet(snaplenV) {
-		n, err := unpackInt("snaplen", snaplenV)
-		if err != nil {
-			return nil, fmt.Errorf("io.afpacket(%q): %w", name, err)
-		}
-		opts = append(opts, afpacket.WithSnapLen(n))
-	}
-	if isSet(maxPktsV) {
-		n, err := unpackInt("max_packets", maxPktsV)
-		if err != nil {
-			return nil, fmt.Errorf("io.afpacket(%q): %w", name, err)
-		}
-		opts = append(opts, afpacket.WithMaxPackets(n))
+	ob := newOptBuilder(fmt.Sprintf("io.afpacket(%q)", name), afpacket.WithName(name))
+	ob.nonEmptyStrOpt(iface, afpacket.WithInterface)
+	ob.intOpt("snaplen", snaplenV, afpacket.WithSnapLen)
+	ob.intOpt("max_packets", maxPktsV, afpacket.WithMaxPackets)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return afpacket.New(append(slices.Clone(opts), afpacket.WithLogger(b.logger))...)
+		return afpacket.New(append(slices.Clone(ob.opts), afpacket.WithLogger(b.logger))...)
 	})
 }
 
@@ -497,26 +489,19 @@ func (e *scriptEnv) builtinFile(_ *starlark.Thread, fn *starlark.Builtin, args s
 	); err != nil {
 		return nil, err
 	}
-	opts := []file.Option{
+	ob := newOptBuilder(fmt.Sprintf("io.file(%q)", name),
 		file.WithName(name),
 		file.WithAppend(appendMode),
 		file.WithSync(syncF),
-	}
-	if path != "" {
-		opts = append(opts, file.WithPath(path))
-	}
-	if delim != "" {
-		opts = append(opts, file.WithDelimiter([]byte(delim)))
-	}
-	if isSet(maxPktsV) {
-		n, err := unpackInt("max_packets", maxPktsV)
-		if err != nil {
-			return nil, fmt.Errorf("io.file(%q): %w", name, err)
-		}
-		opts = append(opts, file.WithMaxPackets(n))
+	)
+	ob.nonEmptyStrOpt(path, file.WithPath)
+	ob.nonEmptyStrOpt(delim, func(s string) file.Option { return file.WithDelimiter([]byte(s)) })
+	ob.intOpt("max_packets", maxPktsV, file.WithMaxPackets)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return file.New(append(slices.Clone(opts), file.WithLogger(b.logger))...)
+		return file.New(append(slices.Clone(ob.opts), file.WithLogger(b.logger))...)
 	})
 }
 
@@ -539,54 +524,58 @@ func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args s
 	if path == "" {
 		return nil, fmt.Errorf("io.pcap(%q): path must not be empty", name)
 	}
-	opts := []pcap.Option{
+	ob := newOptBuilder(fmt.Sprintf("io.pcap(%q)", name),
 		pcap.WithName(name),
 		pcap.WithPath(path),
 		pcap.WithSync(syncF),
-	}
+	)
 	if isSet(snaplenV) {
 		n, err := unpackInt("snaplen", snaplenV)
 		if err != nil {
-			return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
+			ob.fail(err)
+		} else if n <= 0 || uint64(n) > math.MaxUint32 {
+			ob.fail(fmt.Errorf("snaplen must be in [1, %d], got %d", uint32(math.MaxUint32), n))
+		} else {
+			ob.opts = append(ob.opts, pcap.WithSnapLen(uint32(n)))
 		}
-		if n <= 0 || uint64(n) > math.MaxUint32 {
-			return nil, fmt.Errorf("io.pcap(%q): snaplen must be in [1, %d], got %d", name, uint32(math.MaxUint32), n)
-		}
-		opts = append(opts, pcap.WithSnapLen(uint32(n)))
 	}
 	if isSet(linkTypeV) {
-		var lt uint32
-		switch x := linkTypeV.(type) {
-		case starlark.String:
-			parsed, err := pcap.ParseLinkType(string(x))
-			if err != nil {
-				return nil, fmt.Errorf("io.pcap(%q): link_type: %w", name, err)
-			}
-			lt = parsed
-		case starlark.Int:
-			n, err := unpackInt("link_type", x)
-			if err != nil {
-				return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
-			}
-			if n < 0 || uint64(n) > math.MaxUint32 {
-				return nil, fmt.Errorf("io.pcap(%q): link_type %d out of range", name, n)
-			}
-			lt = uint32(n)
-		default:
-			return nil, fmt.Errorf("io.pcap(%q): link_type must be a name or int, got %s", name, linkTypeV.Type())
-		}
-		opts = append(opts, pcap.WithLinkType(lt))
-	}
-	if isSet(maxPktsV) {
-		n, err := unpackInt("max_packets", maxPktsV)
+		lt, err := unpackPCAPLinkType(linkTypeV)
 		if err != nil {
-			return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
+			ob.fail(err)
+		} else {
+			ob.opts = append(ob.opts, pcap.WithLinkType(lt))
 		}
-		opts = append(opts, pcap.WithMaxPackets(n))
+	}
+	ob.intOpt("max_packets", maxPktsV, pcap.WithMaxPackets)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return pcap.New(append(slices.Clone(opts), pcap.WithLogger(b.logger))...)
+		return pcap.New(append(slices.Clone(ob.opts), pcap.WithLogger(b.logger))...)
 	})
+}
+
+func unpackPCAPLinkType(v starlark.Value) (uint32, error) {
+	switch x := v.(type) {
+	case starlark.String:
+		lt, err := pcap.ParseLinkType(string(x))
+		if err != nil {
+			return 0, fmt.Errorf("link_type: %w", err)
+		}
+		return lt, nil
+	case starlark.Int:
+		n, err := unpackInt("link_type", x)
+		if err != nil {
+			return 0, err
+		}
+		if n < 0 || uint64(n) > math.MaxUint32 {
+			return 0, fmt.Errorf("link_type %d out of range", n)
+		}
+		return uint32(n), nil
+	default:
+		return 0, fmt.Errorf("link_type must be a name or int, got %s", v.Type())
+	}
 }
 
 func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -604,32 +593,22 @@ func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args st
 	); err != nil {
 		return nil, err
 	}
-	opts := []tun.Option{
-		tun.WithName(name),
-		tun.WithUp(up),
-	}
-	if iface != "" {
-		opts = append(opts, tun.WithInterface(iface))
-	}
-	if address != "" {
-		opts = append(opts, tun.WithAddress(address))
-	}
-	if isSet(mtuV) {
-		n, err := unpackInt("mtu", mtuV)
-		if err != nil {
-			return nil, fmt.Errorf("io.tun(%q): %w", name, err)
-		}
-		opts = append(opts, tun.WithMTU(n))
+	ob := newOptBuilder(fmt.Sprintf("io.tun(%q)", name), tun.WithName(name), tun.WithUp(up))
+	ob.nonEmptyStrOpt(iface, tun.WithInterface)
+	ob.nonEmptyStrOpt(address, tun.WithAddress)
+	ob.intOpt("mtu", mtuV, tun.WithMTU)
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return tun.New(append(slices.Clone(opts), tun.WithLogger(b.logger))...)
+		return tun.New(append(slices.Clone(ob.opts), tun.WithLogger(b.logger))...)
 	})
 }
 
 func (e *scriptEnv) builtinWireGuard(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
-		name, privKey, uapi                              string
-		listenPortV, mtuV, outBufV, replyBufV, peersVal  starlark.Value
+		name, privKey, uapi                             string
+		listenPortV, mtuV, outBufV, replyBufV, peersVal starlark.Value
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
@@ -646,42 +625,16 @@ func (e *scriptEnv) builtinWireGuard(_ *starlark.Thread, fn *starlark.Builtin, a
 	if privKey == "" {
 		return nil, fmt.Errorf("io.wireguard(%q): private_key must not be empty", name)
 	}
-	opts := []wireguard.Option{
+	ob := newOptBuilder(fmt.Sprintf("io.wireguard(%q)", name),
 		wireguard.WithName(name),
 		wireguard.WithPrivateKey(privKey),
-	}
-	if isSet(listenPortV) {
-		n, err := unpackInt("listen_port", listenPortV)
-		if err != nil {
-			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
-		}
-		opts = append(opts, wireguard.WithListenPort(n))
-	}
-	if isSet(mtuV) {
-		n, err := unpackInt("mtu", mtuV)
-		if err != nil {
-			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
-		}
-		opts = append(opts, wireguard.WithMTU(n))
-	}
-	if uapi != "" {
-		opts = append(opts, wireguard.WithUAPI(uapi))
-	}
-	if isSet(outBufV) {
-		n, err := unpackInt("outbound_buffer_size", outBufV)
-		if err != nil {
-			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
-		}
-		opts = append(opts, wireguard.WithOutboundBufferSize(n))
-	}
-	if isSet(replyBufV) {
-		n, err := unpackInt("reply_buffer_size", replyBufV)
-		if err != nil {
-			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
-		}
-		opts = append(opts, wireguard.WithReplyBufferSize(n))
-	}
-	if isSet(peersVal) {
+	)
+	ob.intOpt("listen_port", listenPortV, wireguard.WithListenPort)
+	ob.intOpt("mtu", mtuV, wireguard.WithMTU)
+	ob.nonEmptyStrOpt(uapi, wireguard.WithUAPI)
+	ob.intOpt("outbound_buffer_size", outBufV, wireguard.WithOutboundBufferSize)
+	ob.intOpt("reply_buffer_size", replyBufV, wireguard.WithReplyBufferSize)
+	if isSet(peersVal) && ob.err == nil {
 		peers, err := unpackSequence(peersVal, false, "list of peer(...)", func(item starlark.Value) (wireguard.PeerConfig, error) {
 			ph, ok := item.(*peerHandle)
 			if !ok {
@@ -690,14 +643,17 @@ func (e *scriptEnv) builtinWireGuard(_ *starlark.Thread, fn *starlark.Builtin, a
 			return ph.cfg, nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("io.wireguard(%q): peers: %w", name, err)
+			ob.fail(fmt.Errorf("peers: %w", err))
 		}
 		for _, p := range peers {
-			opts = append(opts, wireguard.WithPeer(p))
+			ob.opts = append(ob.opts, wireguard.WithPeer(p))
 		}
 	}
+	if ob.err != nil {
+		return nil, ob.err
+	}
 	return e.addIO(name, func(b *buildState) (any, error) {
-		return wireguard.New(append(slices.Clone(opts), wireguard.WithLogger(b.logger))...)
+		return wireguard.New(append(slices.Clone(ob.opts), wireguard.WithLogger(b.logger))...)
 	})
 }
 
@@ -753,12 +709,10 @@ func (e *scriptEnv) builtinEcho(_ *starlark.Thread, fn *starlark.Builtin, args s
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &name, "prefix?", &prefix); err != nil {
 		return nil, err
 	}
-	opts := []echo.Option{echo.WithName(name)}
-	if prefix != "" {
-		opts = append(opts, echo.WithPrefix([]byte(prefix)))
-	}
+	ob := newOptBuilder(fmt.Sprintf("transform.echo(%q)", name), echo.WithName(name))
+	ob.nonEmptyStrOpt(prefix, func(s string) echo.Option { return echo.WithPrefix([]byte(s)) })
 	return e.addTransform(name, func(_ *buildState) (module.Transformer, error) {
-		return echo.New(opts...)
+		return echo.New(ob.opts...)
 	})
 }
 
@@ -785,32 +739,34 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 		return nil, fmt.Errorf("transform.starlark(%q): either code or file is required", name)
 	}
 
-	opts := []starlarktx.Option{starlarktx.WithName(name)}
+	ob := newOptBuilder(fmt.Sprintf("transform.starlark(%q)", name), starlarktx.WithName(name))
 	if hasCode {
-		opts = append(opts, starlarktx.WithCode(code))
+		ob.opts = append(ob.opts, starlarktx.WithCode(code))
 	}
 	if hasFile {
 		resolved, err := e.resolveSandboxedPath(filePath)
 		if err != nil {
-			return nil, fmt.Errorf("transform.starlark(%q): %w", name, err)
+			ob.fail(err)
+		} else {
+			ob.opts = append(ob.opts, starlarktx.WithFile(resolved))
 		}
-		opts = append(opts, starlarktx.WithFile(resolved))
 	}
-	if entry != "" {
-		opts = append(opts, starlarktx.WithEntry(entry))
-	}
+	ob.nonEmptyStrOpt(entry, starlarktx.WithEntry)
 	if isSet(maxStepsVal) {
 		n, err := unpackInt("max_steps", maxStepsVal)
 		if err != nil {
-			return nil, fmt.Errorf("transform.starlark(%q): %w", name, err)
+			ob.fail(err)
+		} else if n <= 0 {
+			ob.fail(fmt.Errorf("max_steps must be positive, got %d", n))
+		} else {
+			ob.opts = append(ob.opts, starlarktx.WithMaxSteps(uint64(n)))
 		}
-		if n <= 0 {
-			return nil, fmt.Errorf("transform.starlark(%q): max_steps must be positive, got %d", name, n)
-		}
-		opts = append(opts, starlarktx.WithMaxSteps(uint64(n)))
+	}
+	if ob.err != nil {
+		return nil, ob.err
 	}
 	return e.addTransform(name, func(b *buildState) (module.Transformer, error) {
-		return starlarktx.New(append(slices.Clone(opts), starlarktx.WithLogger(b.logger))...)
+		return starlarktx.New(append(slices.Clone(ob.opts), starlarktx.WithLogger(b.logger))...)
 	})
 }
 
@@ -1044,9 +1000,9 @@ func builtinRoute(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 
 func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
-		name, mode, backpressure        string
-		bufferSize                      int
-		branchesVal, routesVal, defVal  starlark.Value
+		name, mode, backpressure       string
+		bufferSize                     int
+		branchesVal, routesVal, defVal starlark.Value
 	)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &name,
