@@ -183,6 +183,14 @@ func (c *Capture) SnapLen() int {
 	return c.snapLen
 }
 
+// Status returns the capture's startup log message and attributes.
+func (c *Capture) Status() (string, []slog.Attr) {
+	return "afpacket capture active", []slog.Attr{
+		slog.String("iface", c.iface),
+		slog.Int("snaplen", c.snapLen),
+	}
+}
+
 // Run captures raw IP packets and emits them into the engine until ctx is
 // canceled, maxPackets is reached, or a fatal socket error occurs.
 func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {

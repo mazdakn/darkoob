@@ -272,6 +272,15 @@ func (t *Tunnel) UAPI() string { return t.uapiIface }
 // because the reply buffer was full (or no reply consumer was bound).
 func (t *Tunnel) DroppedReplies() uint64 { return t.vtun.droppedReplies.Load() }
 
+// Status returns the tunnel's startup log message and attributes.
+func (t *Tunnel) Status() (string, []slog.Attr) {
+	return "wireguard tunnel active", []slog.Attr{
+		slog.Int("listen_port", t.listenPort),
+		slog.Int("mtu", t.mtu),
+		slog.String("uapi", t.uapiIface),
+	}
+}
+
 // Write enqueues a raw L3 IPv4/IPv6 packet for WireGuard encryption and
 // transmission to the matching peer.
 func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
@@ -328,6 +337,9 @@ func (t *Tunnel) Close() error {
 			}
 		}
 		t.dev.Close()
+		if dropped := t.DroppedReplies(); dropped > 0 {
+			t.logger.Warn("wireguard replies dropped", "module", t.name, "dropped_replies", dropped)
+		}
 	})
 	return closeErr
 }

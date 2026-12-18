@@ -290,6 +290,18 @@ func (c *Client) Bidirectional() bool {
 	return c.bidirectional
 }
 
+// Status returns the client's startup log message and attributes.
+func (c *Client) Status() (string, []slog.Attr) {
+	remote := "packet_dst"
+	if c.remoteAddr.IsValid() {
+		remote = c.remoteAddr.String()
+	}
+	return "udp client active", []slog.Attr{
+		slog.String("remote", remote),
+		slog.Bool("bidirectional", c.bidirectional),
+	}
+}
+
 // Write sends pkt.Payload to the resolved target UDP address.
 func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {

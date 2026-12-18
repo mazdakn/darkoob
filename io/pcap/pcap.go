@@ -269,6 +269,14 @@ func (w *Writer) LinkType() uint32 {
 	return w.linkType
 }
 
+// Status returns the writer's startup log message and attributes.
+func (w *Writer) Status() (string, []slog.Attr) {
+	return "pcap writer active", []slog.Attr{
+		slog.String("path", w.path),
+		slog.Uint64("link_type", uint64(w.linkType)),
+	}
+}
+
 // Write encodes pkt as a libpcap packet record and writes it to the output.
 // Write is safe for concurrent use.
 func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {

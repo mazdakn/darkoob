@@ -159,6 +159,13 @@ func (s *Server) Addr() netip.AddrPort {
 	return s.localAddr
 }
 
+// Status returns the server's startup log message and attributes.
+func (s *Server) Status() (string, []slog.Attr) {
+	return "udp listener active", []slog.Attr{
+		slog.String("listen", s.localAddr.String()),
+	}
+}
+
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
 func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {

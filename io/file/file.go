@@ -246,6 +246,13 @@ func (w *Writer) Path() string {
 	return w.path
 }
 
+// Status returns the writer's startup log message and attributes.
+func (w *Writer) Status() (string, []slog.Attr) {
+	return "file writer active", []slog.Attr{
+		slog.String("path", w.path),
+	}
+}
+
 // Write writes pkt.Payload (followed by the optional delimiter) to the target
 // output. Write is safe for concurrent use.
 func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {

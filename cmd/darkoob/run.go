@@ -12,13 +12,7 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/afpacket"
-	"github.com/mazdakn/darkoob/io/file"
-	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/tun"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
-	"github.com/mazdakn/darkoob/io/wireguard"
+	"github.com/mazdakn/darkoob/module"
 )
 
 type runConfig struct {
@@ -90,37 +84,16 @@ func runConfigFile(ctx context.Context, cfg runConfig) error {
 		"chains", res.Chains,
 	)
 	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-		switch mod := res.IO[name].(type) {
-		case *udpserver.Server:
-			res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
-		case *udpclient.Client:
-			remote := "packet_dst"
-			if mod.RemoteAddr().IsValid() {
-				remote = mod.RemoteAddr().String()
-			}
-			res.Logger.Info("udp client active", "module", name, "remote", remote, "bidirectional", mod.Bidirectional())
-		case *afpacket.Capture:
-			res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
-		case *file.Writer:
-			res.Logger.Info("file writer active", "module", name, "path", mod.Path())
-		case *pcap.Writer:
-			res.Logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
-		case *tun.Device:
-			res.Logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
-		case *wireguard.Tunnel:
-			res.Logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
+		if sr, ok := res.IO[name].(module.StatusReporter); ok {
+			msg, attrs := sr.Status()
+			all := make([]slog.Attr, 0, len(attrs)+1)
+			all = append(all, slog.String("module", name))
+			all = append(all, attrs...)
+			res.Logger.LogAttrs(ctx, slog.LevelInfo, msg, all...)
 		}
 	}
 
-	runErr := runEngine(ctx, res.Engine, res.Logger)
-	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
-			if dropped := wg.DroppedReplies(); dropped > 0 {
-				res.Logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
-			}
-		}
-	}
-	return runErr
+	return runEngine(ctx, res.Engine, res.Logger)
 }
 
 func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {

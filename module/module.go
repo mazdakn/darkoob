@@ -5,6 +5,7 @@ package module
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/mazdakn/darkoob/net/packet"
 )
@@ -90,4 +91,10 @@ type InputPorts interface {
 // secondary named Output endpoints (e.g. "reply" on a bidirectional server).
 type OutputPorts interface {
 	OutputPort(name string) (Output, error)
+}
+
+// StatusReporter is an optional interface implemented by modules that expose
+// a startup status message and structured attributes for logging.
+type StatusReporter interface {
+	Status() (msg string, attrs []slog.Attr)
 }

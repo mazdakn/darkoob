@@ -204,6 +204,15 @@ func (d *Device) Address() string {
 	return d.address
 }
 
+// Status returns the device's startup log message and attributes.
+func (d *Device) Status() (string, []slog.Attr) {
+	return "tun interface active", []slog.Attr{
+		slog.String("iface", d.iface),
+		slog.Int("mtu", d.mtu),
+		slog.String("address", d.address),
+	}
+}
+
 // Run reads raw IPv4/IPv6 packets from the TUN device and emits them into the
 // engine until ctx is canceled or a fatal device error occurs.
 func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
