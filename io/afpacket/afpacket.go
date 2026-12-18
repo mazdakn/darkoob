@@ -36,72 +36,15 @@ type ifaceCacheEntry struct {
 // link-layer headers), matching AF_PACKET SOCK_DGRAM captures.
 const LinkTypeRaw = netutil.LinkTypeRaw
 
-// Option configures a Capture input.
-type Option func(*config) error
+// Config configures an AF_PACKET Capture input. Zero values apply safe defaults.
+type Config struct {
+	Name       string
+	Interface  string
+	SnapLen    int
+	MaxPackets int
+	Logger     *slog.Logger
 
-type config struct {
-	name       string
-	iface      string
-	snapLen    int
-	maxPackets int
-	logger     *slog.Logger
-	src        packetSource
-}
-
-// WithName sets the module name returned by Capture.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("afpacket name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithInterface sets the network interface to capture on (e.g. "eth0", "wg0",
-// or "any"). Defaults to "any".
-func WithInterface(iface string) Option {
-	return func(c *config) error {
-		if iface == "" {
-			return fmt.Errorf("afpacket interface must not be empty")
-		}
-		c.iface = iface
-		return nil
-	}
-}
-
-// WithSnapLen sets the maximum number of bytes captured per packet.
-// Defaults to 65535.
-func WithSnapLen(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("afpacket snaplen must be positive, got %d", n)
-		}
-		c.snapLen = n
-		return nil
-	}
-}
-
-// WithMaxPackets stops capture cleanly after emitting n packets (0 = unlimited).
-func WithMaxPackets(n int) Option {
-	return func(c *config) error {
-		if n < 0 {
-			return fmt.Errorf("afpacket max_packets must be non-negative, got %d", n)
-		}
-		c.maxPackets = n
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger for the Capture input.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
+	src packetSource
 }
 
 type packetSource interface {
@@ -132,37 +75,41 @@ var (
 
 // New opens and binds a Linux AF_PACKET SOCK_DGRAM socket (or adopts an
 // injected test source) and returns a ready-to-run Capture input.
-func New(opts ...Option) (*Capture, error) {
-	cfg := config{
-		name:    "afpacket",
-		iface:   defaultInterface,
-		snapLen: defaultSnapLen,
-		logger:  slog.Default(),
+func New(cfg Config) (*Capture, error) {
+	if cfg.Name == "" {
+		cfg.Name = "afpacket"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("afpacket option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if cfg.Interface == "" {
+		cfg.Interface = defaultInterface
+	}
+	if cfg.SnapLen < 0 {
+		return nil, fmt.Errorf("afpacket snaplen must be positive, got %d", cfg.SnapLen)
+	}
+	if cfg.SnapLen == 0 {
+		cfg.SnapLen = defaultSnapLen
+	}
+	if cfg.MaxPackets < 0 {
+		return nil, fmt.Errorf("afpacket max_packets must be non-negative, got %d", cfg.MaxPackets)
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	src := cfg.src
 	if src == nil {
 		var err error
-		src, err = openSocket(cfg.iface)
+		src, err = openSocket(cfg.Interface)
 		if err != nil {
-			return nil, fmt.Errorf("afpacket %q: %w", cfg.name, err)
+			return nil, fmt.Errorf("afpacket %q: %w", cfg.Name, err)
 		}
 	}
 
 	return &Capture{
-		name:       cfg.name,
-		iface:      cfg.iface,
-		snapLen:    cfg.snapLen,
-		maxPackets: cfg.maxPackets,
-		logger:     cfg.logger,
+		name:       cfg.Name,
+		iface:      cfg.Interface,
+		snapLen:    cfg.SnapLen,
+		maxPackets: cfg.MaxPackets,
+		logger:     cfg.Logger,
 		src:        src,
 		ifaceCache: make(map[int]ifaceCacheEntry),
 	}, nil

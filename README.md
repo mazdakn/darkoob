@@ -23,44 +23,46 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 func main() {
-	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:9000"))
+	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:9000"})
 	if err != nil {
 		log.Fatal(err)
 	}
-	cli, err := udpclient.New(
-		udpclient.WithRemoteAddr("127.0.0.1:9001"),
-		udpclient.WithBidirectional(true),
-	)
+	cli, err := udpclient.New(udpclient.Config{
+		RemoteAddr:    "127.0.0.1:9001",
+		Bidirectional: true,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	pktFilter, err := filter.New()
+	dropRule, _ := filter.NewRule(filter.RuleConfig{
+		Name:    "drop-bad",
+		Protos:  []proto.Proto{proto.UDP},
+		Payload: "forbidden",
+		Action:  filter.Drop,
+	})
+	pktFilter, err := filter.New(filter.Config{Rules: []*filter.Rule{dropRule}})
 	if err != nil {
 		log.Fatal(err)
 	}
-	dropRule, _ := filter.NewRule(
-		filter.WithName("drop-bad"),
-		filter.WithProto(proto.UDP),
-		filter.WithPayload("forbidden"),
-		filter.WithAction(filter.Drop),
-	)
-	_ = pktFilter.AddRule(dropRule)
 
-	fwdChain, _ := engine.NewChain("forward",
-		engine.WithTransformers(pktFilter),
-		engine.WithOutput(cli),
-	)
-	revChain, _ := engine.NewChain("reverse",
-		engine.WithOutput(srv.ReplyOutput()),
-	)
+	fwdChain, _ := engine.NewChain(engine.ChainConfig{
+		Name:         "forward",
+		Transformers: []module.Transformer{pktFilter},
+		Output:       cli,
+	})
+	revChain, _ := engine.NewChain(engine.ChainConfig{
+		Name:   "reverse",
+		Output: srv.ReplyOutput(),
+	})
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(fwdChain)
 	_ = eng.AddChain(revChain)
 	_ = eng.Bind(srv, "forward")

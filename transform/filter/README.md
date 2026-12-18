@@ -53,59 +53,59 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 - **Default action**: If no rule matches (`Undecided`), `defaultAction` is applied (`Accept` by default; configurable to `Drop`).
 - **Rule matching semantics**:
   - All configured criteria on a rule are **ANDed** together (protocol, source endpoint, destination endpoint, payload regex).
-  - Repeated inline options of the same type (e.g., multiple ports or CIDRs) coalesce into a set (**OR** within that set).
-  - Both positive (`With*`) and negated (`WithNot*`) variants are supported for protocol, IP/CIDR, port, `ip:port`, interface, and flow state/direction matchers.
+  - Multiple values within a slice field (e.g., `DstPorts`, `SrcNets`) are **ORed** within that set.
+  - Both positive and negated (`Not*`) variants are supported for protocol, IP/CIDR, port, `ip:port`, interface, and flow state/direction matchers.
   - Payload matching uses Go's RE2 regular expressions (`regexp`).
 - **Counters**: Each matching rule atomically increments `Rule.PacketCount()` (by `1`) and `Rule.ByteCount()` (by `pkt.Size`).
-- **Tracing**: When `WithTrace(true)` (`trace = True`) is enabled, `Process` records every rule inspected during evaluation (`[]*Rule`) under `pkt.Meta[filter.TraceMetaKey]` (`"filter.trace"`).
+- **Tracing**: When `Trace: true` (`trace = True`) is enabled, `Process` records every rule inspected during evaluation (`[]*Rule`) under `pkt.Meta[filter.TraceMetaKey]` (`"filter.trace"`).
 - **Concurrency & Hooks**: Safe for concurrent packet evaluation (`sync.RWMutex`). Hooks are not supported.
 
 ## Configuration
 
-### Filter Options
+### Filter Config (`filter.Config`)
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `filter.WithFilterName(name)` | 1st argument | `"filter"` | Transformer module name |
-| `filter.WithDefaultAction(act)` | `default_action` (`"accept"` \| `"drop"`) | `Accept` | Verdict when no rule matches |
-| `filter.WithTrace(enabled)` | `trace` (bool) | `false` | Attach inspected `[]*Rule` slice to `pkt.Meta["filter.trace"]` |
-| `f.AddRule(rule)` | `rules` (list of `rule(...)`) | empty | Ordered rules evaluated per packet |
+| `Name` | 1st argument | `"filter"` | Transformer module name |
+| `DefaultAction` | `default_action` (`"accept"` \| `"drop"`) | `Accept` | Verdict when no rule matches |
+| `Trace` | `trace` (bool) | `false` | Attach inspected `[]*Rule` slice to `pkt.Meta["filter.trace"]` |
+| `Rules` / `f.AddRule(r)` | `rules` (list of `rule(...)`) | empty | Ordered rules evaluated per packet |
 
-### Rule Criteria
+### Rule Criteria (`filter.RuleConfig`)
 
-| Go Option(s) | Starlark Key(s) | Matches |
+| Go Field(s) | Starlark Key(s) | Matches |
 | --- | --- | --- |
-| `WithName`, `WithOrder`, `WithAction` | `name`, `order`, `action` | Rule metadata, evaluation order, verdict (`"accept"` / `"drop"`) |
-| `WithProto` / `WithNotProto` | `proto` / `not_proto` | Protocol name or number (e.g. `"udp"`, `"tcp"`) |
-| `WithSrcNet` / `WithNotSrcNet` | `src_net` / `not_src_net` | Source IP or CIDR |
-| `WithDstNet` / `WithNotDstNet` | `dst_net` / `not_dst_net` | Destination IP or CIDR |
-| `WithSrcPort` / `WithNotSrcPort` | `src_port` / `not_src_port` | Source port (`0..65535`) |
-| `WithDstPort` / `WithNotDstPort` | `dst_port` / `not_dst_port` | Destination port (`0..65535`) |
-| `WithSrcAddrPort` / `WithNotSrcAddrPort` | `src_addr_port` / `not_src_addr_port` | Source `ip:port` |
-| `WithDstAddrPort` / `WithNotDstAddrPort` | `dst_addr_port` / `not_dst_addr_port` | Destination `ip:port` |
-| `WithSrcIface` / `WithNotSrcIface` | `src_iface` / `not_src_iface` | Ingress interface name |
-| `WithDstIface` / `WithNotDstIface` | `dst_iface` / `not_dst_iface` | Egress interface name |
-| `WithState` / `WithNotState` | `state` / `not_state` | Tracked flow lifecycle state (`"new"`, `"established"`, `"closing"`, `"closed"`) |
-| `WithDirection` / `WithNotDirection` | `direction` / `not_direction` | Tracked flow direction (`"forward"`, `"reverse"`) |
-| `WithPayload` | `payload` | Regular expression matched against `pkt.Payload` |
+| `Name`, `Order`, `Action` | `name`, `order`, `action` | Rule metadata, evaluation order, verdict (`"accept"` / `"drop"`) |
+| `Protos` / `NotProtos` | `proto` / `not_proto` | Protocol name or number (e.g. `"udp"`, `"tcp"`) |
+| `SrcNets` / `NotSrcNets` | `src_net` / `not_src_net` | Source IP or CIDR |
+| `DstNets` / `NotDstNets` | `dst_net` / `not_dst_net` | Destination IP or CIDR |
+| `SrcPorts` / `NotSrcPorts` | `src_port` / `not_src_port` | Source port (`0..65535`) |
+| `DstPorts` / `NotDstPorts` | `dst_port` / `not_dst_port` | Destination port (`0..65535`) |
+| `SrcAddrPorts` / `NotSrcAddrPorts` | `src_addr_port` / `not_src_addr_port` | Source `ip:port` |
+| `DstAddrPorts` / `NotDstAddrPorts` | `dst_addr_port` / `not_dst_addr_port` | Destination `ip:port` |
+| `SrcIfaces` / `NotSrcIfaces` | `src_iface` / `not_src_iface` | Ingress interface name |
+| `DstIfaces` / `NotDstIfaces` | `dst_iface` / `not_dst_iface` | Egress interface name |
+| `States` / `NotStates` | `state` / `not_state` | Tracked flow lifecycle state (`"new"`, `"established"`, `"closing"`, `"closed"`) |
+| `Directions` / `NotDirections` | `direction` / `not_direction` | Tracked flow direction (`"forward"`, `"reverse"`) |
+| `Payload` | `payload` | Regular expression matched against `pkt.Payload` |
 
 ## Usage
 
 ### Go
 
 ```go
-flt, err := filter.New(
-	filter.WithFilterName("ingress"),
-	filter.WithDefaultAction(filter.Accept),
-)
-dropBad, _ := filter.NewRule(
-	filter.WithName("drop-bad"),
-	filter.WithOrder(10),
-	filter.WithProto(proto.UDP),
-	filter.WithPayload("forbidden"),
-	filter.WithAction(filter.Drop),
-)
-_ = flt.AddRule(dropBad)
+dropBad, _ := filter.NewRule(filter.RuleConfig{
+	Name:    "drop-bad",
+	Order:   10,
+	Protos:  []proto.Proto{proto.UDP},
+	Payload: "forbidden",
+	Action:  filter.Drop,
+})
+flt, err := filter.New(filter.Config{
+	Name:          "ingress",
+	DefaultAction: filter.Accept,
+	Rules:         []*filter.Rule{dropBad},
+})
 ```
 
 ### Starlark

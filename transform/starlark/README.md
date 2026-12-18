@@ -14,14 +14,14 @@ The entry function (default `transform`) receives a `pkt` proxy:
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`starlark.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `starlark.WithName(name)` | 1st argument | `"starlark"` | Transformer module name |
-| `starlark.WithCode(src)` | `code` (string) | — | Inline Starlark source code |
-| `starlark.WithFile(path)` | `file` (string) | — | Path to a Starlark script (sandboxed to config directory) |
-| `starlark.WithEntry(fn)` | `entry` (string) | `"transform"` | Entry function name |
-| `starlark.WithMaxSteps(n)` | `max_steps` (int) | `100000` | Per-packet execution step budget |
-| `starlark.WithLogger(l)` | — | `slog.Default()` | Logger for `print(...)` calls |
+| `Name` | 1st argument | `"starlark"` | Transformer module name |
+| `Code` | `code` (string) | — | Inline Starlark source code |
+| `File` | `file` (string) | — | Path to a Starlark script (sandboxed to config directory) |
+| `Entry` | `entry` (string) | `"transform"` | Entry function name |
+| `MaxSteps` | `max_steps` (int) | `100000` | Per-packet execution step budget |
+| `Logger` | — | `slog.Default()` | Logger for `print(...)` calls |
 
 ## Usage
 

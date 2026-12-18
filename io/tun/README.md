@@ -32,25 +32,25 @@ Package `tun` provides a Linux L3 TUN interface `module.Input` with a paired `Re
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`tun.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `tun.WithName(name)` | 1st argument | `"tun"` | Module name |
-| `tun.WithInterface(iface)` | `iface` (string) | `"tun0"` | Kernel TUN interface name (e.g. `"wg0"`) |
-| `tun.WithMTU(mtu)` | `mtu` (int) | `1420` | Interface MTU in bytes |
-| `tun.WithAddress(cidr)` | `address` (string) | none | Optional IPv4 CIDR to assign (e.g. `"10.100.0.1/24"`) |
-| `tun.WithUp(b)` | `up` (bool) | `false` | Bring the TUN interface UP upon creation |
-| `tun.WithLogger(l)` | — | `slog.Default()` | Structured logger |
+| `Name` | 1st argument | `"tun"` | Module name |
+| `Interface` | `iface` (string) | `"tun0"` | Kernel TUN interface name (e.g. `"wg0"`) |
+| `MTU` | `mtu` (int) | `1420` | Interface MTU in bytes |
+| `Address` | `address` (string) | none | Optional IPv4 CIDR to assign (e.g. `"10.100.0.1/24"`) |
+| `Up` | `up` (bool) | `false` | Bring the TUN interface UP upon creation |
+| `Logger` | — | `slog.Default()` | Structured logger |
 
 ## Usage
 
 ### Go
 
 ```go
-dev, err := tun.New(
-	tun.WithName("wg0-tun"),
-	tun.WithInterface("wg0"),
-	tun.WithMTU(1420),
-)
+dev, err := tun.New(tun.Config{
+	Name:      "wg0-tun",
+	Interface: "wg0",
+	MTU:       1420,
+})
 if err != nil {
 	log.Fatal(err)
 }

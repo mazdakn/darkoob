@@ -24,17 +24,17 @@ func expectMatchResult(t *testing.T, result *Result, expectedVerdict Action, exp
 	}
 }
 
-func newRule(opts ...RuleOption) *Rule {
-	r, err := NewRule(opts...)
+func newRule(cfg RuleConfig) *Rule {
+	r, err := NewRule(cfg)
 	if err != nil {
 		panic(fmt.Sprintf("NewRule: %v", err))
 	}
 	return r
 }
 
-func mustNewFilter(t *testing.T, opts ...Option) *Filter {
+func mustNewFilter(t *testing.T, cfg Config) *Filter {
 	t.Helper()
-	f, err := New(opts...)
+	f, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -42,7 +42,7 @@ func mustNewFilter(t *testing.T, opts ...Option) *Filter {
 }
 
 func TestNew(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 	if engine == nil {
 		t.Fatal("New() returned nil engine")
 	}
@@ -52,23 +52,17 @@ func TestNew(t *testing.T) {
 }
 
 func TestNewOptionValidation(t *testing.T) {
-	if _, err := New(nil); err == nil {
-		t.Fatal("New(nil) expected error, got nil")
-	}
-	if _, err := New(WithFilterName("")); err == nil {
-		t.Fatal("New(WithFilterName(\"\")) expected error, got nil")
-	}
-	if _, err := New(WithDefaultAction(Undecided)); err == nil {
-		t.Fatal("New(WithDefaultAction(Undecided)) expected error, got nil")
+	if _, err := New(Config{DefaultAction: Action(99)}); err == nil {
+		t.Fatal("New(invalid DefaultAction) expected error, got nil")
 	}
 }
 
 func TestAddRuleSortAscending(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 
-	rule1 := newRule(WithName("rule1"), WithOrder(10), WithAction(Accept))
-	rule2 := newRule(WithName("rule2"), WithOrder(30), WithAction(Accept))
-	rule3 := newRule(WithName("rule3"), WithOrder(20), WithAction(Accept))
+	rule1 := newRule(RuleConfig{Name: "rule1", Order: 10, Action: Accept})
+	rule2 := newRule(RuleConfig{Name: "rule2", Order: 30, Action: Accept})
+	rule3 := newRule(RuleConfig{Name: "rule3", Order: 20, Action: Accept})
 
 	if err := engine.AddRule(rule1); err != nil {
 		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
@@ -102,11 +96,11 @@ func TestAddRuleSortAscending(t *testing.T) {
 }
 
 func TestAddRuleSortStableForEqualOrders(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 
-	rule1 := newRule(WithName("rule1"), WithAction(Accept))
-	rule2 := newRule(WithName("rule2"), WithAction(Drop))
-	rule3 := newRule(WithName("rule3"), WithAction(Accept))
+	rule1 := newRule(RuleConfig{Name: "rule1", Action: Accept})
+	rule2 := newRule(RuleConfig{Name: "rule2", Action: Drop})
+	rule3 := newRule(RuleConfig{Name: "rule3", Action: Accept})
 
 	if err := engine.AddRule(rule1); err != nil {
 		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
@@ -134,24 +128,24 @@ func TestAddRuleSortStableForEqualOrders(t *testing.T) {
 }
 
 func TestAddRuleNilFails(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 	if err := engine.AddRule(nil); err == nil {
 		t.Fatal("AddRule(nil) expected error, got nil")
 	}
 }
 
 func TestAddRuleUndecidedActionFails(t *testing.T) {
-	engine := mustNewFilter(t)
-	r := newRule(WithName("no-action"), WithProto(proto.UDP))
+	engine := mustNewFilter(t, Config{})
+	r := newRule(RuleConfig{Name: "no-action", Protos: []proto.Proto{proto.UDP}})
 	if err := engine.AddRule(r); err == nil {
 		t.Fatal("AddRule with Undecided action expected error, got nil")
 	}
 }
 
 func TestAddRuleDuplicateNameFails(t *testing.T) {
-	engine := mustNewFilter(t)
-	rule1 := newRule(WithName("dup"), WithAction(Accept))
-	rule2 := newRule(WithName("dup"), WithAction(Drop))
+	engine := mustNewFilter(t, Config{})
+	rule1 := newRule(RuleConfig{Name: "dup", Action: Accept})
+	rule2 := newRule(RuleConfig{Name: "dup", Action: Drop})
 
 	if err := engine.AddRule(rule1); err != nil {
 		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
@@ -165,9 +159,9 @@ func TestAddRuleDuplicateNameFails(t *testing.T) {
 }
 
 func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
-	engine := mustNewFilter(t)
-	rule1 := newRule(WithAction(Accept))
-	rule2 := newRule(WithAction(Drop))
+	engine := mustNewFilter(t, Config{})
+	rule1 := newRule(RuleConfig{Action: Accept})
+	rule2 := newRule(RuleConfig{Action: Drop})
 
 	if err := engine.AddRule(rule1); err != nil {
 		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
@@ -181,7 +175,7 @@ func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
 }
 
 func TestEvaluateNilPacketFails(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 	result, err := engine.Evaluate(nil)
 	if err == nil {
 		t.Fatal("Evaluate(nil) expected error, got nil")
@@ -192,12 +186,22 @@ func TestEvaluateNilPacketFails(t *testing.T) {
 }
 
 func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
-	engine := mustNewFilter(t)
+	engine := mustNewFilter(t, Config{})
 
-	highOrderDrop := newRule(WithName("high-drop"), WithOrder(100), WithAction(Drop),
-		WithProto(proto.TCP), WithDstPort(80))
-	lowOrderAccept := newRule(WithName("low-accept"), WithOrder(1), WithAction(Accept),
-		WithProto(proto.TCP), WithDstPort(80))
+	highOrderDrop := newRule(RuleConfig{
+		Name:     "high-drop",
+		Order:    100,
+		Action:   Drop,
+		Protos:   []proto.Proto{proto.TCP},
+		DstPorts: []uint16{80},
+	})
+	lowOrderAccept := newRule(RuleConfig{
+		Name:     "low-accept",
+		Order:    1,
+		Action:   Accept,
+		Protos:   []proto.Proto{proto.TCP},
+		DstPorts: []uint16{80},
+	})
 
 	if err := engine.AddRule(highOrderDrop); err != nil {
 		t.Fatalf("AddRule(highOrderDrop) unexpected error: %v", err)
@@ -206,13 +210,11 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 		t.Fatalf("AddRule(lowOrderAccept) unexpected error: %v", err)
 	}
 
-	pkt := mustNewPacket(t,
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(12345),
-		packet.WithDstPort(80),
-	)
+	pkt := &packet.Packet{
+		Src:   netip.MustParseAddrPort("10.0.0.1:12345"),
+		Dst:   netip.MustParseAddrPort("1.1.1.1:80"),
+		Proto: proto.TCP,
+	}
 	result, err := engine.Evaluate(pkt)
 	if err != nil {
 		t.Fatalf("engine.Evaluate unexpected error: %v", err)
@@ -224,22 +226,21 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 }
 
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
-	engine := mustNewFilter(t)
-	if err := engine.AddRule(newRule(
-		WithName("allow-https"),
-		WithProto(proto.TCP),
-		WithDstPort(443),
-		WithAction(Accept),
-	)); err != nil {
+	engine := mustNewFilter(t, Config{})
+	if err := engine.AddRule(newRule(RuleConfig{
+		Name:     "allow-https",
+		Protos:   []proto.Proto{proto.TCP},
+		DstPorts: []uint16{443},
+		Action:   Accept,
+	})); err != nil {
 		t.Fatalf("AddRule unexpected error: %v", err)
 	}
 
-	pkt := mustNewPacket(t,
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithDstPort(80),
-	)
+	pkt := &packet.Packet{
+		Src:   netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), 0),
+		Dst:   netip.MustParseAddrPort("1.1.1.1:80"),
+		Proto: proto.TCP,
+	}
 	result, err := engine.Evaluate(pkt)
 	if err != nil {
 		t.Fatalf("Evaluate unexpected error: %v", err)
@@ -253,8 +254,11 @@ func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 }
 
 func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
-	engine := mustNewFilter(t)
-	pkt := mustNewPacket(t, packet.WithSrcAddr("10.0.0.1"), packet.WithDstAddr("1.1.1.1"))
+	engine := mustNewFilter(t, Config{})
+	pkt := &packet.Packet{
+		Src: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), 0),
+		Dst: netip.AddrPortFrom(netip.MustParseAddr("1.1.1.1"), 0),
+	}
 	result, err := engine.Evaluate(pkt)
 	if err != nil {
 		t.Fatalf("Evaluate unexpected error: %v", err)
@@ -268,32 +272,32 @@ func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
 }
 
 func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
-	tbl, err := flow.NewTable()
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("flow.NewTable: %v", err)
 	}
 	defer func() { _ = tbl.Close() }()
 
-	flt := mustNewFilter(t, WithDefaultAction(Drop))
-	allowEst, err := NewRule(
-		WithName("allow-est-rev"),
-		WithOrder(1),
-		WithState(flow.StateEstablished),
-		WithDirection(flow.DirReverse),
-		WithAction(Accept),
-	)
+	flt := mustNewFilter(t, Config{DefaultAction: Drop})
+	allowEst, err := NewRule(RuleConfig{
+		Name:       "allow-est-rev",
+		Order:      1,
+		States:     []flow.State{flow.StateEstablished},
+		Directions: []flow.Direction{flow.DirReverse},
+		Action:     Accept,
+	})
 	if err != nil {
 		t.Fatalf("NewRule allowEst: %v", err)
 	}
-	allowNewDNS, err := NewRule(
-		WithName("allow-new-dns"),
-		WithOrder(2),
-		WithProto(proto.UDP),
-		WithDstPort(53),
-		WithState(flow.StateNew),
-		WithNotDirection(flow.DirReverse),
-		WithAction(Accept),
-	)
+	allowNewDNS, err := NewRule(RuleConfig{
+		Name:          "allow-new-dns",
+		Order:         2,
+		Protos:        []proto.Proto{proto.UDP},
+		DstPorts:      []uint16{53},
+		States:        []flow.State{flow.StateNew},
+		NotDirections: []flow.Direction{flow.DirReverse},
+		Action:        Accept,
+	})
 	if err != nil {
 		t.Fatalf("NewRule allowNewDNS: %v", err)
 	}
@@ -312,18 +316,23 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	}
 
 	// Untracked packet does not match stateful rules -> Undecided.
-	untracked := mustNewPacket(t, packet.WithProto(proto.UDP), packet.WithSrcAddrPort("10.0.0.1:50000"), packet.WithDstAddrPort("10.0.0.2:53"))
+	untracked := &packet.Packet{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:50000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}
 	if res, err := flt.Evaluate(untracked); err != nil || res.Verdict != Undecided {
 		t.Fatalf("untracked verdict = (%v, %v); want (Undecided, nil)", res.Verdict, err)
 	}
 
 	// Tracked new forward DNS query matches allow-new-dns.
-	fwdPkt := mustNewPacket(t,
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:50000"),
-		packet.WithDstAddrPort("10.0.0.2:53"),
-		packet.WithFlow(f, dir),
-	)
+	fwdPkt := &packet.Packet{
+		Proto:     proto.UDP,
+		Src:       netip.MustParseAddrPort("10.0.0.1:50000"),
+		Dst:       netip.MustParseAddrPort("10.0.0.2:53"),
+		Flow:      f,
+		Direction: dir,
+	}
 	if res, err := flt.Evaluate(fwdPkt); err != nil || res.Verdict != Accept {
 		t.Fatalf("fwd new verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
 	}
@@ -333,21 +342,22 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Track rev: %v", err)
 	}
-	revPkt := mustNewPacket(t,
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.2:53"),
-		packet.WithDstAddrPort("10.0.0.1:50000"),
-		packet.WithFlow(fRev, dirRev),
-	)
+	revPkt := &packet.Packet{
+		Proto:     proto.UDP,
+		Src:       netip.MustParseAddrPort("10.0.0.2:53"),
+		Dst:       netip.MustParseAddrPort("10.0.0.1:50000"),
+		Flow:      fRev,
+		Direction: dirRev,
+	}
 	if res, err := flt.Evaluate(revPkt); err != nil || res.Verdict != Accept {
 		t.Fatalf("rev established verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
 	}
 }
 
 func TestFilterSnapshotsRuleMetadataOnAdd(t *testing.T) {
-	flt := mustNewFilter(t)
-	r1, _ := NewRule(WithName("r1"), WithOrder(10), WithAction(Drop))
-	r2, _ := NewRule(WithName("r2"), WithOrder(20), WithAction(Accept))
+	flt := mustNewFilter(t, Config{})
+	r1, _ := NewRule(RuleConfig{Name: "r1", Order: 10, Action: Drop})
+	r2, _ := NewRule(RuleConfig{Name: "r2", Order: 20, Action: Accept})
 	if err := flt.AddRule(r1); err != nil {
 		t.Fatalf("AddRule r1: %v", err)
 	}
@@ -361,7 +371,7 @@ func TestFilterSnapshotsRuleMetadataOnAdd(t *testing.T) {
 	r1.Action = Accept
 	r1.Name = "mutated"
 
-	pkt := mustNewPacket(t, packet.WithProto(proto.UDP))
+	pkt := &packet.Packet{Proto: proto.UDP}
 	res, err := flt.Evaluate(pkt)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
@@ -369,7 +379,7 @@ func TestFilterSnapshotsRuleMetadataOnAdd(t *testing.T) {
 	if res.Verdict != Drop {
 		t.Fatalf("Verdict = %v; want Drop (snapshotted at AddRule)", res.Verdict)
 	}
-	dup, _ := NewRule(WithName("r1"), WithOrder(15), WithAction(Accept))
+	dup, _ := NewRule(RuleConfig{Name: "r1", Order: 15, Action: Accept})
 	if err := flt.AddRule(dup); err == nil {
 		t.Fatal("expected duplicate rule name error for snapshotted r1")
 	}

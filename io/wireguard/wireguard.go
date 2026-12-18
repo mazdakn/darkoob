@@ -49,115 +49,50 @@ type PeerConfig struct {
 	PersistentKeepalive int
 }
 
-// Option configures a Tunnel.
-type Option func(*config) error
-
-type config struct {
-	name        string
-	privateKey  string
-	listenPort  int
-	mtu         int
-	peers       []PeerConfig
-	uapiIface   string
-	outboundBuf int
-	replyBuf    int
-	logger      *slog.Logger
+// LogValue redacts PresharedKey when PeerConfig is logged via slog.
+func (p PeerConfig) LogValue() slog.Value {
+	psk := ""
+	if p.PresharedKey != "" {
+		psk = "[REDACTED]"
+	}
+	return slog.GroupValue(
+		slog.String("public_key", p.PublicKey),
+		slog.String("preshared_key", psk),
+		slog.String("endpoint", p.Endpoint),
+		slog.Any("allowed_ips", p.AllowedIPs),
+		slog.Int("persistent_keepalive", p.PersistentKeepalive),
+	)
 }
 
-// WithName sets the module name returned by Tunnel.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("wireguard name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
+// Config configures a userspace WireGuard Tunnel. Zero values apply safe defaults.
+type Config struct {
+	Name               string
+	PrivateKey         string
+	ListenPort         int
+	MTU                int
+	Peers              []PeerConfig
+	UAPI               string
+	OutboundBufferSize int
+	ReplyBufferSize    int
+	Logger             *slog.Logger
 }
 
-// WithPrivateKey sets the 32-byte X25519 WireGuard private key (base64 or hex).
-func WithPrivateKey(key string) Option {
-	return func(c *config) error {
-		if strings.TrimSpace(key) == "" {
-			return fmt.Errorf("wireguard private_key must not be empty")
-		}
-		c.privateKey = key
-		return nil
+// LogValue redacts PrivateKey when Config is logged via slog.
+func (c Config) LogValue() slog.Value {
+	priv := ""
+	if c.PrivateKey != "" {
+		priv = "[REDACTED]"
 	}
-}
-
-// WithListenPort sets the local UDP listen port (0 selects an ephemeral port).
-func WithListenPort(port int) Option {
-	return func(c *config) error {
-		if port < 0 || port > 65535 {
-			return fmt.Errorf("wireguard listen_port %d out of range [0, 65535]", port)
-		}
-		c.listenPort = port
-		return nil
-	}
-}
-
-// WithMTU sets the virtual TUN MTU in bytes. Defaults to 1420.
-func WithMTU(mtu int) Option {
-	return func(c *config) error {
-		if mtu <= 0 {
-			return fmt.Errorf("wireguard mtu must be positive, got %d", mtu)
-		}
-		c.mtu = mtu
-		return nil
-	}
-}
-
-// WithPeer appends a WireGuard peer configuration.
-func WithPeer(peer PeerConfig) Option {
-	return func(c *config) error {
-		c.peers = append(c.peers, peer)
-		return nil
-	}
-}
-
-// WithUAPI enables a standard WireGuard UAPI Unix control socket at
-// /var/run/wireguard/<iface>.sock for live inspection/reconfiguration.
-func WithUAPI(iface string) Option {
-	return func(c *config) error {
-		if err := validateUAPIInterface(iface); err != nil {
-			return fmt.Errorf("wireguard uapi interface: %w", err)
-		}
-		c.uapiIface = iface
-		return nil
-	}
-}
-
-// WithOutboundBufferSize sets the outbound queue capacity feeding wireguard-go.
-func WithOutboundBufferSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("wireguard outbound_buffer_size must be positive, got %d", n)
-		}
-		c.outboundBuf = n
-		return nil
-	}
-}
-
-// WithReplyBufferSize sets the inbound decrypted reply queue capacity.
-func WithReplyBufferSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("wireguard reply_buffer_size must be positive, got %d", n)
-		}
-		c.replyBuf = n
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger for the Tunnel.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
+	return slog.GroupValue(
+		slog.String("name", c.Name),
+		slog.String("private_key", priv),
+		slog.Int("listen_port", c.ListenPort),
+		slog.Int("mtu", c.MTU),
+		slog.Int("peers", len(c.Peers)),
+		slog.String("uapi", c.UAPI),
+		slog.Int("outbound_buffer_size", c.OutboundBufferSize),
+		slog.Int("reply_buffer_size", c.ReplyBufferSize),
+	)
 }
 
 // Tunnel is a userspace WireGuard Output I/O module with a paired ReplyInput()
@@ -184,60 +119,76 @@ var (
 
 // New starts a userspace wireguard-go device backed by an in-memory virtual
 // TUN, applies the peer configuration, and brings the tunnel up.
-func New(opts ...Option) (*Tunnel, error) {
-	cfg := config{
-		name:        "wireguard",
-		mtu:         defaultMTU,
-		outboundBuf: defaultOutboundBufferSize,
-		replyBuf:    defaultReplyBufferSize,
-		logger:      slog.Default(),
+func New(cfg Config) (*Tunnel, error) {
+	if cfg.Name == "" {
+		cfg.Name = "wireguard"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("wireguard option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
+	if strings.TrimSpace(cfg.PrivateKey) == "" {
+		return nil, fmt.Errorf("wireguard %q: missing required private_key", cfg.Name)
+	}
+	if cfg.ListenPort < 0 || cfg.ListenPort > 65535 {
+		return nil, fmt.Errorf("wireguard listen_port %d out of range [0, 65535]", cfg.ListenPort)
+	}
+	if cfg.MTU < 0 {
+		return nil, fmt.Errorf("wireguard mtu must be positive, got %d", cfg.MTU)
+	}
+	if cfg.MTU == 0 {
+		cfg.MTU = defaultMTU
+	}
+	if cfg.UAPI != "" {
+		if err := validateUAPIInterface(cfg.UAPI); err != nil {
+			return nil, fmt.Errorf("wireguard uapi interface: %w", err)
 		}
 	}
-
-	if cfg.privateKey == "" {
-		return nil, fmt.Errorf("wireguard %q: missing required private_key", cfg.name)
+	if cfg.OutboundBufferSize < 0 {
+		return nil, fmt.Errorf("wireguard outbound_buffer_size must be positive, got %d", cfg.OutboundBufferSize)
+	}
+	if cfg.OutboundBufferSize == 0 {
+		cfg.OutboundBufferSize = defaultOutboundBufferSize
+	}
+	if cfg.ReplyBufferSize < 0 {
+		return nil, fmt.Errorf("wireguard reply_buffer_size must be positive, got %d", cfg.ReplyBufferSize)
+	}
+	if cfg.ReplyBufferSize == 0 {
+		cfg.ReplyBufferSize = defaultReplyBufferSize
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	uapiConf, err := buildUAPIConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("wireguard %q: %w", cfg.name, err)
+		return nil, fmt.Errorf("wireguard %q: %w", cfg.Name, err)
 	}
 
-	vtun := newVirtualTUN(cfg.name, cfg.mtu, cfg.outboundBuf, cfg.replyBuf)
+	vtun := newVirtualTUN(cfg.Name, cfg.MTU, cfg.OutboundBufferSize, cfg.ReplyBufferSize)
 	wgLogger := &device.Logger{
 		Verbosef: device.DiscardLogf,
 		Errorf: func(format string, args ...any) {
-			cfg.logger.Error(fmt.Sprintf(format, args...), "module", cfg.name)
+			cfg.Logger.Error(fmt.Sprintf(format, args...), "module", cfg.Name)
 		},
 	}
 
 	dev := device.NewDevice(vtun, conn.NewDefaultBind(), wgLogger)
 	if err := dev.IpcSet(uapiConf); err != nil {
 		dev.Close()
-		return nil, fmt.Errorf("wireguard %q: apply config: %w", cfg.name, err)
+		return nil, fmt.Errorf("wireguard %q: apply config: %w", cfg.Name, err)
 	}
 	if err := dev.Up(); err != nil {
 		dev.Close()
-		return nil, fmt.Errorf("wireguard %q: bring device up: %w", cfg.name, err)
+		return nil, fmt.Errorf("wireguard %q: bring device up: %w", cfg.Name, err)
 	}
 
 	var uapiLn io.Closer
-	if cfg.uapiIface != "" {
-		uapiLn, err = openUAPIListener(cfg.uapiIface, dev)
+	if cfg.UAPI != "" {
+		uapiLn, err = openUAPIListener(cfg.UAPI, dev)
 		if err != nil {
 			dev.Close()
-			return nil, fmt.Errorf("wireguard %q: %w", cfg.name, err)
+			return nil, fmt.Errorf("wireguard %q: %w", cfg.Name, err)
 		}
 	}
 
-	boundPort := cfg.listenPort
+	boundPort := cfg.ListenPort
 	if status, err := dev.IpcGet(); err == nil {
 		if p, ok := parseListenPort(status); ok {
 			boundPort = p
@@ -245,11 +196,11 @@ func New(opts ...Option) (*Tunnel, error) {
 	}
 
 	return &Tunnel{
-		name:       cfg.name,
-		mtu:        cfg.mtu,
+		name:       cfg.Name,
+		mtu:        cfg.MTU,
 		listenPort: boundPort,
-		uapiIface:  cfg.uapiIface,
-		logger:     cfg.logger,
+		uapiIface:  cfg.UAPI,
+		logger:     cfg.Logger,
 		vtun:       vtun,
 		dev:        dev,
 		uapiLn:     uapiLn,
@@ -394,20 +345,20 @@ func GenerateKeyPair() (privateKey, publicKey string, err error) {
 		nil
 }
 
-func buildUAPIConfig(cfg config) (string, error) {
-	privHex, err := keyToHex(cfg.privateKey, false)
+func buildUAPIConfig(cfg Config) (string, error) {
+	privHex, err := keyToHex(cfg.PrivateKey, false)
 	if err != nil {
 		return "", fmt.Errorf("private_key: %w", err)
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\n", privHex)
-	if cfg.listenPort > 0 {
-		fmt.Fprintf(&b, "listen_port=%d\n", cfg.listenPort)
+	if cfg.ListenPort > 0 {
+		fmt.Fprintf(&b, "listen_port=%d\n", cfg.ListenPort)
 	}
 	fmt.Fprintf(&b, "replace_peers=true\n")
 
-	for i, peer := range cfg.peers {
+	for i, peer := range cfg.Peers {
 		pubHex, err := keyToHex(peer.PublicKey, false)
 		if err != nil {
 			return "", fmt.Errorf("peers[%d] public_key: %w", i, err)

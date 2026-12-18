@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net/netip"
 	"sync"
@@ -13,16 +12,6 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-func withDevice(dev tunDevice) Option {
-	return func(c *config) error {
-		if dev == nil {
-			return fmt.Errorf("tun device must not be nil")
-		}
-		c.dev = dev
-		return nil
-	}
-}
 
 type fakeTUNDevice struct {
 	mu      sync.Mutex
@@ -88,12 +77,12 @@ func buildRawIPv4UDP(src, dst netip.AddrPort, payload []byte) []byte {
 
 func TestDeviceReadAndReplyOutput(t *testing.T) {
 	fake := newFakeTUNDevice()
-	dev, err := New(
-		WithName("wg0-tun"),
-		WithInterface("wg0"),
-		WithMTU(1420),
-		withDevice(fake),
-	)
+	dev, err := New(Config{
+		Name:      "wg0-tun",
+		Interface: "wg0",
+		MTU:       1420,
+		dev:       fake,
+	})
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
 	}
@@ -147,30 +136,24 @@ func TestDeviceReadAndReplyOutput(t *testing.T) {
 }
 
 func TestDeviceValidation(t *testing.T) {
-	if _, err := New(WithName("")); err == nil {
-		t.Fatal("expected error for empty name")
+	if _, err := New(Config{MTU: -1}); err == nil {
+		t.Fatal("expected error for negative MTU")
 	}
-	if _, err := New(WithInterface("")); err == nil {
-		t.Fatal("expected error for empty interface")
-	}
-	if _, err := New(WithMTU(0)); err == nil {
-		t.Fatal("expected error for non-positive MTU")
-	}
-	if _, err := New(WithMTU(67)); err == nil {
+	if _, err := New(Config{MTU: 67}); err == nil {
 		t.Fatal("expected error for MTU below 68")
 	}
-	if _, err := New(WithMTU(70000)); err == nil {
+	if _, err := New(Config{MTU: 70000}); err == nil {
 		t.Fatal("expected error for MTU above 65535")
 	}
-	if _, err := New(WithAddress("not-a-cidr")); err == nil {
+	if _, err := New(Config{Address: "not-a-cidr"}); err == nil {
 		t.Fatal("expected error for invalid CIDR address")
 	}
-	if _, err := New(WithAddress("fd00::1/64")); err == nil {
+	if _, err := New(Config{Address: "fd00::1/64"}); err == nil {
 		t.Fatal("expected error for IPv6 CIDR address")
 	}
 
 	fake := newFakeTUNDevice()
-	dev, err := New(WithAddress("10.100.0.1/24"), WithUp(true), withDevice(fake))
+	dev, err := New(Config{Address: "10.100.0.1/24", Up: true, dev: fake})
 	if err != nil {
 		t.Fatalf("New with address/up error: %v", err)
 	}

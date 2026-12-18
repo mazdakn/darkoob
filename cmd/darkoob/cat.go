@@ -55,37 +55,34 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 		return err
 	}
 
-	fileOpts := []file.Option{
-		file.WithName("file-out"),
-		file.WithAppend(cfg.appendMode),
-		file.WithSync(cfg.sync),
-		file.WithMaxPackets(cfg.maxPackets),
-		file.WithLogger(logger),
-	}
-	if cfg.output != "" {
-		fileOpts = append(fileOpts, file.WithPath(cfg.output))
-	}
-	if cfg.delimiter != "" {
-		fileOpts = append(fileOpts, file.WithDelimiter([]byte(cfg.delimiter)))
-	}
-	fw, err := file.New(fileOpts...)
+	fw, err := file.New(file.Config{
+		Name:       "file-out",
+		Path:       cfg.output,
+		Append:     cfg.appendMode,
+		Delimiter:  []byte(cfg.delimiter),
+		Sync:       cfg.sync,
+		MaxPackets: cfg.maxPackets,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = fw.Close() }()
 
-	srv, err := udpserver.New(
-		udpserver.WithName("udp-in"),
-		udpserver.WithListenAddr(cfg.listenAddr),
-		udpserver.WithLogger(logger),
-	)
+	srv, err := udpserver.New(udpserver.Config{
+		Name:       "udp-in",
+		ListenAddr: cfg.listenAddr,
+		Logger:     logger,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = srv.Close() }()
 
-	eng := engine.New(engine.WithLogger(logger))
-	ch, err := engine.NewChain("cat", engine.WithOutput(fw))
+	eng := engine.New(engine.Config{Logger: logger})
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:   "cat",
+		Output: fw,
+	})
 	if err != nil {
 		return err
 	}

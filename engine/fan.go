@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -36,52 +37,13 @@ type FanOutStats struct {
 	Errors     uint64
 }
 
-// FanOutOption configures a FanOut connector.
-type FanOutOption func(*FanOut) error
-
-// WithBranches registers downstream Output targets, each served by its own
-// goroutine and bounded channel.
-func WithBranches(outs ...module.Output) FanOutOption {
-	return func(f *FanOut) error {
-		for _, out := range outs {
-			if out == nil {
-				return fmt.Errorf("fan-out %q: branch output must not be nil", f.name)
-			}
-			f.branches = append(f.branches, out)
-		}
-		return nil
-	}
-}
-
-// WithFanOutBufferSize sets the per-branch channel capacity.
-func WithFanOutBufferSize(n int) FanOutOption {
-	return func(f *FanOut) error {
-		if n <= 0 {
-			return fmt.Errorf("fan-out %q: buffer size must be positive, got %d", f.name, n)
-		}
-		f.bufSize = n
-		return nil
-	}
-}
-
-// WithBackpressure sets the channel congestion strategy for FanOut.
-func WithBackpressure(bp Backpressure) FanOutOption {
-	return func(f *FanOut) error {
-		f.backpressure = bp
-		return nil
-	}
-}
-
-// WithRouter switches FanOut from broadcast mode (deliver a clone to every
-// branch) to routed mode (deliver to the single branch chosen by fn).
-func WithRouter(fn RouteFunc) FanOutOption {
-	return func(f *FanOut) error {
-		if fn == nil {
-			return fmt.Errorf("fan-out %q: router function must not be nil", f.name)
-		}
-		f.router = fn
-		return nil
-	}
+// FanOutConfig configures a FanOut connector.
+type FanOutConfig struct {
+	Name         string
+	Branches     []module.Output
+	BufferSize   int
+	Backpressure Backpressure
+	Router       RouteFunc
 }
 
 // FanOut implements module.Output and fans packets out across N downstream
@@ -111,27 +73,31 @@ type FanOut struct {
 var _ module.Output = (*FanOut)(nil)
 
 // NewFanOut creates a goroutine-backed FanOut connector.
-func NewFanOut(name string, opts ...FanOutOption) (*FanOut, error) {
-	if name == "" {
+func NewFanOut(cfg FanOutConfig) (*FanOut, error) {
+	if cfg.Name == "" {
 		return nil, fmt.Errorf("fan-out name must not be empty")
 	}
-	f := &FanOut{
-		name:         name,
-		bufSize:      defaultChannelBufferSize,
-		backpressure: BackpressureBlock,
+	if len(cfg.Branches) == 0 {
+		return nil, fmt.Errorf("fan-out %q: at least one branch is required", cfg.Name)
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("fan-out option must not be nil")
-		}
-		if err := opt(f); err != nil {
-			return nil, err
+	for _, out := range cfg.Branches {
+		if out == nil {
+			return nil, fmt.Errorf("fan-out %q: branch output must not be nil", cfg.Name)
 		}
 	}
-	if len(f.branches) == 0 {
-		return nil, fmt.Errorf("fan-out %q: at least one branch is required", name)
+	if cfg.BufferSize < 0 {
+		return nil, fmt.Errorf("fan-out %q: buffer size must be positive, got %d", cfg.Name, cfg.BufferSize)
 	}
-	return f, nil
+	if cfg.BufferSize == 0 {
+		cfg.BufferSize = defaultChannelBufferSize
+	}
+	return &FanOut{
+		name:         cfg.Name,
+		branches:     slices.Clone(cfg.Branches),
+		bufSize:      cfg.BufferSize,
+		backpressure: cfg.Backpressure,
+		router:       cfg.Router,
+	}, nil
 }
 
 // Name returns the FanOut identifier.

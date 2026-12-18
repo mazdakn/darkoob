@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,31 +35,19 @@ func (e *errWriter) Sync() error {
 func TestWriterOptionsValidation(t *testing.T) {
 	var buf bytes.Buffer
 
-	if _, err := New(nil); err == nil {
-		t.Error("expected error for nil option")
-	}
-	if _, err := New(WithName("")); err == nil {
-		t.Error("expected error for empty name")
-	}
-	if _, err := New(WithPath("")); err == nil {
-		t.Error("expected error for empty path")
-	}
-	if _, err := New(WithWriter(nil)); err == nil {
-		t.Error("expected error for nil writer")
-	}
-	if _, err := New(WithMaxPackets(-1)); err == nil {
+	if _, err := New(Config{MaxPackets: -1}); err == nil {
 		t.Error("expected error for negative max_packets")
 	}
-	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.bin")), WithWriter(&buf)); err == nil {
-		t.Error("expected error when both WithPath and WithWriter are set")
+	if _, err := New(Config{Path: filepath.Join(t.TempDir(), "a.bin"), Writer: &buf}); err == nil {
+		t.Error("expected error when both Path and Writer are set")
 	}
-	if _, err := New(WithPath(filepath.Join(t.TempDir(), "missing", "sub", "out.bin"))); err == nil {
+	if _, err := New(Config{Path: filepath.Join(t.TempDir(), "missing", "sub", "out.bin")}); err == nil {
 		t.Error("expected error when parent directory does not exist")
 	}
 }
 
 func TestWriterDefaultAndStdioTargets(t *testing.T) {
-	wDefault, err := New()
+	wDefault, err := New(Config{})
 	if err != nil {
 		t.Fatalf("New default: %v", err)
 	}
@@ -71,7 +58,7 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 		t.Fatalf("Close default stdout writer: %v", err)
 	}
 
-	wStdout, err := New(WithPath(PathStdoutName), WithSync(true))
+	wStdout, err := New(Config{Path: PathStdoutName, Sync: true})
 	if err != nil {
 		t.Fatalf("New stdout: %v", err)
 	}
@@ -82,7 +69,7 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 		t.Fatalf("Close stdout writer: %v", err)
 	}
 
-	wStderr, err := New(WithPath(PathStderrName), WithSync(true))
+	wStderr, err := New(Config{Path: PathStderrName, Sync: true})
 	if err != nil {
 		t.Fatalf("New stderr: %v", err)
 	}
@@ -96,7 +83,7 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 
 func TestWriterRawAndDelimiter(t *testing.T) {
 	var rawBuf bytes.Buffer
-	raw, err := New(WithName("raw-out"), WithWriter(&rawBuf), WithLogger(slog.Default()))
+	raw, err := New(Config{Name: "raw-out", Writer: &rawBuf})
 	if err != nil {
 		t.Fatalf("New raw: %v", err)
 	}
@@ -122,7 +109,7 @@ func TestWriterRawAndDelimiter(t *testing.T) {
 
 	delim := []byte("\n")
 	var lineBuf bytes.Buffer
-	lined, err := New(WithWriter(&lineBuf), WithDelimiter(delim))
+	lined, err := New(Config{Writer: &lineBuf, Delimiter: delim})
 	if err != nil {
 		t.Fatalf("New lined: %v", err)
 	}
@@ -147,7 +134,7 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "payloads.bin")
 
 	// First write creates/truncates file.
-	w1, err := New(WithPath(outPath), WithSync(true))
+	w1, err := New(Config{Path: outPath, Sync: true})
 	if err != nil {
 		t.Fatalf("New w1: %v", err)
 	}
@@ -162,7 +149,7 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 	}
 
 	// Second writer with append=true preserves existing contents.
-	w2, err := New(WithPath(outPath), WithAppend(true))
+	w2, err := New(Config{Path: outPath, Append: true})
 	if err != nil {
 		t.Fatalf("New w2: %v", err)
 	}
@@ -181,7 +168,7 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 	}
 
 	// Third writer with append=false truncates existing contents.
-	w3, err := New(WithPath(outPath))
+	w3, err := New(Config{Path: outPath})
 	if err != nil {
 		t.Fatalf("New w3: %v", err)
 	}
@@ -200,7 +187,7 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 	}
 
 	// Non-regular file (/dev/null) with sync=true must not fail Sync() on Write or Close.
-	wNull, err := New(WithPath(os.DevNull), WithSync(true))
+	wNull, err := New(Config{Path: os.DevNull, Sync: true})
 	if err != nil {
 		t.Fatalf("New DevNull: %v", err)
 	}
@@ -217,12 +204,12 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 
 func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "concurrent.txt")
-	w, err := New(
-		WithPath(outPath),
-		WithDelimiter([]byte("\n")),
-		WithSync(true),
-		WithMaxPackets(5),
-	)
+	w, err := New(Config{
+		Path:       outPath,
+		Delimiter:  []byte("\n"),
+		Sync:       true,
+		MaxPackets: 5,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -264,7 +251,7 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 
 	// Custom writer write/sync error propagation.
 	ew := &errWriter{writeErr: errors.New("disk full")}
-	wErr, err := New(WithWriter(ew), WithSync(true))
+	wErr, err := New(Config{Writer: ew, Sync: true})
 	if err != nil {
 		t.Fatalf("New errWriter: %v", err)
 	}
@@ -276,7 +263,7 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	}
 
 	es := &errWriter{syncErr: errors.New("io error")}
-	wSyncErr, err := New(WithWriter(es), WithSync(true))
+	wSyncErr, err := New(Config{Writer: es, Sync: true})
 	if err != nil {
 		t.Fatalf("New syncErr: %v", err)
 	}
@@ -299,7 +286,7 @@ func TestWriterPipeStreamingAndOwnership(t *testing.T) {
 	defer func() { _ = pr.Close() }()
 	defer func() { _ = pw.Close() }()
 
-	w, err := New(WithWriter(pw), WithSync(true), WithDelimiter([]byte("\n")))
+	w, err := New(Config{Writer: pw, Sync: true, Delimiter: []byte("\n")})
 	if err != nil {
 		t.Fatalf("New pipe writer: %v", err)
 	}
@@ -340,7 +327,7 @@ func TestWriterPipeStreamingAndOwnership(t *testing.T) {
 func TestWriterBinaryPayloadAndMultiByteDelimiter(t *testing.T) {
 	var buf bytes.Buffer
 	delim := []byte{0x00, '\r', '\n'}
-	w, err := New(WithWriter(&buf), WithDelimiter(delim))
+	w, err := New(Config{Writer: &buf, Delimiter: delim})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -368,7 +355,7 @@ func TestWriterLiteralStdoutAndStderrFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	for _, rel := range []string{"./stdout", "./stderr"} {
-		w, err := New(WithPath(rel))
+		w, err := New(Config{Path: rel})
 		if err != nil {
 			t.Fatalf("New(%q): %v", rel, err)
 		}
@@ -393,7 +380,7 @@ func TestWriterLiteralStdoutAndStderrFiles(t *testing.T) {
 
 func TestWriterConcurrentWriteAndClose(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "race.bin")
-	w, err := New(WithPath(outPath), WithSync(true))
+	w, err := New(Config{Path: outPath, Sync: true})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -415,7 +402,7 @@ func TestWriterConcurrentWriteAndClose(t *testing.T) {
 
 	// Canceled context fails fast before writing.
 	var buf bytes.Buffer
-	w2, err := New(WithWriter(&buf))
+	w2, err := New(Config{Writer: &buf})
 	if err != nil {
 		t.Fatalf("New w2: %v", err)
 	}

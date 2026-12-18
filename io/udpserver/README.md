@@ -22,30 +22,30 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
 
 ## Behavior
 
-- **Multi-worker scaling**: When `workers > 1` on Unix with `WithListenAddr`, each worker binds its own `SO_REUSEPORT` socket to the same address so the kernel hashes flows across worker goroutines.
+- **Multi-worker scaling**: When `Workers > 1` on Unix, each worker binds its own `SO_REUSEPORT` socket to `ListenAddr` so the kernel hashes flows across worker goroutines.
 - **Reply port**: Implements `module.OutputPorts` exposing `"reply"` (`srv.ReplyOutput()`), which sends `pkt.Payload` back to `pkt.Dst` from the listener socket.
 - **Lifecycle**: Implements `module.Input`, `module.OutputPorts`, and `io.Closer`. For per-client admission and session metadata, enable pipeline `flows(on_create = ...)` alongside `transform.starlark`.
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`udpserver.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `udpserver.WithName(name)` | 1st argument | `"udp-server"` | Input module name |
-| `udpserver.WithListenAddr(addr)` | `listen` (string, required) | — | Local UDP bind address (e.g. `"0.0.0.0:9000"`) |
-| `udpserver.WithReadBufferSize(n)` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size in bytes |
-| `udpserver.WithWorkers(n)` | `workers` (int) | `1` | Number of concurrent UDP reader workers |
-| `udpserver.WithLogger(l)` | — | `slog.Default()` | Structured logger |
+| `Name` | 1st argument | `"udp-server"` | Input module name |
+| `ListenAddr` | `listen` (string, required) | — | Local UDP bind address (e.g. `"0.0.0.0:9000"`) |
+| `ReadBufferSize` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size in bytes |
+| `Workers` | `workers` (int) | `1` | Number of concurrent UDP reader workers |
+| `Logger` | — | `slog.Default()` | Structured logger |
 
 ## Usage
 
 ### Go
 
 ```go
-srv, err := udpserver.New(
-	udpserver.WithName("edge"),
-	udpserver.WithListenAddr("127.0.0.1:9000"),
-	udpserver.WithWorkers(4),
-)
+srv, err := udpserver.New(udpserver.Config{
+	Name:       "edge",
+	ListenAddr: "127.0.0.1:9000",
+	Workers:    4,
+})
 if err != nil {
 	log.Fatal(err)
 }

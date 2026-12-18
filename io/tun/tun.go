@@ -30,86 +30,16 @@ const (
 	readBufferSize   = 65535
 )
 
-// Option configures a Device.
-type Option func(*config) error
+// Config configures a Linux TUN Device. Zero values apply safe defaults.
+type Config struct {
+	Name      string
+	Interface string
+	MTU       int
+	Address   string
+	Up        bool
+	Logger    *slog.Logger
 
-type config struct {
-	name    string
-	iface   string
-	mtu     int
-	address netip.Prefix
-	up      bool
-	logger  *slog.Logger
-	dev     tunDevice
-}
-
-// WithName sets the module name returned by Device.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("tun name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithInterface sets the kernel TUN interface name (e.g. "wg0", "tun0").
-// Defaults to "tun0".
-func WithInterface(iface string) Option {
-	return func(c *config) error {
-		if iface == "" {
-			return fmt.Errorf("tun interface must not be empty")
-		}
-		c.iface = iface
-		return nil
-	}
-}
-
-// WithMTU sets the TUN interface MTU in bytes ([68, 65535]). Defaults to 1420.
-func WithMTU(mtu int) Option {
-	return func(c *config) error {
-		if mtu < minMTU || mtu > maxMTU {
-			return fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, mtu)
-		}
-		c.mtu = mtu
-		return nil
-	}
-}
-
-// WithAddress configures an IPv4 CIDR address (e.g. "10.100.0.1/24") on the
-// TUN interface upon creation.
-func WithAddress(cidr string) Option {
-	return func(c *config) error {
-		p, err := netip.ParsePrefix(cidr)
-		if err != nil {
-			return fmt.Errorf("tun address %q: %w", cidr, err)
-		}
-		if !p.Addr().Is4() {
-			return fmt.Errorf("tun address %q: only IPv4 CIDRs are supported", cidr)
-		}
-		c.address = p
-		return nil
-	}
-}
-
-// WithUp controls whether the TUN interface is automatically brought UP
-// (IFF_UP) upon creation. Defaults to false.
-func WithUp(enabled bool) Option {
-	return func(c *config) error {
-		c.up = enabled
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger for the TUN module.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
+	dev tunDevice
 }
 
 type tunDevice interface {
@@ -142,44 +72,55 @@ var (
 
 // New opens and configures a Linux TUN interface (or adopts an injected test
 // device) and returns a ready-to-run Device.
-func New(opts ...Option) (*Device, error) {
-	cfg := config{
-		name:   "tun",
-		iface:  defaultInterface,
-		mtu:    defaultMTU,
-		logger: slog.Default(),
+func New(cfg Config) (*Device, error) {
+	if cfg.Name == "" {
+		cfg.Name = "tun"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("tun option must not be nil")
+	if cfg.Interface == "" {
+		cfg.Interface = defaultInterface
+	}
+	if cfg.MTU == 0 {
+		cfg.MTU = defaultMTU
+	} else if cfg.MTU < minMTU || cfg.MTU > maxMTU {
+		return nil, fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, cfg.MTU)
+	}
+	var addr netip.Prefix
+	if cfg.Address != "" {
+		p, err := netip.ParsePrefix(cfg.Address)
+		if err != nil {
+			return nil, fmt.Errorf("tun address %q: %w", cfg.Address, err)
 		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
+		if !p.Addr().Is4() {
+			return nil, fmt.Errorf("tun address %q: only IPv4 CIDRs are supported", cfg.Address)
 		}
+		addr = p
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	dev := cfg.dev
-	actualIface := cfg.iface
+	actualIface := cfg.Interface
 	if dev == nil {
 		var err error
-		dev, actualIface, err = openTUN(cfg.iface, cfg.mtu, cfg.address, cfg.up)
+		dev, actualIface, err = openTUN(cfg.Interface, cfg.MTU, addr, cfg.Up)
 		if err != nil {
-			return nil, fmt.Errorf("tun %q: %w", cfg.name, err)
+			return nil, fmt.Errorf("tun %q: %w", cfg.Name, err)
 		}
 	}
 
 	var addrStr string
-	if cfg.address.IsValid() {
-		addrStr = cfg.address.String()
+	if addr.IsValid() {
+		addrStr = addr.String()
 	}
 
 	return &Device{
-		name:    cfg.name,
+		name:    cfg.Name,
 		iface:   actualIface,
-		mtu:     cfg.mtu,
+		mtu:     cfg.MTU,
 		address: addrStr,
-		up:      cfg.up,
-		logger:  cfg.logger,
+		up:      cfg.Up,
+		logger:  cfg.Logger,
 		dev:     dev,
 	}, nil
 }

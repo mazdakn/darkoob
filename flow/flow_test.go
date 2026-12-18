@@ -62,7 +62,7 @@ func TestDirectionAndStateParsing(t *testing.T) {
 }
 
 func TestTableSymmetricBidirectionalTracking(t *testing.T) {
-	tbl, err := flow.NewTable()
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestTableSymmetricBidirectionalTracking(t *testing.T) {
 }
 
 func TestTableAsymmetricNATReplyTuple(t *testing.T) {
-	tbl, err := flow.NewTable()
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -165,21 +165,21 @@ func TestTableLifecycleHooks(t *testing.T) {
 		lastExpTag atomic.Value
 	)
 
-	tbl, err := flow.NewTable(
-		flow.WithUDPTimeout(50*time.Millisecond),
-		flow.WithOnCreate(func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
+	tbl, err := flow.NewTable(flow.TableConfig{
+		UDPTimeout: 50 * time.Millisecond,
+		OnCreate: []flow.CreateHook{func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
 			if ev.Tuple.Src.Addr().String() == "10.0.0.99" {
 				return false, nil
 			}
 			ev.SetMeta("tier", "vip")
 			return true, nil
-		}),
-		flow.WithOnEstablished(func(_ context.Context, f *flow.Flow) error {
+		}},
+		OnEstablished: []flow.EstablishedHook{func(_ context.Context, f *flow.Flow) error {
 			estCount.Add(1)
 			f.SetMeta("seen_reply", true)
 			return nil
-		}),
-		flow.WithOnExpire(func(_ context.Context, ev flow.ExpireEvent) error {
+		}},
+		OnExpire: []flow.ExpireHook{func(_ context.Context, ev flow.ExpireEvent) error {
 			expCount.Add(1)
 			lastExpFwd.Store(ev.Flow.FwdPackets())
 			lastExpRev.Store(ev.Flow.RevPackets())
@@ -187,8 +187,8 @@ func TestTableLifecycleHooks(t *testing.T) {
 				lastExpTag.Store(v)
 			}
 			return nil
-		}),
-	)
+		}},
+	})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -242,11 +242,11 @@ func TestTableLifecycleHooks(t *testing.T) {
 }
 
 func TestTableMaxFlowsAndTimeouts(t *testing.T) {
-	tbl, err := flow.NewTable(
-		flow.WithMaxFlows(2),
-		flow.WithUDPTimeout(200*time.Millisecond),
-		flow.WithClosingTimeout(40*time.Millisecond),
-	)
+	tbl, err := flow.NewTable(flow.TableConfig{
+		MaxFlows:       2,
+		UDPTimeout:     200 * time.Millisecond,
+		ClosingTimeout: 40 * time.Millisecond,
+	})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -278,10 +278,10 @@ func TestTableMaxFlowsAndTimeouts(t *testing.T) {
 }
 
 func TestTableConcurrentAccess(t *testing.T) {
-	tbl, err := flow.NewTable(
-		flow.WithUDPTimeout(100*time.Millisecond),
-		flow.WithReapInterval(20*time.Millisecond),
-	)
+	tbl, err := flow.NewTable(flow.TableConfig{
+		UDPTimeout:   100 * time.Millisecond,
+		ReapInterval: 20 * time.Millisecond,
+	})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestTableConcurrentAccess(t *testing.T) {
 }
 
 func TestFlowSetStateRejectsClosedAndInvalid(t *testing.T) {
-	tbl, err := flow.NewTable(flow.WithMaxFlows(1))
+	tbl, err := flow.NewTable(flow.TableConfig{MaxFlows: 1})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestEstablishedHookPreservesConcurrentFlowMeta(t *testing.T) {
 		f.SetMeta("est_key", "from-est")
 		return nil
 	}
-	tbl, err := flow.NewTable(flow.WithOnEstablished(estHook))
+	tbl, err := flow.NewTable(flow.TableConfig{OnEstablished: []flow.EstablishedHook{estHook}})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestEstablishedHookPreservesConcurrentFlowMeta(t *testing.T) {
 }
 
 func TestTableProtectsOwnedTuplesAndCapsAliases(t *testing.T) {
-	tbl, err := flow.NewTable()
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestTableProtectsOwnedTuplesAndCapsAliases(t *testing.T) {
 
 func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {
 	const limit = 16
-	tbl, err := flow.NewTable(flow.WithMaxFlows(limit))
+	tbl, err := flow.NewTable(flow.TableConfig{MaxFlows: limit})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {
 }
 
 func TestFlowLastSeenMonotonicAndNonDecreasing(t *testing.T) {
-	tbl, err := flow.NewTable()
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -492,5 +492,28 @@ func TestFlowLastSeenMonotonicAndNonDecreasing(t *testing.T) {
 	// Verify monotonic clock reading is preserved across LastSeen().
 	if d := time.Since(t1); d < 0 || d > 5*time.Second {
 		t.Fatalf("unexpected time.Since(LastSeen): %v", d)
+	}
+}
+
+func TestTableConfigValidationAndUnlimited(t *testing.T) {
+	if _, err := flow.NewTable(flow.TableConfig{MaxFlows: -2}); err == nil {
+		t.Error("expected error for MaxFlows < UnlimitedFlows")
+	}
+	if _, err := flow.NewTable(flow.TableConfig{UDPTimeout: -time.Second}); err == nil {
+		t.Error("expected error for negative UDPTimeout")
+	}
+	if _, err := flow.NewTable(flow.TableConfig{ReapInterval: -time.Second}); err == nil {
+		t.Error("expected error for negative ReapInterval")
+	}
+	if _, err := flow.NewTable(flow.TableConfig{OnCreate: []flow.CreateHook{nil}}); err == nil {
+		t.Error("expected error for nil OnCreate hook")
+	}
+	tbl, err := flow.NewTable(flow.TableConfig{MaxFlows: flow.UnlimitedFlows})
+	if err != nil {
+		t.Fatalf("NewTable(UnlimitedFlows): %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+	if _, _, ok, err := tbl.Track(context.Background(), mustTuple(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53"), 10, nil); err != nil || !ok {
+		t.Fatalf("Track on unlimited table: ok=%v err=%v", ok, err)
 	}
 }

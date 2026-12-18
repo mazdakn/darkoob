@@ -22,82 +22,14 @@ import (
 
 const defaultEntry = "transform"
 
-// Option configures a Starlark Transformer.
-type Option func(*options) error
-
-type options struct {
-	name     string
-	code     string
-	hasCode  bool
-	file     string
-	entry    string
-	maxSteps uint64
-	logger   *slog.Logger
-}
-
-// WithName sets the transformer's module name.
-func WithName(name string) Option {
-	return func(o *options) error {
-		if name == "" {
-			return fmt.Errorf("starlark transform name must not be empty")
-		}
-		o.name = name
-		return nil
-	}
-}
-
-// WithCode supplies inline Starlark source code defining the entry function.
-func WithCode(code string) Option {
-	return func(o *options) error {
-		o.code = code
-		o.hasCode = true
-		return nil
-	}
-}
-
-// WithFile loads Starlark source code from path.
-func WithFile(path string) Option {
-	return func(o *options) error {
-		if path == "" {
-			return fmt.Errorf("starlark transform file path must not be empty")
-		}
-		o.file = path
-		return nil
-	}
-}
-
-// WithEntry sets the Starlark function name called for each packet.
-// Defaults to "transform".
-func WithEntry(fnName string) Option {
-	return func(o *options) error {
-		if fnName == "" {
-			return fmt.Errorf("starlark transform entry function name must not be empty")
-		}
-		o.entry = fnName
-		return nil
-	}
-}
-
-// WithMaxSteps sets the per-packet Starlark execution step budget.
-// Defaults to 100,000. Must be in [1, 10_000_000].
-func WithMaxSteps(steps uint64) Option {
-	return func(o *options) error {
-		if steps == 0 || steps > starutil.MaxAllowedSteps {
-			return fmt.Errorf("starlark transform max_steps must be in [1, %d], got %d", starutil.MaxAllowedSteps, steps)
-		}
-		o.maxSteps = steps
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger used for Starlark print(...) calls.
-func WithLogger(logger *slog.Logger) Option {
-	return func(o *options) error {
-		if logger != nil {
-			o.logger = logger
-		}
-		return nil
-	}
+// Config configures a Starlark Transformer. Zero values apply safe defaults.
+type Config struct {
+	Name     string
+	Code     string
+	File     string
+	Entry    string
+	MaxSteps uint64
+	Logger   *slog.Logger
 }
 
 type actionValue module.Action
@@ -121,30 +53,30 @@ var _ module.Transformer = (*Transformer)(nil)
 
 // New compiles the configured Starlark script and returns a ready-to-use
 // Transformer.
-func New(opts ...Option) (*Transformer, error) {
-	o := options{
-		name:     "starlark",
-		entry:    defaultEntry,
-		maxSteps: starutil.DefaultMaxSteps,
-		logger:   slog.Default(),
+func New(cfg Config) (*Transformer, error) {
+	if cfg.Name == "" {
+		cfg.Name = "starlark"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("starlark transform option must not be nil")
-		}
-		if err := opt(&o); err != nil {
-			return nil, err
-		}
+	if cfg.Entry == "" {
+		cfg.Entry = defaultEntry
+	}
+	if cfg.MaxSteps == 0 {
+		cfg.MaxSteps = starutil.DefaultMaxSteps
+	} else if cfg.MaxSteps > starutil.MaxAllowedSteps {
+		return nil, fmt.Errorf("starlark transform max_steps must be in [1, %d], got %d", starutil.MaxAllowedSteps, cfg.MaxSteps)
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	script, err := starutil.CompileScript(starutil.ScriptConfig{
-		Name:     o.name,
-		Code:     o.code,
-		HasCode:  o.hasCode,
-		File:     o.file,
-		Entry:    o.entry,
-		MaxSteps: o.maxSteps,
-		Logger:   o.logger,
+		Name:     cfg.Name,
+		Code:     cfg.Code,
+		HasCode:  cfg.Code != "",
+		File:     cfg.File,
+		Entry:    cfg.Entry,
+		MaxSteps: cfg.MaxSteps,
+		Logger:   cfg.Logger,
 		Predeclared: starlark.StringDict{
 			"CONTINUE": actionValue(module.Continue),
 			"ALLOW":    actionValue(module.Continue),
@@ -157,7 +89,7 @@ func New(opts ...Option) (*Transformer, error) {
 	}
 
 	return &Transformer{
-		name:   o.name,
+		name:   cfg.Name,
 		script: script,
 	}, nil
 }

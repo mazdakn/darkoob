@@ -37,24 +37,24 @@ Package `afpacket` provides a Linux Raw IP L3 (`AF_PACKET`, `SOCK_DGRAM`) `modul
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`afpacket.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `afpacket.WithName(name)` | 1st argument | `"afpacket"` | Input module name |
-| `afpacket.WithInterface(iface)` | `iface` (string) | `"any"` | Network interface name or `"any"` |
-| `afpacket.WithSnapLen(n)` | `snaplen` (int) | `65535` | Maximum captured bytes per packet |
-| `afpacket.WithMaxPackets(n)` | `max_packets` (int) | `0` (unlimited) | Stop cleanly after emitting `n` packets |
-| `afpacket.WithLogger(l)` | — | `slog.Default()` | Structured logger |
+| `Name` | 1st argument | `"afpacket"` | Input module name |
+| `Interface` | `iface` (string) | `"any"` | Network interface name or `"any"` |
+| `SnapLen` | `snaplen` (int) | `65535` | Maximum captured bytes per packet |
+| `MaxPackets` | `max_packets` (int) | `0` (unlimited) | Stop cleanly after emitting `n` packets |
+| `Logger` | — | `slog.Default()` | Structured logger |
 
 ## Usage
 
 ### Go
 
 ```go
-capIn, err := afpacket.New(
-	afpacket.WithName("capture"),
-	afpacket.WithInterface("any"),
-	afpacket.WithSnapLen(65535),
-)
+capIn, err := afpacket.New(afpacket.Config{
+	Name:      "capture",
+	Interface: "any",
+	SnapLen:   65535,
+})
 if err != nil {
 	log.Fatal(err)
 }

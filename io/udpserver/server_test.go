@@ -15,10 +15,10 @@ import (
 )
 
 func TestServerReceiveAndReply(t *testing.T) {
-	srv, err := udpserver.New(
-		udpserver.WithName("test-udp"),
-		udpserver.WithListenAddr("127.0.0.1:0"),
-	)
+	srv, err := udpserver.New(udpserver.Config{
+		Name:       "test-udp",
+		ListenAddr: "127.0.0.1:0",
+	})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
@@ -108,26 +108,23 @@ func TestServerReceiveAndReply(t *testing.T) {
 }
 
 func TestServerValidation(t *testing.T) {
-	if _, err := udpserver.New(); err == nil {
+	if _, err := udpserver.New(udpserver.Config{}); err == nil {
 		t.Error("New() without listen addr expected error")
 	}
-	if _, err := udpserver.New(udpserver.WithName("")); err == nil {
-		t.Error("WithName empty expected error")
+	if _, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0", ReadBufferSize: -1}); err == nil {
+		t.Error("negative ReadBufferSize expected error")
 	}
-	if _, err := udpserver.New(udpserver.WithReadBufferSize(0)); err == nil {
-		t.Error("WithReadBufferSize(0) expected error")
-	}
-	if _, err := udpserver.New(udpserver.WithWorkers(0)); err == nil {
-		t.Error("WithWorkers(0) expected error")
+	if _, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0", Workers: -1}); err == nil {
+		t.Error("negative Workers expected error")
 	}
 }
 
 func TestServerMultiWorkerReceiveAndReply(t *testing.T) {
-	srv, err := udpserver.New(
-		udpserver.WithName("multi-udp"),
-		udpserver.WithListenAddr("127.0.0.1:0"),
-		udpserver.WithWorkers(4),
-	)
+	srv, err := udpserver.New(udpserver.Config{
+		Name:       "multi-udp",
+		ListenAddr: "127.0.0.1:0",
+		Workers:    4,
+	})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
@@ -202,9 +199,9 @@ func TestServerMultiWorkerReceiveAndReply(t *testing.T) {
 }
 
 func TestServerRestartableRun(t *testing.T) {
-	srv, err := udpserver.New(
-		udpserver.WithListenAddr("127.0.0.1:0"),
-	)
+	srv, err := udpserver.New(udpserver.Config{
+		ListenAddr: "127.0.0.1:0",
+	})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}

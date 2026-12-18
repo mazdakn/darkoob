@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -18,16 +17,6 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-func withWriter(w io.Writer) Option {
-	return func(c *config) error {
-		if w == nil {
-			return fmt.Errorf("pcap writer must not be nil")
-		}
-		c.writer = w
-		return nil
-	}
-}
 
 type parsedRecord struct {
 	tsSec   uint32
@@ -109,40 +98,25 @@ func TestParseLinkType(t *testing.T) {
 func TestWriterOptionsValidation(t *testing.T) {
 	var buf bytes.Buffer
 
-	if _, err := New(nil); err == nil {
-		t.Error("expected error for nil option")
-	}
-	if _, err := New(WithName("")); err == nil {
-		t.Error("expected error for empty name")
-	}
-	if _, err := New(WithPath("")); err == nil {
-		t.Error("expected error for empty path")
-	}
-	if _, err := New(withWriter(nil)); err == nil {
-		t.Error("expected error for nil writer")
-	}
-	if _, err := New(WithSnapLen(0)); err == nil {
-		t.Error("expected error for zero snaplen")
-	}
-	if _, err := New(WithMaxPackets(-1)); err == nil {
+	if _, err := New(Config{MaxPackets: -1, Writer: &buf}); err == nil {
 		t.Error("expected error for negative max_packets")
 	}
-	if _, err := New(); err == nil {
-		t.Error("expected error when neither WithPath nor WithWriter is set")
+	if _, err := New(Config{}); err == nil {
+		t.Error("expected error when neither Path nor Writer is set")
 	}
-	if _, err := New(WithPath(filepath.Join(t.TempDir(), "a.pcap")), withWriter(&buf)); err == nil {
-		t.Error("expected error when both WithPath and WithWriter are set")
+	if _, err := New(Config{Path: filepath.Join(t.TempDir(), "a.pcap"), Writer: &buf}); err == nil {
+		t.Error("expected error when both Path and Writer are set")
 	}
 }
 
 func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	var buf bytes.Buffer
-	w, err := New(
-		WithName("cap-out"),
-		withWriter(&buf),
-		WithSnapLen(16),
-		WithLinkType(LinkTypeRaw),
-	)
+	w, err := New(Config{
+		Name:     "cap-out",
+		Writer:   &buf,
+		SnapLen:  16,
+		LinkType: LinkTypeRaw,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -192,7 +166,7 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 
 func TestWriterSynthesizesRawUDP(t *testing.T) {
 	var buf bytes.Buffer
-	w, err := New(withWriter(&buf))
+	w, err := New(Config{Writer: &buf})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -249,11 +223,11 @@ func TestWriterSynthesizesRawUDP(t *testing.T) {
 
 func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "test.pcap")
-	w, err := New(
-		WithPath(outPath),
-		WithSync(true),
-		WithMaxPackets(5),
-	)
+	w, err := New(Config{
+		Path:       outPath,
+		Sync:       true,
+		MaxPackets: 5,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -307,7 +281,7 @@ func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 
 func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 	// /dev/null with sync=true must not fail Sync() on New, Write, or Close.
-	wNull, err := New(WithPath(os.DevNull), WithSync(true))
+	wNull, err := New(Config{Path: os.DevNull, Sync: true})
 	if err != nil {
 		t.Fatalf("New(DevNull, sync): %v", err)
 	}
@@ -335,7 +309,7 @@ func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 	defer func() { _ = pr.Close() }()
 	defer func() { _ = pw.Close() }()
 
-	wPipe, err := New(withWriter(pw), WithSync(true))
+	wPipe, err := New(Config{Writer: pw, Sync: true})
 	if err != nil {
 		t.Fatalf("New(pipe, sync): %v", err)
 	}
@@ -361,7 +335,7 @@ func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 
 func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "secret.pcap")
-	w, err := New(WithPath(outPath), WithLinkType(LinkTypeRaw))
+	w, err := New(Config{Path: outPath, LinkType: LinkTypeRaw})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

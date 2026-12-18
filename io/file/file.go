@@ -2,8 +2,8 @@
 //
 // Each packet's Payload is written directly to an os.File, standard stream
 // ("-" / "stdout" / "stderr"), or custom io.Writer, with optional per-packet
-// delimiter, append mode, fsync, and packet count cap. When neither WithPath
-// nor WithWriter is provided, Writer defaults to os.Stdout ("-").
+// delimiter, append mode, fsync, and packet count cap. When neither Path
+// nor Writer is provided, Writer defaults to os.Stdout ("-").
 package file
 
 import (
@@ -29,101 +29,15 @@ const (
 	PathStderrName = "stderr"
 )
 
-// Option configures a Writer.
-type Option func(*config) error
-
-type config struct {
-	name       string
-	path       string
-	writer     io.Writer
-	appendMode bool
-	delimiter  []byte
-	syncWrites bool
-	maxPackets int
-}
-
-// WithName sets the module name returned by Writer.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("file name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithPath sets the output destination path. The special values "-" and
-// "stdout" write to os.Stdout, and "stderr" writes to os.Stderr (without
-// closing them on Close). Any other path is opened as a file on disk.
-func WithPath(path string) Option {
-	return func(c *config) error {
-		if path == "" {
-			return fmt.Errorf("file path must not be empty")
-		}
-		c.path = path
-		return nil
-	}
-}
-
-// WithWriter directs output to an arbitrary io.Writer (for example a buffer,
-// pipe, or caller-managed *os.File). Close will not close w.
-func WithWriter(w io.Writer) Option {
-	return func(c *config) error {
-		if w == nil {
-			return fmt.Errorf("file writer must not be nil")
-		}
-		c.writer = w
-		return nil
-	}
-}
-
-// WithAppend controls whether files opened via WithPath are opened in append
-// mode (O_APPEND) instead of truncating existing contents (O_TRUNC). Ignored
-// for stdout, stderr, and WithWriter. Defaults to false.
-func WithAppend(enabled bool) Option {
-	return func(c *config) error {
-		c.appendMode = enabled
-		return nil
-	}
-}
-
-// WithDelimiter sets an optional byte sequence appended after each packet
-// payload (for example []byte("\n")). Defaults to empty (raw payloads).
-func WithDelimiter(delim []byte) Option {
-	return func(c *config) error {
-		c.delimiter = bytes.Clone(delim)
-		return nil
-	}
-}
-
-// WithSync controls whether the underlying file is fsynced after each packet
-// write. Non-regular files (such as stdout, stderr, pipes, or /dev/null) do
-// not invoke Sync. Defaults to false.
-func WithSync(enabled bool) Option {
-	return func(c *config) error {
-		c.syncWrites = enabled
-		return nil
-	}
-}
-
-// WithMaxPackets caps the number of packets written (0 = unlimited).
-// Additional packets written after reaching the limit are ignored cleanly.
-func WithMaxPackets(n int) Option {
-	return func(c *config) error {
-		if n < 0 {
-			return fmt.Errorf("file max_packets must be non-negative, got %d", n)
-		}
-		c.maxPackets = n
-		return nil
-	}
-}
-
-// WithLogger is accepted for option symmetry with other I/O modules.
-func WithLogger(_ *slog.Logger) Option {
-	return func(_ *config) error {
-		return nil
-	}
+// Config configures a file Writer. Zero values write raw payloads to os.Stdout.
+type Config struct {
+	Name       string
+	Path       string
+	Writer     io.Writer
+	Append     bool
+	Delimiter  []byte
+	Sync       bool
+	MaxPackets int
 }
 
 type syncer interface {
@@ -155,34 +69,28 @@ var (
 	_ io.Closer     = (*Writer)(nil)
 )
 
-// New creates a file Writer. When neither WithPath nor WithWriter is provided,
+// New creates a file Writer. When neither Path nor Writer is provided,
 // output defaults to os.Stdout ("-").
-func New(opts ...Option) (*Writer, error) {
-	cfg := config{
-		name: "file",
+func New(cfg Config) (*Writer, error) {
+	if cfg.Name == "" {
+		cfg.Name = "file"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("file option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if cfg.MaxPackets < 0 {
+		return nil, fmt.Errorf("file max_packets must be non-negative, got %d", cfg.MaxPackets)
 	}
-
-	if cfg.path != "" && cfg.writer != nil {
-		return nil, fmt.Errorf("file %q: specify either WithPath or WithWriter, not both", cfg.name)
+	if cfg.Path != "" && cfg.Writer != nil {
+		return nil, fmt.Errorf("file %q: specify either Path or Writer, not both", cfg.Name)
 	}
 
 	var (
 		dst       io.Writer
 		ownedFile *os.File
 		sf        syncer
-		path      = cfg.path
+		path      = cfg.Path
 	)
 
-	if cfg.writer != nil {
-		dst = cfg.writer
+	if cfg.Writer != nil {
+		dst = cfg.Writer
 		sf = resolveSyncer(dst)
 	} else {
 		if path == "" {
@@ -195,14 +103,14 @@ func New(opts ...Option) (*Writer, error) {
 			dst = os.Stderr
 		default:
 			flags := os.O_CREATE | os.O_WRONLY
-			if cfg.appendMode {
+			if cfg.Append {
 				flags |= os.O_APPEND
 			} else {
 				flags |= os.O_TRUNC
 			}
 			f, err := os.OpenFile(path, flags, 0o644)
 			if err != nil {
-				return nil, fmt.Errorf("file %q: open %q: %w", cfg.name, path, err)
+				return nil, fmt.Errorf("file %q: open %q: %w", cfg.Name, path, err)
 			}
 			dst = f
 			ownedFile = f
@@ -211,11 +119,11 @@ func New(opts ...Option) (*Writer, error) {
 	}
 
 	return &Writer{
-		name:       cfg.name,
+		name:       cfg.Name,
 		path:       path,
-		delimiter:  cfg.delimiter,
-		syncWrites: cfg.syncWrites,
-		maxPackets: uint64(cfg.maxPackets),
+		delimiter:  bytes.Clone(cfg.Delimiter),
+		syncWrites: cfg.Sync,
+		maxPackets: uint64(cfg.MaxPackets),
 		w:          dst,
 		syncFile:   sf,
 		ownedFile:  ownedFile,

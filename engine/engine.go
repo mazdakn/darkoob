@@ -26,36 +26,11 @@ type Stats struct {
 	Flows   *flow.Stats
 }
 
-// Option configures an Engine.
-type Option func(*Engine)
-
-// WithLogger sets the structured logger used by the Engine.
-func WithLogger(logger *slog.Logger) Option {
-	return func(e *Engine) {
-		if logger != nil {
-			e.logger = logger
-		}
-	}
-}
-
-// WithBufferSize sets the default channel buffer size for FanIn bindings when
-// a binding specifies bufSize <= 0.
-func WithBufferSize(n int) Option {
-	return func(e *Engine) {
-		if n > 0 {
-			e.defaultBufSize = n
-		}
-	}
-}
-
-// WithFlowTable attaches a pipeline-wide flow Table to the Engine. When set,
-// Engine manages the table's idle-reaper lifecycle, tracks packets entering
-// bound Chains (unless a Chain disables tracking via WithFlowTracking(false)),
-// and closes the table during shutdown.
-func WithFlowTable(tbl *flow.Table) Option {
-	return func(e *Engine) {
-		e.flows = tbl
-	}
+// Config configures an Engine. Zero values apply safe defaults.
+type Config struct {
+	Logger     *slog.Logger
+	BufferSize int
+	Flows      *flow.Table
 }
 
 type inputBinding struct {
@@ -92,19 +67,20 @@ type Engine struct {
 	run      *runState
 }
 
-// New creates a new Engine with the supplied options.
-func New(opts ...Option) *Engine {
-	e := &Engine{
-		logger:         slog.Default(),
-		defaultBufSize: defaultChannelBufferSize,
+// New creates a new Engine with the supplied configuration.
+func New(cfg Config) *Engine {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.BufferSize <= 0 {
+		cfg.BufferSize = defaultChannelBufferSize
+	}
+	return &Engine{
+		logger:         cfg.Logger,
+		defaultBufSize: cfg.BufferSize,
+		flows:          cfg.Flows,
 		chains:         make(map[string]*Chain),
 	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(e)
-		}
-	}
-	return e
 }
 
 // FlowTable returns the Engine's attached flow Table, or nil if flow tracking is

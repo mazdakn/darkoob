@@ -23,73 +23,13 @@ import (
 
 const defaultReadBufferSize = 64 * 1024
 
-// Option configures a Server.
-type Option func(*config) error
-
-type config struct {
-	name       string
-	listenAddr string
-	readBuf    int
-	workers    int
-	logger     *slog.Logger
-}
-
-// WithName sets the module name returned by Server.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("udpserver name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithListenAddr configures the UDP address to listen on (e.g. "0.0.0.0:9000"
-// or "127.0.0.1:0").
-func WithListenAddr(addr string) Option {
-	return func(c *config) error {
-		if addr == "" {
-			return fmt.Errorf("listen address must not be empty")
-		}
-		c.listenAddr = addr
-		return nil
-	}
-}
-
-// WithReadBufferSize sets the per-read datagram buffer size in bytes.
-func WithReadBufferSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("read buffer size must be positive, got %d", n)
-		}
-		c.readBuf = n
-		return nil
-	}
-}
-
-// WithWorkers sets the number of concurrent UDP reader worker goroutines.
-// On Unix systems with WithListenAddr and workers > 1, each worker binds its
-// own SO_REUSEPORT socket to the same address so the kernel hashes flows across
-// workers for multi-core run-to-completion scaling. Defaults to 1.
-func WithWorkers(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("workers must be positive, got %d", n)
-		}
-		c.workers = n
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger for the Server.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
+// Config configures a UDP Server. Zero values apply safe defaults.
+type Config struct {
+	Name           string
+	ListenAddr     string
+	ReadBufferSize int
+	Workers        int
+	Logger         *slog.Logger
 }
 
 // Server is a UDP Input I/O module that reads datagrams and emits darkoob
@@ -113,26 +53,30 @@ var (
 )
 
 // New binds a UDP listener and returns a ready-to-run Server.
-func New(opts ...Option) (*Server, error) {
-	cfg := config{
-		name:    "udp-server",
-		readBuf: defaultReadBufferSize,
-		workers: 1,
-		logger:  slog.Default(),
+func New(cfg Config) (*Server, error) {
+	if cfg.Name == "" {
+		cfg.Name = "udp-server"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("udpserver option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if cfg.ListenAddr == "" {
+		return nil, fmt.Errorf("udpserver requires ListenAddr")
+	}
+	if cfg.ReadBufferSize < 0 {
+		return nil, fmt.Errorf("read buffer size must be positive, got %d", cfg.ReadBufferSize)
+	}
+	if cfg.ReadBufferSize == 0 {
+		cfg.ReadBufferSize = defaultReadBufferSize
+	}
+	if cfg.Workers < 0 {
+		return nil, fmt.Errorf("workers must be positive, got %d", cfg.Workers)
+	}
+	if cfg.Workers == 0 {
+		cfg.Workers = 1
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
-	if cfg.listenAddr == "" {
-		return nil, fmt.Errorf("udpserver requires WithListenAddr")
-	}
-	conns, err := listenUDPConns(cfg.listenAddr, cfg.workers)
+	conns, err := listenUDPConns(cfg.ListenAddr, cfg.Workers)
 	if err != nil {
 		return nil, err
 	}
@@ -140,12 +84,12 @@ func New(opts ...Option) (*Server, error) {
 	localAP := netutil.NormalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())
 
 	return &Server{
-		name:      cfg.name,
+		name:      cfg.Name,
 		conns:     conns,
 		localAddr: localAP,
-		readBuf:   cfg.readBuf,
-		workers:   cfg.workers,
-		logger:    cfg.logger,
+		readBuf:   cfg.ReadBufferSize,
+		workers:   cfg.Workers,
+		logger:    cfg.Logger,
 	}, nil
 }
 

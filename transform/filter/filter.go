@@ -25,39 +25,13 @@ type Result struct {
 	Trace []*Rule
 }
 
-// Option configures a Filter during construction.
-type Option func(*Filter) error
-
-// WithFilterName sets the module name returned by Filter.Name.
-func WithFilterName(name string) Option {
-	return func(f *Filter) error {
-		if name == "" {
-			return fmt.Errorf("filter name must not be empty")
-		}
-		f.name = name
-		return nil
-	}
-}
-
-// WithDefaultAction configures the verdict applied by Filter.Process when no
-// rule matches (i.e. Evaluate returns Undecided). Defaults to Accept.
-func WithDefaultAction(action Action) Option {
-	return func(f *Filter) error {
-		if err := action.Validate(); err != nil {
-			return fmt.Errorf("invalid default action: %w", err)
-		}
-		f.defaultAction = action
-		return nil
-	}
-}
-
-// WithTrace enables or disables attaching the rule evaluation trace to
-// pkt.Meta[TraceMetaKey] during Filter.Process.
-func WithTrace(enabled bool) Option {
-	return func(f *Filter) error {
-		f.trace = enabled
-		return nil
-	}
+// Config configures a Filter. Zero values default to Name "filter" and
+// DefaultAction Accept.
+type Config struct {
+	Name          string
+	DefaultAction Action
+	Trace         bool
+	Rules         []*Rule
 }
 
 type ruleEntry struct {
@@ -79,18 +53,24 @@ type Filter struct {
 
 var _ module.Transformer = (*Filter)(nil)
 
-// New creates a Filter with the given options. With no options it defaults to
+// New creates a Filter with the given configuration. Zero values default to
 // name "filter" and a default action of Accept for unmatched packets.
-func New(opts ...Option) (*Filter, error) {
-	f := &Filter{
-		name:          "filter",
-		defaultAction: Accept,
+func New(cfg Config) (*Filter, error) {
+	if cfg.Name == "" {
+		cfg.Name = "filter"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("filter option must not be nil")
-		}
-		if err := opt(f); err != nil {
+	if cfg.DefaultAction == Undecided {
+		cfg.DefaultAction = Accept
+	} else if err := cfg.DefaultAction.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid default action: %w", err)
+	}
+	f := &Filter{
+		name:          cfg.Name,
+		defaultAction: cfg.DefaultAction,
+		trace:         cfg.Trace,
+	}
+	for _, r := range cfg.Rules {
+		if err := f.AddRule(r); err != nil {
 			return nil, err
 		}
 	}

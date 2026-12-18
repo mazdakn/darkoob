@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -17,16 +16,6 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-func withSource(src packetSource) Option {
-	return func(c *config) error {
-		if src == nil {
-			return fmt.Errorf("afpacket source must not be nil")
-		}
-		c.src = src
-		return nil
-	}
-}
 
 type mockPacket struct {
 	data    []byte
@@ -345,23 +334,11 @@ func TestDecodeRawIP(t *testing.T) {
 }
 
 func TestCaptureOptionsValidation(t *testing.T) {
-	if _, err := New(nil); err == nil {
-		t.Error("expected error for nil option")
+	if _, err := New(Config{SnapLen: -1}); err == nil {
+		t.Error("expected error for negative snaplen")
 	}
-	if _, err := New(WithName("")); err == nil {
-		t.Error("expected error for empty name")
-	}
-	if _, err := New(WithInterface("")); err == nil {
-		t.Error("expected error for empty interface")
-	}
-	if _, err := New(WithSnapLen(0)); err == nil {
-		t.Error("expected error for non-positive snaplen")
-	}
-	if _, err := New(WithMaxPackets(-1)); err == nil {
+	if _, err := New(Config{MaxPackets: -1}); err == nil {
 		t.Error("expected error for negative max_packets")
-	}
-	if _, err := New(withSource(nil)); err == nil {
-		t.Error("expected error for nil source")
 	}
 }
 
@@ -377,13 +354,13 @@ func TestCaptureRunAndMaxPackets(t *testing.T) {
 		mockPacket{data: p3},
 	)
 
-	capIn, err := New(
-		WithName("wg-cap"),
-		WithInterface("wg0"),
-		WithSnapLen(1500),
-		WithMaxPackets(2),
-		withSource(src),
-	)
+	capIn, err := New(Config{
+		Name:       "wg-cap",
+		Interface:  "wg0",
+		SnapLen:    1500,
+		MaxPackets: 2,
+		src:        src,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -419,7 +396,7 @@ func TestCaptureRunAndMaxPackets(t *testing.T) {
 func TestCaptureRunCancellationAndFatalError(t *testing.T) {
 	t.Run("cancel wakes blocked reader", func(t *testing.T) {
 		src := newMockSource()
-		capIn, err := New(withSource(src))
+		capIn, err := New(Config{src: src})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -447,7 +424,7 @@ func TestCaptureRunCancellationAndFatalError(t *testing.T) {
 	t.Run("fatal socket error propagates", func(t *testing.T) {
 		boom := errors.New("socket broken")
 		src := newMockSource(mockPacket{err: boom})
-		capIn, err := New(withSource(src))
+		capIn, err := New(Config{src: src})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -461,7 +438,7 @@ func TestCaptureRunCancellationAndFatalError(t *testing.T) {
 
 	t.Run("close is idempotent", func(t *testing.T) {
 		src := newMockSource()
-		capIn, err := New(withSource(src))
+		capIn, err := New(Config{src: src})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -475,7 +452,7 @@ func TestCaptureRunCancellationAndFatalError(t *testing.T) {
 }
 
 func TestCaptureIfaceCacheBoundsAndExpiry(t *testing.T) {
-	capIn, err := New(withSource(newMockSource()))
+	capIn, err := New(Config{src: newMockSource()})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

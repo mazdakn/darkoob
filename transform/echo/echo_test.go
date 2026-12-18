@@ -2,6 +2,7 @@ package echo_test
 
 import (
 	"context"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -12,32 +13,20 @@ import (
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
-func mustNewEcho(t *testing.T, opts ...echo.Option) *echo.Echo {
-	t.Helper()
-	e, err := echo.New(opts...)
-	if err != nil {
-		t.Fatalf("echo.New: %v", err)
-	}
-	return e
-}
-
 func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
-	e := mustNewEcho(t)
+	e := echo.New(echo.Config{})
 	if e.Name() != "echo" {
 		t.Fatalf("Name() = %q; want echo", e.Name())
 	}
 
-	pkt, err := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:12345"),
-		packet.WithDstAddrPort("10.0.0.2:9000"),
-		packet.WithIngressIface("eth0"),
-		packet.WithEgressIface("eth1"),
-		packet.WithPayload([]byte("hello")),
-		packet.WithSize(5),
-	)
-	if err != nil {
-		t.Fatalf("packet.New: %v", err)
+	pkt := &packet.Packet{
+		Proto:        proto.UDP,
+		Src:          netip.MustParseAddrPort("10.0.0.1:12345"),
+		Dst:          netip.MustParseAddrPort("10.0.0.2:9000"),
+		IngressIface: "eth0",
+		EgressIface:  "eth1",
+		Payload:      []byte("hello"),
+		Size:         5,
 	}
 
 	out, act, err := e.Process(context.Background(), pkt)
@@ -62,15 +51,17 @@ func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
 }
 
 func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
-	e := mustNewEcho(t)
-	pkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:12345"),
-		packet.WithDstAddrPort("10.0.0.2:9000"),
-		packet.WithPayload([]byte("hello")),
-		packet.WithMeta(packet.MetaCaptureRaw, []byte{0x45, 0, 0, 20}),
-		packet.WithMeta(packet.MetaCaptureOrigLen, uint32(33)),
-	)
+	e := echo.New(echo.Config{})
+	pkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:12345"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:9000"),
+		Payload: []byte("hello"),
+		Meta: map[string]any{
+			packet.MetaCaptureRaw:     []byte{0x45, 0, 0, 20},
+			packet.MetaCaptureOrigLen: uint32(33),
+		},
+	}
 
 	out, act, err := e.Process(context.Background(), pkt)
 	if err != nil || act != module.Continue {
@@ -86,10 +77,10 @@ func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
 
 func TestEchoWithPrefixAndName(t *testing.T) {
 	prefix := []byte("echo:")
-	e := mustNewEcho(t,
-		echo.WithName("udp-echo"),
-		echo.WithPrefix(prefix),
-	)
+	e := echo.New(echo.Config{
+		Name:   "udp-echo",
+		Prefix: prefix,
+	})
 	// Mutating caller's prefix slice must not affect Echo.
 	prefix[0] = 'X'
 
@@ -97,12 +88,12 @@ func TestEchoWithPrefixAndName(t *testing.T) {
 		t.Fatalf("Name() = %q; want udp-echo", e.Name())
 	}
 
-	pkt, _ := packet.New(
-		packet.WithSrcAddrPort("127.0.0.1:4000"),
-		packet.WithDstAddrPort("127.0.0.1:9000"),
-		packet.WithPayload([]byte("ping")),
-		packet.WithSize(4),
-	)
+	pkt := &packet.Packet{
+		Src:     netip.MustParseAddrPort("127.0.0.1:4000"),
+		Dst:     netip.MustParseAddrPort("127.0.0.1:9000"),
+		Payload: []byte("ping"),
+		Size:    4,
+	}
 
 	out, act, err := e.Process(context.Background(), pkt)
 	if err != nil || act != module.Continue {
@@ -114,19 +105,19 @@ func TestEchoWithPrefixAndName(t *testing.T) {
 }
 
 func TestEchoFlipsFlowDirection(t *testing.T) {
-	e := mustNewEcho(t)
-	tbl, err := flow.NewTable()
+	e := echo.New(echo.Config{})
+	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("flow.NewTable: %v", err)
 	}
 	defer func() { _ = tbl.Close() }()
 
-	pkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:4000"),
-		packet.WithDstAddrPort("10.0.0.2:9000"),
-		packet.WithPayload([]byte("hi")),
-	)
+	pkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:9000"),
+		Payload: []byte("hi"),
+	}
 	f, dir, _, err := tbl.Track(context.Background(), flow.Tuple{
 		Proto: pkt.Proto,
 		Src:   pkt.Src,
@@ -154,32 +145,23 @@ func TestEchoFlipsFlowDirection(t *testing.T) {
 }
 
 func TestEchoNilPacket(t *testing.T) {
-	e := mustNewEcho(t)
+	e := echo.New(echo.Config{})
 	if _, act, err := e.Process(context.Background(), nil); err == nil || act != module.Drop {
 		t.Fatalf("Process(nil) = (%v, %v); want (Drop, error)", act, err)
 	}
 }
 
-func TestEchoOptionValidation(t *testing.T) {
-	if _, err := echo.New(nil); err == nil {
-		t.Fatal("echo.New(nil) expected error, got nil")
-	}
-	if _, err := echo.New(echo.WithName("")); err == nil {
-		t.Fatal("echo.New(WithName(\"\")) expected error, got nil")
-	}
-}
-
 func TestEchoConcurrent(t *testing.T) {
-	e := mustNewEcho(t, echo.WithPrefix([]byte("re:")))
+	e := echo.New(echo.Config{Prefix: []byte("re:")})
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
 			for range 50 {
-				pkt, _ := packet.New(
-					packet.WithSrcAddrPort("127.0.0.1:1000"),
-					packet.WithDstAddrPort("127.0.0.1:2000"),
-					packet.WithPayload([]byte("msg")),
-				)
+				pkt := &packet.Packet{
+					Src:     netip.MustParseAddrPort("127.0.0.1:1000"),
+					Dst:     netip.MustParseAddrPort("127.0.0.1:2000"),
+					Payload: []byte("msg"),
+				}
 				out, act, err := e.Process(context.Background(), pkt)
 				if err != nil || act != module.Continue || string(out.Payload) != "re:msg" || out.Size != 6 {
 					t.Errorf("unexpected concurrent result: out=%v act=%v err=%v", out, act, err)

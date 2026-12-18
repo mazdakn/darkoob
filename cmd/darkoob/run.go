@@ -62,17 +62,17 @@ func runConfigFile(ctx context.Context, cfg runConfig) error {
 		return err
 	}
 
-	opts := []config.Option{
-		config.WithVars(vars),
-		config.WithPrint(func(msg string) {
+	loadCfg := config.LoadConfig{
+		Vars: vars,
+		Print: func(msg string) {
 			loadLogger.Debug("starlark print", "msg", msg)
-		}),
+		},
 	}
 	if cfg.logLevelSet {
-		opts = append(opts, config.WithLogLevel(cfg.logLevel))
+		loadCfg.LogLevel = cfg.logLevel
 	}
 
-	res, err := config.LoadFile(cfg.configPath, opts...)
+	res, err := config.LoadFile(cfg.configPath, loadCfg)
 	if err != nil {
 		return err
 	}

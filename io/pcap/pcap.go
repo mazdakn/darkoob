@@ -58,89 +58,15 @@ func ParseLinkType(s string) (uint32, error) {
 	}
 }
 
-// Option configures a Writer.
-type Option func(*config) error
-
-type config struct {
-	name       string
-	path       string
-	writer     io.Writer
-	snapLen    uint32
-	linkType   uint32
-	syncWrites bool
-	maxPackets int
-}
-
-// WithName sets the module name returned by Writer.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("pcap name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithPath sets the output .pcap file path to create and write to.
-func WithPath(path string) Option {
-	return func(c *config) error {
-		if path == "" {
-			return fmt.Errorf("pcap path must not be empty")
-		}
-		c.path = path
-		return nil
-	}
-}
-
-// WithSnapLen sets the maximum captured bytes per packet written to the pcap
-// stream. Defaults to 65535.
-func WithSnapLen(n uint32) Option {
-	return func(c *config) error {
-		if n == 0 {
-			return fmt.Errorf("pcap snaplen must be positive")
-		}
-		c.snapLen = n
-		return nil
-	}
-}
-
-// WithLinkType sets the libpcap LINKTYPE/DLT header value. Defaults to
-// LinkTypeRaw (101).
-func WithLinkType(lt uint32) Option {
-	return func(c *config) error {
-		c.linkType = lt
-		return nil
-	}
-}
-
-// WithSync controls whether the underlying file is fsynced after writing the
-// global header and each packet record. Defaults to false.
-func WithSync(enabled bool) Option {
-	return func(c *config) error {
-		c.syncWrites = enabled
-		return nil
-	}
-}
-
-// WithMaxPackets caps the number of packets written to the pcap file
-// (0 = unlimited). Additional packets written after reaching the limit are
-// ignored cleanly.
-func WithMaxPackets(n int) Option {
-	return func(c *config) error {
-		if n < 0 {
-			return fmt.Errorf("pcap max_packets must be non-negative, got %d", n)
-		}
-		c.maxPackets = n
-		return nil
-	}
-}
-
-// WithLogger is accepted for option symmetry with other I/O modules.
-func WithLogger(_ *slog.Logger) Option {
-	return func(_ *config) error {
-		return nil
-	}
+// Config configures a libpcap Writer. Zero values apply safe defaults.
+type Config struct {
+	Name       string
+	Path       string
+	Writer     io.Writer
+	SnapLen    uint32
+	LinkType   uint32
+	Sync       bool
+	MaxPackets int
 }
 
 type syncer interface {
@@ -172,40 +98,38 @@ var (
 	_ io.Closer     = (*Writer)(nil)
 )
 
-// New creates a pcap Writer, opens the target file when WithPath is used, and
+// New creates a pcap Writer, opens the target file when Path is used, and
 // immediately writes the 24-byte libpcap global header.
-func New(opts ...Option) (*Writer, error) {
-	cfg := config{
-		name:     "pcap",
-		snapLen:  defaultSnapLen,
-		linkType: LinkTypeRaw,
+func New(cfg Config) (*Writer, error) {
+	if cfg.Name == "" {
+		cfg.Name = "pcap"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("pcap option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if cfg.SnapLen == 0 {
+		cfg.SnapLen = defaultSnapLen
 	}
-
-	if cfg.path != "" && cfg.writer != nil {
-		return nil, fmt.Errorf("pcap %q: cannot specify both path and custom writer", cfg.name)
+	if cfg.LinkType == 0 {
+		cfg.LinkType = LinkTypeRaw
 	}
-	if cfg.path == "" && cfg.writer == nil {
-		return nil, fmt.Errorf("pcap %q: requires WithPath", cfg.name)
+	if cfg.MaxPackets < 0 {
+		return nil, fmt.Errorf("pcap max_packets must be non-negative, got %d", cfg.MaxPackets)
+	}
+	if cfg.Path != "" && cfg.Writer != nil {
+		return nil, fmt.Errorf("pcap %q: cannot specify both path and custom writer", cfg.Name)
+	}
+	if cfg.Path == "" && cfg.Writer == nil {
+		return nil, fmt.Errorf("pcap %q: requires Path or Writer", cfg.Name)
 	}
 
 	var (
 		dst       io.Writer
 		ownedFile *os.File
 	)
-	if cfg.writer != nil {
-		dst = cfg.writer
+	if cfg.Writer != nil {
+		dst = cfg.Writer
 	} else {
-		f, err := os.OpenFile(cfg.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			return nil, fmt.Errorf("pcap %q: create %q: %w", cfg.name, cfg.path, err)
+			return nil, fmt.Errorf("pcap %q: create %q: %w", cfg.Name, cfg.Path, err)
 		}
 		dst = f
 		ownedFile = f
@@ -218,31 +142,31 @@ func New(opts ...Option) (*Writer, error) {
 	binary.LittleEndian.PutUint16(hdr[4:6], pcapVersionMajor)
 	binary.LittleEndian.PutUint16(hdr[6:8], pcapVersionMinor)
 	// thiszone (8:12) and sigfigs (12:16) are zero.
-	binary.LittleEndian.PutUint32(hdr[16:20], cfg.snapLen)
-	binary.LittleEndian.PutUint32(hdr[20:24], cfg.linkType)
+	binary.LittleEndian.PutUint32(hdr[16:20], cfg.SnapLen)
+	binary.LittleEndian.PutUint32(hdr[20:24], cfg.LinkType)
 
 	if _, err := dst.Write(hdr[:]); err != nil {
 		if ownedFile != nil {
 			_ = ownedFile.Close()
 		}
-		return nil, fmt.Errorf("pcap %q: write global header: %w", cfg.name, err)
+		return nil, fmt.Errorf("pcap %q: write global header: %w", cfg.Name, err)
 	}
-	if cfg.syncWrites && sf != nil {
+	if cfg.Sync && sf != nil {
 		if err := sf.Sync(); err != nil {
 			if ownedFile != nil {
 				_ = ownedFile.Close()
 			}
-			return nil, fmt.Errorf("pcap %q: sync global header: %w", cfg.name, err)
+			return nil, fmt.Errorf("pcap %q: sync global header: %w", cfg.Name, err)
 		}
 	}
 
 	return &Writer{
-		name:       cfg.name,
-		path:       cfg.path,
-		snapLen:    cfg.snapLen,
-		linkType:   cfg.linkType,
-		syncWrites: cfg.syncWrites,
-		maxPackets: uint64(cfg.maxPackets),
+		name:       cfg.Name,
+		path:       cfg.Path,
+		snapLen:    cfg.SnapLen,
+		linkType:   cfg.LinkType,
+		syncWrites: cfg.Sync,
+		maxPackets: uint64(cfg.MaxPackets),
 		w:          dst,
 		syncFile:   sf,
 		ownedFile:  ownedFile,

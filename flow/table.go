@@ -7,6 +7,7 @@ import (
 	"hash/maphash"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,159 +101,24 @@ type EstablishedHook func(ctx context.Context, f *Flow) error
 // removed, or closed during Table shutdown.
 type ExpireHook func(ctx context.Context, ev ExpireEvent) error
 
-// Option configures a flow Table.
-type Option func(*tableConfig) error
+// UnlimitedFlows disables the active-flow capacity cap in TableConfig.MaxFlows.
+// Leaving MaxFlows at its zero value applies the safe default cap (65536).
+const UnlimitedFlows = -1
 
-type tableConfig struct {
-	name           string
-	maxFlows       int
-	defaultTimeout time.Duration
-	udpTimeout     time.Duration
-	tcpTimeout     time.Duration
-	icmpTimeout    time.Duration
-	closingTimeout time.Duration
-	reapInterval   time.Duration
-	onCreate       []CreateHook
-	onEstablished  []EstablishedHook
-	onExpire       []ExpireHook
-	logger         *slog.Logger
-}
-
-// WithName sets the table's module name reported to hooks and logs.
-func WithName(name string) Option {
-	return func(c *tableConfig) error {
-		if name == "" {
-			return fmt.Errorf("flow table name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithMaxFlows sets the maximum number of active flows tracked concurrently.
-// Defaults to 65536; pass 0 for unlimited.
-func WithMaxFlows(n int) Option {
-	return func(c *tableConfig) error {
-		if n < 0 {
-			return fmt.Errorf("flow max_flows must be non-negative, got %d", n)
-		}
-		c.maxFlows = n
-		return nil
-	}
-}
-
-// WithDefaultTimeout sets the idle timeout for protocols without a specific
-// timeout override. Defaults to 60s.
-func WithDefaultTimeout(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow default_timeout must be positive, got %v", d)
-		}
-		c.defaultTimeout = d
-		return nil
-	}
-}
-
-// WithUDPTimeout sets the idle timeout for UDP flows. Defaults to 60s.
-func WithUDPTimeout(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow udp_timeout must be positive, got %v", d)
-		}
-		c.udpTimeout = d
-		return nil
-	}
-}
-
-// WithTCPTimeout sets the idle timeout for TCP flows. Defaults to 5m.
-func WithTCPTimeout(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow tcp_timeout must be positive, got %v", d)
-		}
-		c.tcpTimeout = d
-		return nil
-	}
-}
-
-// WithICMPTimeout sets the idle timeout for ICMP/ICMPv6 flows. Defaults to 30s.
-func WithICMPTimeout(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow icmp_timeout must be positive, got %v", d)
-		}
-		c.icmpTimeout = d
-		return nil
-	}
-}
-
-// WithClosingTimeout sets the idle timeout for flows in StateClosing.
-// Defaults to 15s.
-func WithClosingTimeout(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow closing_timeout must be positive, got %v", d)
-		}
-		c.closingTimeout = d
-		return nil
-	}
-}
-
-// WithReapInterval overrides how frequently RunReaper scans for expired flows.
-func WithReapInterval(d time.Duration) Option {
-	return func(c *tableConfig) error {
-		if d <= 0 {
-			return fmt.Errorf("flow reap_interval must be positive, got %v", d)
-		}
-		c.reapInterval = d
-		return nil
-	}
-}
-
-// WithOnCreate registers a CreateHook invoked on the first packet of a new flow
-// before inserting it into the Table.
-func WithOnCreate(fn CreateHook) Option {
-	return func(c *tableConfig) error {
-		if fn == nil {
-			return fmt.Errorf("flow on_create hook must not be nil")
-		}
-		c.onCreate = append(c.onCreate, fn)
-		return nil
-	}
-}
-
-// WithOnEstablished registers an EstablishedHook invoked once when a flow
-// transitions from StateNew to StateEstablished.
-func WithOnEstablished(fn EstablishedHook) Option {
-	return func(c *tableConfig) error {
-		if fn == nil {
-			return fmt.Errorf("flow on_established hook must not be nil")
-		}
-		c.onEstablished = append(c.onEstablished, fn)
-		return nil
-	}
-}
-
-// WithOnExpire registers an ExpireHook invoked when a flow is reaped, removed,
-// or closed during Table shutdown.
-func WithOnExpire(fn ExpireHook) Option {
-	return func(c *tableConfig) error {
-		if fn == nil {
-			return fmt.Errorf("flow on_expire hook must not be nil")
-		}
-		c.onExpire = append(c.onExpire, fn)
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger used by the Table.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *tableConfig) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
+// TableConfig configures a flow Table. Zero values apply safe defaults.
+type TableConfig struct {
+	Name           string
+	MaxFlows       int
+	DefaultTimeout time.Duration
+	UDPTimeout     time.Duration
+	TCPTimeout     time.Duration
+	ICMPTimeout    time.Duration
+	ClosingTimeout time.Duration
+	ReapInterval   time.Duration
+	OnCreate       []CreateHook
+	OnEstablished  []EstablishedHook
+	OnExpire       []ExpireHook
+	Logger         *slog.Logger
 }
 
 type tupleEntry struct {
@@ -296,46 +162,79 @@ type Table struct {
 
 var _ io.Closer = (*Table)(nil)
 
-// NewTable constructs a flow Table with the supplied options.
-func NewTable(opts ...Option) (*Table, error) {
-	cfg := tableConfig{
-		name:           "flows",
-		maxFlows:       defaultMaxFlows,
-		defaultTimeout: defaultTimeout,
-		udpTimeout:     defaultUDPTimeout,
-		tcpTimeout:     defaultTCPTimeout,
-		icmpTimeout:    defaultICMPTimeout,
-		closingTimeout: defaultClosingTimeout,
-		logger:         slog.Default(),
+// NewTable constructs a flow Table with the supplied configuration.
+func NewTable(cfg TableConfig) (*Table, error) {
+	if cfg.Name == "" {
+		cfg.Name = "flows"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("flow table option must not be nil")
+	maxFlows := cfg.MaxFlows
+	switch {
+	case maxFlows == 0:
+		maxFlows = defaultMaxFlows
+	case maxFlows == UnlimitedFlows:
+		maxFlows = 0
+	case maxFlows < UnlimitedFlows:
+		return nil, fmt.Errorf("flow max_flows must be >= %d, got %d", UnlimitedFlows, cfg.MaxFlows)
+	}
+	for _, tc := range []struct {
+		name string
+		val  *time.Duration
+		def  time.Duration
+	}{
+		{"default_timeout", &cfg.DefaultTimeout, defaultTimeout},
+		{"udp_timeout", &cfg.UDPTimeout, defaultUDPTimeout},
+		{"tcp_timeout", &cfg.TCPTimeout, defaultTCPTimeout},
+		{"icmp_timeout", &cfg.ICMPTimeout, defaultICMPTimeout},
+		{"closing_timeout", &cfg.ClosingTimeout, defaultClosingTimeout},
+	} {
+		if *tc.val < 0 {
+			return nil, fmt.Errorf("flow %s must be positive, got %v", tc.name, *tc.val)
 		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
+		if *tc.val == 0 {
+			*tc.val = tc.def
 		}
+	}
+	if cfg.ReapInterval < 0 {
+		return nil, fmt.Errorf("flow reap_interval must be positive, got %v", cfg.ReapInterval)
+	}
+	for _, fn := range cfg.OnCreate {
+		if fn == nil {
+			return nil, fmt.Errorf("flow on_create hook must not be nil")
+		}
+	}
+	for _, fn := range cfg.OnEstablished {
+		if fn == nil {
+			return nil, fmt.Errorf("flow on_established hook must not be nil")
+		}
+	}
+	for _, fn := range cfg.OnExpire {
+		if fn == nil {
+			return nil, fmt.Errorf("flow on_expire hook must not be nil")
+		}
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
-	reapInterval := cfg.reapInterval
+	reapInterval := cfg.ReapInterval
 	if reapInterval == 0 {
-		minTO := min(cfg.defaultTimeout, cfg.udpTimeout, cfg.tcpTimeout, cfg.icmpTimeout, cfg.closingTimeout)
+		minTO := min(cfg.DefaultTimeout, cfg.UDPTimeout, cfg.TCPTimeout, cfg.ICMPTimeout, cfg.ClosingTimeout)
 		reapInterval = min(max(minTO/2, minReapInterval), maxReapInterval)
 	}
 
 	t := &Table{
-		name:           cfg.name,
-		maxFlows:       cfg.maxFlows,
-		defaultTimeout: cfg.defaultTimeout,
-		udpTimeout:     cfg.udpTimeout,
-		tcpTimeout:     cfg.tcpTimeout,
-		icmpTimeout:    cfg.icmpTimeout,
-		closingTimeout: cfg.closingTimeout,
+		name:           cfg.Name,
+		maxFlows:       maxFlows,
+		defaultTimeout: cfg.DefaultTimeout,
+		udpTimeout:     cfg.UDPTimeout,
+		tcpTimeout:     cfg.TCPTimeout,
+		icmpTimeout:    cfg.ICMPTimeout,
+		closingTimeout: cfg.ClosingTimeout,
 		reapInterval:   reapInterval,
-		onCreate:       cfg.onCreate,
-		onEstablished:  cfg.onEstablished,
-		onExpire:       cfg.onExpire,
-		logger:         cfg.logger,
+		onCreate:       slices.Clone(cfg.OnCreate),
+		onEstablished:  slices.Clone(cfg.OnEstablished),
+		onExpire:       slices.Clone(cfg.OnExpire),
+		logger:         cfg.Logger,
 		seed:           maphash.MakeSeed(),
 	}
 	for i := range t.shards {

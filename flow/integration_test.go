@@ -72,7 +72,7 @@ chain("forward", input = edge, transforms = [fwd_tx], output = up)
 chain("reverse", input = up.reply, transforms = [rev_fw, rev_tx], output = edge.reply)
 `, upstream.LocalAddr().String())
 
-	res, err := config.Load("flow_proxy.star", script)
+	res, err := config.Load("flow_proxy.star", script, config.LoadConfig{})
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}

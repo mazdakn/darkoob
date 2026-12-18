@@ -14,27 +14,10 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
-// Option configures an Echo transformer.
-type Option func(*Echo) error
-
-// WithName sets the module name returned by Echo.Name.
-func WithName(name string) Option {
-	return func(e *Echo) error {
-		if name == "" {
-			return fmt.Errorf("echo name must not be empty")
-		}
-		e.name = name
-		return nil
-	}
-}
-
-// WithPrefix configures an optional byte prefix prepended to every echoed
-// packet's payload.
-func WithPrefix(prefix []byte) Option {
-	return func(e *Echo) error {
-		e.prefix = bytes.Clone(prefix)
-		return nil
-	}
+// Config configures an Echo transformer. Zero values apply safe defaults.
+type Config struct {
+	Name   string
+	Prefix []byte
 }
 
 // Echo implements module.Transformer by swapping pkt.Src with pkt.Dst (and
@@ -47,18 +30,15 @@ type Echo struct {
 
 var _ module.Transformer = (*Echo)(nil)
 
-// New creates an Echo transformer with the supplied options.
-func New(opts ...Option) (*Echo, error) {
-	e := &Echo{name: "echo"}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("echo option must not be nil")
-		}
-		if err := opt(e); err != nil {
-			return nil, err
-		}
+// New creates an Echo transformer with the supplied configuration.
+func New(cfg Config) *Echo {
+	if cfg.Name == "" {
+		cfg.Name = "echo"
 	}
-	return e, nil
+	return &Echo{
+		name:   cfg.Name,
+		prefix: bytes.Clone(cfg.Prefix),
+	}
 }
 
 // Name returns the transformer's module name.

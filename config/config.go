@@ -55,64 +55,23 @@ func NewLogger(level string) (*slog.Logger, error) {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})), nil
 }
 
-// Option configures Starlark pipeline loading.
-type Option func(*loadOptions)
-
-type loadOptions struct {
-	vars        map[string]string
-	loadDir     string
-	printFn     func(string)
-	maxSteps    uint64
-	maxStepsSet bool
-	logLevel    string
-	logLevelSet bool
-}
-
-// WithVars injects external string variables accessible to scripts via
-// var("key", default=...) and the predeclared vars dictionary.
-func WithVars(vars map[string]string) Option {
-	return func(o *loadOptions) {
-		if len(vars) == 0 {
-			return
-		}
-		if o.vars == nil {
-			o.vars = make(map[string]string, len(vars))
-		}
-		maps.Copy(o.vars, vars)
-	}
-}
-
-// WithLoadDir enables sandboxed load("module.star", ...) statements and
-// relative script file paths resolved strictly inside dir. LoadFile and
-// ValidateFile set this automatically to filepath.Dir(path).
-func WithLoadDir(dir string) Option {
-	return func(o *loadOptions) {
-		o.loadDir = dir
-	}
-}
-
-// WithPrint installs a handler invoked when a Starlark script calls print(...).
-func WithPrint(fn func(msg string)) Option {
-	return func(o *loadOptions) {
-		o.printFn = fn
-	}
-}
-
-// WithMaxSteps sets the Starlark script evaluation step budget.
-// Must be in [1, 10_000_000]; defaults to 1,000,000.
-func WithMaxSteps(steps uint64) Option {
-	return func(o *loadOptions) {
-		o.maxSteps = steps
-		o.maxStepsSet = true
-	}
-}
-
-// WithLogLevel overrides any engine(log_level = ...) configured by the script.
-func WithLogLevel(level string) Option {
-	return func(o *loadOptions) {
-		o.logLevel = level
-		o.logLevelSet = true
-	}
+// LoadConfig configures Starlark pipeline loading. Zero values apply safe defaults.
+type LoadConfig struct {
+	// Vars injects external string variables accessible to scripts via
+	// var("key", default=...) and the predeclared vars dictionary.
+	Vars map[string]string
+	// LoadDir enables sandboxed load("module.star", ...) statements and
+	// relative script file paths resolved strictly inside LoadDir. LoadFile
+	// and ValidateFile default this to filepath.Dir(path) when empty.
+	LoadDir string
+	// Print installs a handler invoked when a Starlark script calls print(...).
+	Print func(msg string)
+	// MaxSteps sets the Starlark script evaluation step budget. Zero uses the
+	// default (1,000,000); values above 10,000,000 are rejected.
+	MaxSteps uint64
+	// LogLevel, when non-empty, overrides any engine(log_level = ...) configured
+	// by the script.
+	LogLevel string
 }
 
 // Result holds the built Engine along with its instantiated reachable I/O
@@ -144,19 +103,19 @@ func (r *Result) Close() error {
 // LoadFile reads, evaluates, validates, and builds a Starlark pipeline script
 // from disk, enabling sandboxed load(...) and script file resolution relative
 // to the script's directory.
-func LoadFile(path string, opts ...Option) (*Result, error) {
-	data, absPath, allOpts, err := prepareFile(path, opts)
+func LoadFile(path string, cfg LoadConfig) (*Result, error) {
+	data, absPath, cfg, err := prepareFile(path, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return Load(absPath, data, allOpts...)
+	return Load(absPath, data, cfg)
 }
 
 // Load evaluates a Starlark pipeline script from src (string, []byte, or
 // io.Reader), validates the graph, instantiates reachable modules, and returns
 // a ready-to-run *Result.
-func Load(filename string, src any, opts ...Option) (*Result, error) {
-	env, err := eval(filename, src, opts...)
+func Load(filename string, src any, cfg LoadConfig) (*Result, error) {
+	env, err := eval(filename, src, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -165,34 +124,34 @@ func Load(filename string, src any, opts ...Option) (*Result, error) {
 
 // ValidateFile reads, evaluates, and statically validates a Starlark pipeline
 // script from disk without opening sockets or creating files.
-func ValidateFile(path string, opts ...Option) error {
-	data, absPath, allOpts, err := prepareFile(path, opts)
+func ValidateFile(path string, cfg LoadConfig) error {
+	data, absPath, cfg, err := prepareFile(path, cfg)
 	if err != nil {
 		return err
 	}
-	return Validate(absPath, data, allOpts...)
+	return Validate(absPath, data, cfg)
 }
 
 // Validate evaluates and statically validates a Starlark pipeline script
 // without opening sockets or creating files.
-func Validate(filename string, src any, opts ...Option) error {
-	_, err := eval(filename, src, opts...)
+func Validate(filename string, src any, cfg LoadConfig) error {
+	_, err := eval(filename, src, cfg)
 	return err
 }
 
-func prepareFile(path string, opts []Option) ([]byte, string, []Option, error) {
+func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error) {
 	data, err := starutil.ReadScriptFile(path, starutil.MaxScriptBytes)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("read starlark config %q: %w", path, err)
+		return nil, "", cfg, fmt.Errorf("read starlark config %q: %w", path, err)
 	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("resolve path %q: %w", path, err)
+		return nil, "", cfg, fmt.Errorf("resolve path %q: %w", path, err)
 	}
-	allOpts := make([]Option, 0, len(opts)+1)
-	allOpts = append(allOpts, WithLoadDir(filepath.Dir(absPath)))
-	allOpts = append(allOpts, opts...)
-	return data, absPath, allOpts, nil
+	if cfg.LoadDir == "" {
+		cfg.LoadDir = filepath.Dir(absPath)
+	}
+	return data, absPath, cfg, nil
 }
 
 type loadCacheEntry struct {
@@ -254,25 +213,18 @@ type chainDef struct {
 	to           *endpointHandle
 }
 
-func eval(filename string, src any, opts ...Option) (*scriptEnv, error) {
-	var lo loadOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&lo)
-		}
-	}
-
+func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	maxSteps := defaultMaxSteps
-	if lo.maxStepsSet {
-		if lo.maxSteps == 0 || lo.maxSteps > maxAllowedSteps {
-			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, maxAllowedSteps, lo.maxSteps)
+	if cfg.MaxSteps > 0 {
+		if cfg.MaxSteps > maxAllowedSteps {
+			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, maxAllowedSteps, cfg.MaxSteps)
 		}
-		maxSteps = lo.maxSteps
+		maxSteps = cfg.MaxSteps
 	}
 
 	env := &scriptEnv{
-		vars:       lo.vars,
-		loadDir:    lo.loadDir,
+		vars:       maps.Clone(cfg.Vars),
+		loadDir:    cfg.LoadDir,
 		cache:      make(map[string]*loadCacheEntry),
 		endpoints:  make(map[string]endpointKind),
 		ioDefs:     make(map[string]*ioDef),
@@ -280,10 +232,10 @@ func eval(filename string, src any, opts ...Option) (*scriptEnv, error) {
 		fanOutDefs: make(map[string]*fanOutDef),
 		chainDefs:  make(map[string]*chainDef),
 	}
-	if lo.loadDir != "" && filename != "" {
+	if cfg.LoadDir != "" && filename != "" {
 		entryPath := filename
 		if !filepath.IsAbs(entryPath) {
-			entryPath = filepath.Join(lo.loadDir, entryPath)
+			entryPath = filepath.Join(cfg.LoadDir, entryPath)
 		}
 		if resolved, err := evalSymlinksAllowMissing(filepath.Clean(entryPath)); err == nil {
 			env.cache[resolved] = nil
@@ -293,8 +245,8 @@ func eval(filename string, src any, opts ...Option) (*scriptEnv, error) {
 	thread := &starlark.Thread{
 		Name: filename,
 		Print: func(_ *starlark.Thread, msg string) {
-			if lo.printFn != nil {
-				lo.printFn(msg)
+			if cfg.Print != nil {
+				cfg.Print(msg)
 			}
 		},
 		Load: env.loadModule,
@@ -305,11 +257,11 @@ func eval(filename string, src any, opts ...Option) (*scriptEnv, error) {
 		return nil, fmt.Errorf("starlark %s: %w", filename, err)
 	}
 
-	if lo.logLevelSet {
-		if _, err := ParseLogLevel(lo.logLevel); err != nil {
+	if cfg.LogLevel != "" {
+		if _, err := ParseLogLevel(cfg.LogLevel); err != nil {
 			return nil, fmt.Errorf("validate %s: %w", filename, err)
 		}
-		env.logLevel = strings.ToLower(lo.logLevel)
+		env.logLevel = strings.ToLower(cfg.LogLevel)
 	}
 
 	if err := env.validate(); err != nil {
@@ -728,14 +680,11 @@ func (b *buildState) run() (*Result, error) {
 		}
 	}
 
-	engOpts := []engine.Option{engine.WithLogger(b.logger)}
-	if b.flows != nil {
-		engOpts = append(engOpts, engine.WithFlowTable(b.flows))
-	}
-	if b.env.defaultBufSize > 0 {
-		engOpts = append(engOpts, engine.WithBufferSize(b.env.defaultBufSize))
-	}
-	eng := engine.New(engOpts...)
+	eng := engine.New(engine.Config{
+		Logger:     b.logger,
+		Flows:      b.flows,
+		BufferSize: b.env.defaultBufSize,
+	})
 
 	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
 		if err := eng.AddChain(b.chainInsts[name]); err != nil {
@@ -782,27 +731,26 @@ func (b *buildState) buildChain(name string) (*engine.Chain, error) {
 		return existing, nil
 	}
 	def := b.env.chainDefs[name]
-	var opts []engine.ChainOption
+	cfg := engine.ChainConfig{
+		Name:                name,
+		DisableFlowTracking: !def.trackFlows,
+	}
 
 	if len(def.transforms) > 0 {
-		txs := make([]module.Transformer, 0, len(def.transforms))
+		cfg.Transformers = make([]module.Transformer, 0, len(def.transforms))
 		for _, h := range def.transforms {
-			txs = append(txs, b.txInsts[h.name])
+			cfg.Transformers = append(cfg.Transformers, b.txInsts[h.name])
 		}
-		opts = append(opts, engine.WithTransformers(txs...))
 	}
 	if def.to != nil {
 		out, err := b.resolveOutput(def.to)
 		if err != nil {
 			return nil, fmt.Errorf("chain %q output %q: %w", name, def.to.String(), err)
 		}
-		opts = append(opts, engine.WithOutput(out))
-	}
-	if !def.trackFlows {
-		opts = append(opts, engine.WithFlowTracking(false))
+		cfg.Output = out
 	}
 
-	ch, err := engine.NewChain(name, opts...)
+	ch, err := engine.NewChain(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -815,38 +763,38 @@ func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
 		return existing, nil
 	}
 	def := b.env.fanOutDefs[name]
-	var opts []engine.FanOutOption
 
 	bufSize := def.bufSize
 	if bufSize <= 0 && b.env.defaultBufSize > 0 {
 		bufSize = b.env.defaultBufSize
 	}
-	if bufSize > 0 {
-		opts = append(opts, engine.WithFanOutBufferSize(bufSize))
+	cfg := engine.FanOutConfig{
+		Name:         name,
+		BufferSize:   bufSize,
+		Backpressure: def.backpressure,
 	}
-	opts = append(opts, engine.WithBackpressure(def.backpressure))
 
 	switch def.mode {
 	case "broadcast":
-		branches := make([]module.Output, 0, len(def.branches))
+		cfg.Branches = make([]module.Output, 0, len(def.branches))
 		for _, br := range def.branches {
 			out, err := b.resolveOutput(br)
 			if err != nil {
 				return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), err)
 			}
-			branches = append(branches, out)
+			cfg.Branches = append(cfg.Branches, out)
 		}
-		opts = append(opts, engine.WithBranches(branches...))
 
 	case "route":
 		branches, router, err := b.buildRoutedFanOut(name, def)
 		if err != nil {
 			return nil, err
 		}
-		opts = append(opts, engine.WithBranches(branches...), engine.WithRouter(router))
+		cfg.Branches = branches
+		cfg.Router = router
 	}
 
-	fo, err := engine.NewFanOut(name, opts...)
+	fo, err := engine.NewFanOut(cfg)
 	if err != nil {
 		return nil, err
 	}

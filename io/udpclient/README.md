@@ -34,27 +34,29 @@ Package `udpclient` provides a UDP `module.Output` supporting both stateless one
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`udpclient.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `udpclient.WithName(name)` | 1st argument | `"udp-client"` | Output module name |
-| `udpclient.WithRemoteAddr(addr)` | `remote` (string) | — | Default upstream UDP destination (e.g. `"127.0.0.1:9001"`) |
-| `udpclient.WithUsePacketDst(b)` | `use_packet_dst` (bool) | `false` | Route each packet to `pkt.Dst` when valid |
-| `udpclient.WithBidirectional(b)` | `bidirectional` (bool) | `false` | Enable per-client upstream sockets and `.reply` input port |
-| `udpclient.WithSessionTimeout(d)` | `session_timeout` (duration/sec) | `"60s"` | Idle timeout before closing bidirectional sessions |
-| `udpclient.WithReadBufferSize(n)` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size for upstream replies |
-| `udpclient.WithReplyBufferSize(n)` | `reply_buffer_size` (int) | `256` | Buffered channel capacity for `ReplyInput` |
-| `udpclient.WithLogger(l)` | — | `slog.Default()` | Structured logger |
+| `Name` | 1st argument | `"udp-client"` | Output module name |
+| `RemoteAddr` | `remote` (string) | — | Default upstream UDP destination (e.g. `"127.0.0.1:9001"`) |
+| `UsePacketDst` | `use_packet_dst` (bool) | `false` | Route each packet to `pkt.Dst` when valid |
+| `Bidirectional` | `bidirectional` (bool) | `false` | Enable per-client upstream sockets and `.reply` input port |
+| `SessionTimeout` | `session_timeout` (duration/sec) | `"60s"` | Idle timeout before closing bidirectional sessions |
+| `MaxSessions` | `max_sessions` (int) | `512` (`UnlimitedSessions` / `0` in Starlark = unlimited) | Max concurrent bidirectional UDP sessions |
+| `ReadBufferSize` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size for upstream replies |
+| `ReplyBufferSize` | `reply_buffer_size` (int) | `256` | Buffered channel capacity for `ReplyInput` |
+| `Flows` | *(automatic)* | `nil` | Pipeline `*flow.Table` for asymmetric reply tuple binding |
+| `Logger` | — | `slog.Default()` | Structured logger |
 
 ## Usage
 
 ### Go
 
 ```go
-cli, err := udpclient.New(
-	udpclient.WithName("up"),
-	udpclient.WithRemoteAddr("127.0.0.1:9001"),
-	udpclient.WithBidirectional(true),
-)
+cli, err := udpclient.New(udpclient.Config{
+	Name:          "up",
+	RemoteAddr:    "127.0.0.1:9001",
+	Bidirectional: true,
+})
 if err != nil {
 	log.Fatal(err)
 }

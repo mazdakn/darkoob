@@ -1,66 +1,59 @@
 package filter_test
 
 import (
+	"net/netip"
 	"testing"
 
-	"github.com/mazdakn/darkoob/transform/filter"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 func TestPayloadRegexPolicy(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	tcp := mustParseProto(t, "tcp")
 
-	allowAPIKey, err := filter.NewRule(
-		filter.WithName("allow-api-key"),
-		filter.WithProto(tcp),
-		filter.WithDstPort(8443),
-		filter.WithPayload(`(?i)api_key=[A-Za-z0-9_-]+`),
-		filter.WithAction(accept),
-	)
+	allowAPIKey, err := filter.NewRule(filter.RuleConfig{
+		Name:     "allow-api-key",
+		Protos:   []proto.Proto{tcp},
+		DstPorts: []uint16{8443},
+		Payload:  `(?i)api_key=[A-Za-z0-9_-]+`,
+		Action:   accept,
+	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	dropAll, err := filter.NewRule(
-		filter.WithName("drop-all"),
-		filter.WithAction(filter.Drop),
-	)
+	dropAll, err := filter.NewRule(filter.RuleConfig{
+		Name:   "drop-all",
+		Action: filter.Drop,
+	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine, err := filter.New()
+	engine, err := filter.New(filter.Config{
+		Rules: []*filter.Rule{allowAPIKey, dropAll},
+	})
 	if err != nil {
 		t.Fatalf("filter.New unexpected error: %v", err)
 	}
-	if err := engine.AddRule(allowAPIKey); err != nil {
-		t.Fatalf("AddRule(allowAPIKey) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(dropAll); err != nil {
-		t.Fatalf("AddRule(dropAll) unexpected error: %v", err)
+
+	allowed := &packet.Packet{
+		Name:    "allowed-api-request",
+		Src:     netip.MustParseAddrPort("192.0.2.10:54000"),
+		Dst:     netip.MustParseAddrPort("198.51.100.25:8443"),
+		Proto:   proto.TCP,
+		Payload: []byte("GET /v1/data?api_key=test-123 HTTP/1.1"),
 	}
 
-	allowed := mustNewPacket(t,
-		packet.WithName("allowed-api-request"),
-		packet.WithSrcAddr("192.0.2.10"),
-		packet.WithDstAddr("198.51.100.25"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(54000),
-		packet.WithDstPort(8443),
-		packet.WithPayload([]byte("GET /v1/data?api_key=test-123 HTTP/1.1")),
-	)
-
-	blocked := mustNewPacket(t,
-		packet.WithName("blocked-api-request"),
-		packet.WithSrcAddr("192.0.2.11"),
-		packet.WithDstAddr("198.51.100.25"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(54001),
-		packet.WithDstPort(8443),
-		packet.WithPayload([]byte("GET /v1/data HTTP/1.1")),
-	)
+	blocked := &packet.Packet{
+		Name:    "blocked-api-request",
+		Src:     netip.MustParseAddrPort("192.0.2.11:54001"),
+		Dst:     netip.MustParseAddrPort("198.51.100.25:8443"),
+		Proto:   proto.TCP,
+		Payload: []byte("GET /v1/data HTTP/1.1"),
+	}
 
 	allowedResult, err := engine.Evaluate(allowed)
 	if err != nil {

@@ -30,129 +30,23 @@ const (
 	defaultMaxSessions     = 512
 )
 
-// Option configures a Client.
-type Option func(*config) error
+// UnlimitedSessions disables the concurrent bidirectional session cap in
+// Config.MaxSessions. Leaving MaxSessions at its zero value applies the safe
+// default cap (512).
+const UnlimitedSessions = -1
 
-type config struct {
-	name           string
-	remoteAddr     string
-	usePacketDst   bool
-	bidirectional  bool
-	sessionTimeout time.Duration
-	maxSessions    int
-	readBuf        int
-	replyBuf       int
-	flows          *flow.Table
-	logger         *slog.Logger
-}
-
-// WithName sets the module name returned by Client.Name.
-func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return fmt.Errorf("udpclient name must not be empty")
-		}
-		c.name = name
-		return nil
-	}
-}
-
-// WithRemoteAddr sets the default remote UDP destination (e.g. "127.0.0.1:9001").
-func WithRemoteAddr(addr string) Option {
-	return func(c *config) error {
-		if addr == "" {
-			return fmt.Errorf("remote address must not be empty")
-		}
-		c.remoteAddr = addr
-		return nil
-	}
-}
-
-// WithUsePacketDst enables sending each packet to pkt.Dst when valid, falling
-// back to the configured remote address otherwise.
-func WithUsePacketDst(enabled bool) Option {
-	return func(c *config) error {
-		c.usePacketDst = enabled
-		return nil
-	}
-}
-
-// WithBidirectional enables per-client upstream UDP sockets and reply capture
-// via Client.ReplyInput().
-func WithBidirectional(enabled bool) Option {
-	return func(c *config) error {
-		c.bidirectional = enabled
-		return nil
-	}
-}
-
-// WithSessionTimeout sets how long an idle bidirectional UDP session is kept
-// before being reaped. Defaults to 60s.
-func WithSessionTimeout(d time.Duration) Option {
-	return func(c *config) error {
-		if d <= 0 {
-			return fmt.Errorf("session timeout must be positive, got %v", d)
-		}
-		c.sessionTimeout = d
-		return nil
-	}
-}
-
-// WithMaxSessions caps the number of concurrent bidirectional UDP sessions
-// (and therefore upstream sockets and reader goroutines). Defaults to 512.
-// Pass 0 to disable the limit.
-func WithMaxSessions(n int) Option {
-	return func(c *config) error {
-		if n < 0 {
-			return fmt.Errorf("max sessions must be non-negative, got %d", n)
-		}
-		c.maxSessions = n
-		return nil
-	}
-}
-
-// WithReadBufferSize sets the per-read datagram buffer size for upstream reply
-// sockets in bidirectional mode.
-func WithReadBufferSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("read buffer size must be positive, got %d", n)
-		}
-		c.readBuf = n
-		return nil
-	}
-}
-
-// WithReplyBufferSize sets the channel buffer capacity for upstream reply
-// packets delivered to ReplyInput.
-func WithReplyBufferSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return fmt.Errorf("reply buffer size must be positive, got %d", n)
-		}
-		c.replyBuf = n
-		return nil
-	}
-}
-
-// WithLogger sets the structured logger for the Client.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *config) error {
-		if logger != nil {
-			c.logger = logger
-		}
-		return nil
-	}
-}
-
-// WithFlowTable attaches the pipeline flow Table so bidirectional proxying
-// binds asymmetric upstream reply tuples to the originating Flow, allowing
-// reverse-chain replies to share the same Flow and metadata.
-func WithFlowTable(tbl *flow.Table) Option {
-	return func(c *config) error {
-		c.flows = tbl
-		return nil
-	}
+// Config configures a UDP Client. Zero values apply safe defaults.
+type Config struct {
+	Name            string
+	RemoteAddr      string
+	UsePacketDst    bool
+	Bidirectional   bool
+	SessionTimeout  time.Duration
+	MaxSessions     int
+	ReadBufferSize  int
+	ReplyBufferSize int
+	Flows           *flow.Table
+	Logger          *slog.Logger
 }
 
 type udpSession struct {
@@ -213,55 +107,72 @@ var (
 )
 
 // New creates a UDP Client Output module.
-func New(opts ...Option) (*Client, error) {
-	cfg := config{
-		name:           "udp-client",
-		sessionTimeout: defaultSessionTimeout,
-		maxSessions:    defaultMaxSessions,
-		readBuf:        defaultReadBufferSize,
-		replyBuf:       defaultReplyBufferSize,
-		logger:         slog.Default(),
+func New(cfg Config) (*Client, error) {
+	if cfg.Name == "" {
+		cfg.Name = "udp-client"
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("udpclient option must not be nil")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if cfg.SessionTimeout < 0 {
+		return nil, fmt.Errorf("session timeout must be positive, got %v", cfg.SessionTimeout)
+	}
+	if cfg.SessionTimeout == 0 {
+		cfg.SessionTimeout = defaultSessionTimeout
+	}
+	maxSessions := cfg.MaxSessions
+	switch {
+	case maxSessions == 0:
+		maxSessions = defaultMaxSessions
+	case maxSessions == UnlimitedSessions:
+		maxSessions = 0
+	case maxSessions < UnlimitedSessions:
+		return nil, fmt.Errorf("max sessions must be >= %d, got %d", UnlimitedSessions, cfg.MaxSessions)
+	}
+	if cfg.ReadBufferSize < 0 {
+		return nil, fmt.Errorf("read buffer size must be positive, got %d", cfg.ReadBufferSize)
+	}
+	if cfg.ReadBufferSize == 0 {
+		cfg.ReadBufferSize = defaultReadBufferSize
+	}
+	if cfg.ReplyBufferSize < 0 {
+		return nil, fmt.Errorf("reply buffer size must be positive, got %d", cfg.ReplyBufferSize)
+	}
+	if cfg.ReplyBufferSize == 0 {
+		cfg.ReplyBufferSize = defaultReplyBufferSize
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	var remoteAP netip.AddrPort
-	if cfg.remoteAddr != "" {
-		addr, err := net.ResolveUDPAddr("udp", cfg.remoteAddr)
+	if cfg.RemoteAddr != "" {
+		addr, err := net.ResolveUDPAddr("udp", cfg.RemoteAddr)
 		if err != nil {
-			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.remoteAddr, err)
+			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.RemoteAddr, err)
 		}
 		remoteAP = netutil.NormalizeAddrPort(addr.AddrPort())
-	} else if !cfg.usePacketDst {
-		return nil, fmt.Errorf("udpclient requires WithRemoteAddr or WithUsePacketDst(true)")
+	} else if !cfg.UsePacketDst {
+		return nil, fmt.Errorf("udpclient requires RemoteAddr or UsePacketDst")
 	}
 
 	c := &Client{
-		name:           cfg.name,
+		name:           cfg.Name,
 		remoteAddr:     remoteAP,
-		usePacketDst:   cfg.usePacketDst,
-		bidirectional:  cfg.bidirectional,
-		sessionTimeout: cfg.sessionTimeout,
-		maxSessions:    cfg.maxSessions,
-		readBuf:        cfg.readBuf,
-		flows:          cfg.flows,
-		logger:         cfg.logger,
+		usePacketDst:   cfg.UsePacketDst,
+		bidirectional:  cfg.Bidirectional,
+		sessionTimeout: cfg.SessionTimeout,
+		maxSessions:    maxSessions,
+		readBuf:        cfg.ReadBufferSize,
+		flows:          cfg.Flows,
+		logger:         cfg.Logger,
 		epoch:          time.Now(),
 		done:           make(chan struct{}),
 	}
 
-	if cfg.bidirectional {
+	if cfg.Bidirectional {
 		c.sessions = make(map[netip.AddrPort]*udpSession)
-		c.replies = make(chan *packet.Packet, cfg.replyBuf)
+		c.replies = make(chan *packet.Packet, cfg.ReplyBufferSize)
 	} else {
 		network := "udp"
-		if remoteAP.IsValid() && !cfg.usePacketDst {
+		if remoteAP.IsValid() && !cfg.UsePacketDst {
 			network = udpNetworkForAddr(remoteAP)
 		}
 		conn, err := net.ListenUDP(network, nil)

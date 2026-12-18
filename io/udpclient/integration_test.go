@@ -10,6 +10,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -32,37 +33,37 @@ func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
 		}
 	}()
 
-	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
-	cli, err := udpclient.New(
-		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
-		udpclient.WithBidirectional(true),
-		udpclient.WithSessionTimeout(5*time.Second),
-	)
+	cli, err := udpclient.New(udpclient.Config{
+		RemoteAddr:     upstream.LocalAddr().String(),
+		Bidirectional:  true,
+		SessionTimeout: 5 * time.Second,
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
 
-	fwdFilter, _ := filter.New()
-	dropFwd, _ := filter.NewRule(filter.WithPayload("DROP_REQ"), filter.WithAction(filter.Drop))
-	_ = fwdFilter.AddRule(dropFwd)
+	dropFwd, _ := filter.NewRule(filter.RuleConfig{Payload: "DROP_REQ", Action: filter.Drop})
+	fwdFilter, _ := filter.New(filter.Config{Rules: []*filter.Rule{dropFwd}})
 
-	revFilter, _ := filter.New()
-	dropRev, _ := filter.NewRule(filter.WithPayload("DROP_RESP"), filter.WithAction(filter.Drop))
-	_ = revFilter.AddRule(dropRev)
+	dropRev, _ := filter.NewRule(filter.RuleConfig{Payload: "DROP_RESP", Action: filter.Drop})
+	revFilter, _ := filter.New(filter.Config{Rules: []*filter.Rule{dropRev}})
 
-	fwdChain, _ := engine.NewChain("forward",
-		engine.WithTransformers(fwdFilter),
-		engine.WithOutput(cli),
-	)
-	revChain, _ := engine.NewChain("reverse",
-		engine.WithTransformers(revFilter),
-		engine.WithOutput(srv.ReplyOutput()),
-	)
+	fwdChain, _ := engine.NewChain(engine.ChainConfig{
+		Name:         "forward",
+		Transformers: []module.Transformer{fwdFilter},
+		Output:       cli,
+	})
+	revChain, _ := engine.NewChain(engine.ChainConfig{
+		Name:         "reverse",
+		Transformers: []module.Transformer{revFilter},
+		Output:       srv.ReplyOutput(),
+	})
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(fwdChain)
 	_ = eng.AddChain(revChain)
 	_ = eng.Bind(srv, "forward")

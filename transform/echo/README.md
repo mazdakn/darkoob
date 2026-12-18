@@ -46,20 +46,20 @@ Package `echo` provides a `module.Transformer` that turns incoming packets aroun
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`echo.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `echo.WithName(name)` | 1st argument | `"echo"` | Transformer module name |
-| `echo.WithPrefix(b)` | `prefix` (string) | none | Byte prefix prepended to each echoed payload |
+| `Name` | 1st argument | `"echo"` | Transformer module name |
+| `Prefix` | `prefix` (string) | none | Byte prefix prepended to each echoed payload |
 
 ## Usage
 
 ### Go
 
 ```go
-tx, err := echo.New(
-	echo.WithName("echo"),
-	echo.WithPrefix([]byte("echo:")),
-)
+tx := echo.New(echo.Config{
+	Name:   "echo",
+	Prefix: []byte("echo:"),
+})
 ```
 
 ### Starlark

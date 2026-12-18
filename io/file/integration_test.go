@@ -28,9 +28,9 @@ sink = io.file("sink", path = var("out"), delimiter = "\n", sync = True)
 
 chain("cat", input = srv, transforms = [flt], output = sink)
 `
-	res, err := config.Load("cat.star", script, config.WithVars(map[string]string{
-		"out": outPath,
-	}))
+	res, err := config.Load("cat.star", script, config.LoadConfig{
+		Vars: map[string]string{"out": outPath},
+	})
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}

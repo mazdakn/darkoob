@@ -40,17 +40,17 @@ Package `wireguard` provides a pure-Go (`CGO_ENABLED=0`) userspace WireGuard `mo
 
 ## Configuration
 
-| Go Option | Starlark Key | Default | Description |
+| Go Field (`wireguard.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `wireguard.WithName(name)` | 1st argument | `"wireguard"` | Module name |
-| `wireguard.WithPrivateKey(k)` | `private_key` (string, required) | — | 32-byte WireGuard private key (base64 or hex) |
-| `wireguard.WithListenPort(p)` | `listen_port` (int) | `0` (ephemeral) | Local UDP listen port (`0..65535`) |
-| `wireguard.WithMTU(mtu)` | `mtu` (int) | `1420` | Virtual TUN MTU in bytes |
-| `wireguard.WithPeer(p)` | `peers` (list of `peer(...)` / dict) | none | Remote WireGuard peers (see below) |
-| `wireguard.WithUAPI(iface)` | `uapi` (string) | disabled | Enable UAPI socket at `/var/run/wireguard/<iface>.sock` |
-| `wireguard.WithOutboundBufferSize(n)` | `outbound_buffer_size` (int) | `256` | Outbound packet queue capacity |
-| `wireguard.WithReplyBufferSize(n)` | `reply_buffer_size` (int) | `256` | Inbound decrypted reply queue capacity |
-| `wireguard.WithLogger(l)` | — | `slog.Default()` | Structured logger |
+| `Name` | 1st argument | `"wireguard"` | Module name |
+| `PrivateKey` | `private_key` (string, required) | — | 32-byte WireGuard private key (base64 or hex) |
+| `ListenPort` | `listen_port` (int) | `0` (ephemeral) | Local UDP listen port (`0..65535`) |
+| `MTU` | `mtu` (int) | `1420` | Virtual TUN MTU in bytes |
+| `Peers` | `peers` (list of `peer(...)`) | none | Remote WireGuard peers (see below) |
+| `UAPI` | `uapi` (string) | disabled | Enable UAPI socket at `/var/run/wireguard/<iface>.sock` |
+| `OutboundBufferSize` | `outbound_buffer_size` (int) | `256` | Outbound packet queue capacity |
+| `ReplyBufferSize` | `reply_buffer_size` (int) | `256` | Inbound decrypted reply queue capacity |
+| `Logger` | — | `slog.Default()` | Structured logger |
 
 ### Peer Fields (`PeerConfig` / `peer(...)`)
 
@@ -67,17 +67,17 @@ Package `wireguard` provides a pure-Go (`CGO_ENABLED=0`) userspace WireGuard `mo
 ### Go
 
 ```go
-wg, err := wireguard.New(
-	wireguard.WithName("wg"),
-	wireguard.WithPrivateKey(privKey),
-	wireguard.WithListenPort(51820),
-	wireguard.WithUAPI("wg0"),
-	wireguard.WithPeer(wireguard.PeerConfig{
+wg, err := wireguard.New(wireguard.Config{
+	Name:       "wg",
+	PrivateKey: privKey,
+	ListenPort: 51820,
+	UAPI:       "wg0",
+	Peers: []wireguard.PeerConfig{{
 		PublicKey:  peerPubKey,
 		Endpoint:   "172.28.20.10:51820",
 		AllowedIPs: []string{"10.100.0.2/32"},
-	}),
-)
+	}},
+})
 if err != nil {
 	log.Fatal(err)
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/module"
@@ -18,37 +19,14 @@ type ChainStats struct {
 	Errors         uint64
 }
 
-// ChainOption configures a Chain during construction.
-type ChainOption func(*Chain) error
-
-// WithTransformers appends one or more transformers to the Chain in order.
-func WithTransformers(ts ...module.Transformer) ChainOption {
-	return func(c *Chain) error {
-		for _, t := range ts {
-			if t == nil {
-				return fmt.Errorf("chain %q: transformer must not be nil", c.name)
-			}
-			c.transformers = append(c.transformers, t)
-		}
-		return nil
-	}
-}
-
-// WithOutput sets the terminal Output of the Chain.
-func WithOutput(out module.Output) ChainOption {
-	return func(c *Chain) error {
-		c.output = out
-		return nil
-	}
-}
-
-// WithFlowTracking controls whether packets entering this Chain participate in
-// the Engine's flow table when one is configured. Defaults to true.
-func WithFlowTracking(enabled bool) ChainOption {
-	return func(c *Chain) error {
-		c.trackFlows = enabled
-		return nil
-	}
+// ChainConfig configures an immutable sequential Chain.
+// Flow tracking is enabled by default when the Engine has a flow Table; set
+// DisableFlowTracking to opt a Chain out.
+type ChainConfig struct {
+	Name                string
+	Transformers        []module.Transformer
+	Output              module.Output
+	DisableFlowTracking bool
 }
 
 // Chain evaluates an immutable, ordered sequence of Transformers synchronously
@@ -70,23 +48,21 @@ type Chain struct {
 var _ module.Output = (*Chain)(nil)
 
 // NewChain creates an immutable named sequential Chain.
-func NewChain(name string, opts ...ChainOption) (*Chain, error) {
-	if name == "" {
+func NewChain(cfg ChainConfig) (*Chain, error) {
+	if cfg.Name == "" {
 		return nil, fmt.Errorf("chain name must not be empty")
 	}
-	c := &Chain{
-		name:       name,
-		trackFlows: true,
-	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("chain option must not be nil")
-		}
-		if err := opt(c); err != nil {
-			return nil, err
+	for _, t := range cfg.Transformers {
+		if t == nil {
+			return nil, fmt.Errorf("chain %q: transformer must not be nil", cfg.Name)
 		}
 	}
-	return c, nil
+	return &Chain{
+		name:         cfg.Name,
+		trackFlows:   !cfg.DisableFlowTracking,
+		transformers: slices.Clone(cfg.Transformers),
+		output:       cfg.Output,
+	}, nil
 }
 
 // Name returns the Chain's unique identifier.

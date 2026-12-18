@@ -2,6 +2,7 @@ package filter_test
 
 import (
 	"context"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -12,11 +13,23 @@ import (
 )
 
 func TestFilterTransformerProcess(t *testing.T) {
-	f, err := filter.New(
-		filter.WithFilterName("udp-guard"),
-		filter.WithDefaultAction(filter.Accept),
-		filter.WithTrace(true),
-	)
+	dropBad, err := filter.NewRule(filter.RuleConfig{
+		Name:    "drop-bad",
+		Order:   10,
+		Protos:  []proto.Proto{proto.UDP},
+		Payload: "forbidden",
+		Action:  filter.Drop,
+	})
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+
+	f, err := filter.New(filter.Config{
+		Name:          "udp-guard",
+		DefaultAction: filter.Accept,
+		Trace:         true,
+		Rules:         []*filter.Rule{dropBad},
+	})
 	if err != nil {
 		t.Fatalf("filter.New: %v", err)
 	}
@@ -24,27 +37,13 @@ func TestFilterTransformerProcess(t *testing.T) {
 		t.Fatalf("Name() = %q; want udp-guard", f.Name())
 	}
 
-	dropBad, err := filter.NewRule(
-		filter.WithName("drop-bad"),
-		filter.WithOrder(10),
-		filter.WithProto(proto.UDP),
-		filter.WithPayload("forbidden"),
-		filter.WithAction(filter.Drop),
-	)
-	if err != nil {
-		t.Fatalf("NewRule: %v", err)
+	allowedPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:1234"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:5000"),
+		Payload: []byte("hello"),
+		Size:    5,
 	}
-	if err := f.AddRule(dropBad); err != nil {
-		t.Fatalf("AddRule: %v", err)
-	}
-
-	allowedPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:1234"),
-		packet.WithDstAddrPort("10.0.0.2:5000"),
-		packet.WithPayload([]byte("hello")),
-		packet.WithSize(5),
-	)
 	outPkt, act, err := f.Process(context.Background(), allowedPkt)
 	if err != nil {
 		t.Fatalf("Process allowed: %v", err)
@@ -61,13 +60,13 @@ func TestFilterTransformerProcess(t *testing.T) {
 		t.Fatalf("unexpected trace: %#v", traceVal)
 	}
 
-	blockedPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:1234"),
-		packet.WithDstAddrPort("10.0.0.2:5000"),
-		packet.WithPayload([]byte("this is forbidden")),
-		packet.WithSize(17),
-	)
+	blockedPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:1234"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:5000"),
+		Payload: []byte("this is forbidden"),
+		Size:    17,
+	}
 	outPkt, act, err = f.Process(context.Background(), blockedPkt)
 	if err != nil {
 		t.Fatalf("Process blocked: %v", err)
@@ -81,46 +80,44 @@ func TestFilterTransformerProcess(t *testing.T) {
 }
 
 func TestFilterDefaultDrop(t *testing.T) {
-	f, err := filter.New(filter.WithDefaultAction(filter.Drop))
+	allowPort, _ := filter.NewRule(filter.RuleConfig{
+		DstPorts: []uint16{53},
+		Action:   filter.Accept,
+	})
+	f, err := filter.New(filter.Config{
+		DefaultAction: filter.Drop,
+		Rules:         []*filter.Rule{allowPort},
+	})
 	if err != nil {
 		t.Fatalf("filter.New: %v", err)
 	}
-	allowPort, _ := filter.NewRule(
-		filter.WithDstPort(53),
-		filter.WithAction(filter.Accept),
-	)
-	_ = f.AddRule(allowPort)
 
-	dnsPkt, _ := packet.New(packet.WithProto(proto.UDP), packet.WithDstPort(53))
+	dnsPkt := &packet.Packet{Proto: proto.UDP, Dst: netip.AddrPortFrom(netip.Addr{}, 53)}
 	if _, act, err := f.Process(context.Background(), dnsPkt); err != nil || act != module.Continue {
 		t.Fatalf("dns packet = (%v, %v); want (Continue, nil)", act, err)
 	}
 
-	otherPkt, _ := packet.New(packet.WithProto(proto.UDP), packet.WithDstPort(8080))
+	otherPkt := &packet.Packet{Proto: proto.UDP, Dst: netip.AddrPortFrom(netip.Addr{}, 8080)}
 	if _, act, err := f.Process(context.Background(), otherPkt); err != nil || act != module.Drop {
 		t.Fatalf("other packet = (%v, %v); want (Drop, nil)", act, err)
 	}
 }
 
 func TestFilterConcurrentProcess(t *testing.T) {
-	f, err := filter.New()
+	rule, _ := filter.NewRule(filter.RuleConfig{
+		Protos: []proto.Proto{proto.UDP},
+		Action: filter.Accept,
+	})
+	f, err := filter.New(filter.Config{Rules: []*filter.Rule{rule}})
 	if err != nil {
 		t.Fatalf("filter.New: %v", err)
 	}
-	rule, _ := filter.NewRule(
-		filter.WithProto(proto.UDP),
-		filter.WithAction(filter.Accept),
-	)
-	_ = f.AddRule(rule)
 
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
 			for range 100 {
-				pkt, _ := packet.New(
-					packet.WithProto(proto.UDP),
-					packet.WithSize(10),
-				)
+				pkt := &packet.Packet{Proto: proto.UDP, Size: 10}
 				if _, act, err := f.Process(context.Background(), pkt); err != nil || act != module.Continue {
 					t.Errorf("concurrent Process failed: act=%v err=%v", act, err)
 				}
@@ -135,33 +132,34 @@ func TestFilterConcurrentProcess(t *testing.T) {
 }
 
 func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
-	f, err := filter.New(filter.WithDefaultAction(filter.Accept))
+	r1, _ := filter.NewRule(filter.RuleConfig{
+		Protos:   []proto.Proto{proto.TCP},
+		DstPorts: []uint16{443},
+		Action:   filter.Drop,
+	})
+	r2, _ := filter.NewRule(filter.RuleConfig{
+		Protos:   []proto.Proto{proto.UDP},
+		DstPorts: []uint16{53},
+		Action:   filter.Accept,
+	})
+	f, err := filter.New(filter.Config{
+		DefaultAction: filter.Accept,
+		Rules:         []*filter.Rule{r1, r2},
+	})
 	if err != nil {
 		t.Fatalf("filter.New: %v", err)
 	}
-	r1, _ := filter.NewRule(
-		filter.WithProto(proto.TCP),
-		filter.WithDstPort(443),
-		filter.WithAction(filter.Drop),
-	)
-	r2, _ := filter.NewRule(
-		filter.WithProto(proto.UDP),
-		filter.WithDstPort(53),
-		filter.WithAction(filter.Accept),
-	)
-	_ = f.AddRule(r1)
-	_ = f.AddRule(r2)
 
 	if _, act, err := f.Process(context.Background(), nil); err == nil || act != module.Drop {
 		t.Fatalf("nil packet = (%v, %v); want (Drop, error)", act, err)
 	}
 
-	pkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:12345"),
-		packet.WithDstAddrPort("10.0.0.2:53"),
-		packet.WithSize(42),
-	)
+	pkt := &packet.Packet{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:12345"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+		Size:  42,
+	}
 
 	ctx := context.Background()
 	allocs := testing.AllocsPerRun(200, func() {

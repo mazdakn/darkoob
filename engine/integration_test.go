@@ -9,6 +9,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -23,44 +24,43 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 	defer func() { _ = sink.Close() }()
 
 	// Build darkoob pipeline: udpserver -> filter -> udpclient.
-	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.WithRemoteAddr(sink.LocalAddr().String()))
+	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
 
-	pktFilter, err := filter.New(
-		filter.WithFilterName("ingress-filter"),
-		filter.WithDefaultAction(filter.Accept),
-	)
-	if err != nil {
-		t.Fatalf("filter.New: %v", err)
-	}
-	dropRule, err := filter.NewRule(
-		filter.WithName("drop-secret"),
-		filter.WithProto(proto.UDP),
-		filter.WithPayload("BLOCK"),
-		filter.WithAction(filter.Drop),
-	)
+	dropRule, err := filter.NewRule(filter.RuleConfig{
+		Name:    "drop-secret",
+		Protos:  []proto.Proto{proto.UDP},
+		Payload: "BLOCK",
+		Action:  filter.Drop,
+	})
 	if err != nil {
 		t.Fatalf("NewRule: %v", err)
 	}
-	if err := pktFilter.AddRule(dropRule); err != nil {
-		t.Fatalf("AddRule: %v", err)
+	pktFilter, err := filter.New(filter.Config{
+		Name:          "ingress-filter",
+		DefaultAction: filter.Accept,
+		Rules:         []*filter.Rule{dropRule},
+	})
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
 	}
 
-	fwdChain, err := engine.NewChain("forward",
-		engine.WithTransformers(pktFilter),
-		engine.WithOutput(cli),
-	)
+	fwdChain, err := engine.NewChain(engine.ChainConfig{
+		Name:         "forward",
+		Transformers: []module.Transformer{pktFilter},
+		Output:       cli,
+	})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(fwdChain); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -131,11 +131,11 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.WithRemoteAddr(sink.LocalAddr().String()))
+	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
@@ -143,16 +143,19 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 	tapCh := make(chan string, 4)
 	tapOut := &chanOutput{name: "tap", ch: tapCh}
 
-	fo, err := engine.NewFanOut("udp-tee", engine.WithBranches(cli, tapOut))
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:     "udp-tee",
+		Branches: []module.Output{cli, tapOut},
+	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
-	ch, err := engine.NewChain("ingress", engine.WithOutput(fo))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "ingress", Output: fo})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(srv, "ingress")
 

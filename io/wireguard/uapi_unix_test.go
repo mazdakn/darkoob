@@ -15,7 +15,7 @@ func TestUAPIServerTracksAndClosesIdleConnsBeforeDeviceClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}
-	tun, err := New(WithPrivateKey(priv), WithListenPort(0))
+	tun, err := New(Config{PrivateKey: priv, ListenPort: 0})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

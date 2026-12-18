@@ -89,210 +89,170 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	return true
 }
 
-func addToSet[S comparable](slot *S, newSet func() S, add func(S) error) error {
-	var zero S
-	if *slot == zero {
-		s := newSet()
-		if err := add(s); err != nil {
-			return err
+// RuleConfig configures a firewall Rule. All specified criteria are ANDed
+// together; multiple values within a slice are ORed.
+type RuleConfig struct {
+	Name            string
+	Order           uint64
+	Action          Action
+	Protos          []proto.Proto
+	NotProtos       []proto.Proto
+	SrcPorts        []uint16
+	NotSrcPorts     []uint16
+	DstPorts        []uint16
+	NotDstPorts     []uint16
+	SrcNets         []string
+	NotSrcNets      []string
+	DstNets         []string
+	NotDstNets      []string
+	SrcAddrPorts    []string
+	NotSrcAddrPorts []string
+	DstAddrPorts    []string
+	NotDstAddrPorts []string
+	SrcIfaces       []string
+	NotSrcIfaces    []string
+	DstIfaces       []string
+	NotDstIfaces    []string
+	States          []flow.State
+	NotStates       []flow.State
+	Directions      []flow.Direction
+	NotDirections   []flow.Direction
+	Payload         string
+}
+
+func buildEndpoint(ports []uint16, nets, addrPorts, ifaces []string) (*endpointFilter, error) {
+	if len(ports) == 0 && len(nets) == 0 && len(addrPorts) == 0 && len(ifaces) == 0 {
+		return nil, nil
+	}
+	ef := &endpointFilter{}
+	if len(ports) > 0 {
+		ps := set.NewPortSet()
+		for _, p := range ports {
+			if err := ps.Add(p); err != nil {
+				return nil, err
+			}
 		}
-		*slot = s
-		return nil
+		ef.ports = ps
 	}
-	return add(*slot)
-}
-
-type RuleOption func(*Rule) error
-
-func (r *Rule) endpoint(dst, negate bool) *endpointFilter {
-	var slot **endpointFilter
-	switch {
-	case !dst && !negate:
-		slot = &r.src
-	case !dst && negate:
-		slot = &r.notSrc
-	case dst && !negate:
-		slot = &r.dst
-	default:
-		slot = &r.notDst
-	}
-	if *slot == nil {
-		*slot = &endpointFilter{}
-	}
-	return *slot
-}
-
-func WithAction(action Action) RuleOption {
-	return func(r *Rule) error {
-		if err := action.Validate(); err != nil {
-			return err
+	if len(nets) > 0 {
+		ips := set.NewIPSet()
+		for _, cidr := range nets {
+			if err := ips.Add(cidr); err != nil {
+				return nil, err
+			}
 		}
-		r.Action = action
-		return nil
+		ef.ips = ips
 	}
-}
-
-func WithName(name string) RuleOption {
-	return func(r *Rule) error {
-		if name == "" {
-			return fmt.Errorf("rule name must not be empty")
+	if len(addrPorts) > 0 {
+		apSet := set.NewIPPortSet()
+		for _, ap := range addrPorts {
+			if err := apSet.Add(ap); err != nil {
+				return nil, err
+			}
 		}
-		r.Name = name
-		return nil
+		ef.ipPorts = apSet
 	}
-}
-
-func WithPayload(pattern string) RuleOption {
-	return func(r *Rule) error {
-		re, err := regexp.Compile(pattern)
-		if err != nil {
-			return fmt.Errorf("invalid payload regex %q: %w", pattern, err)
+	if len(ifaces) > 0 {
+		ifSet := set.NewIfaceSet()
+		for _, iface := range ifaces {
+			if err := ifSet.Add(iface); err != nil {
+				return nil, err
+			}
 		}
-		r.payload = re
-		return nil
+		ef.ifaces = ifSet
 	}
+	return ef, nil
 }
 
-func WithOrder(order uint64) RuleOption {
-	return func(r *Rule) error {
-		r.Order = order
-		return nil
+func buildProtoSet(protos []proto.Proto) (*set.ProtoSet, error) {
+	if len(protos) == 0 {
+		return nil, nil
 	}
-}
-
-// Protocol options.
-
-func withProto(p proto.Proto, negate bool) RuleOption {
-	return func(r *Rule) error {
-		slot := &r.protos
-		if negate {
-			slot = &r.notProtos
+	ps := set.NewProtoSet()
+	for _, p := range protos {
+		if err := ps.Add(p); err != nil {
+			return nil, fmt.Errorf("invalid protocol %v", p)
 		}
-		if err := addToSet(slot, set.NewProtoSet, func(s *set.ProtoSet) error { return s.Add(p) }); err != nil {
-			return fmt.Errorf("invalid protocol %v", p)
-		}
-		return nil
 	}
+	return ps, nil
 }
 
-func WithProto(p proto.Proto) RuleOption {
-	return withProto(p, false)
-}
-
-func WithNotProto(p proto.Proto) RuleOption {
-	return withProto(p, true)
-}
-
-// Source and destination port options.
-
-func withPort(port uint16, dst, negate bool) RuleOption {
-	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ports, set.NewPortSet, func(s *set.PortSet) error { return s.Add(port) })
-	}
-}
-
-func WithSrcPort(port uint16) RuleOption    { return withPort(port, false, false) }
-func WithNotSrcPort(port uint16) RuleOption { return withPort(port, false, true) }
-func WithDstPort(port uint16) RuleOption    { return withPort(port, true, false) }
-func WithNotDstPort(port uint16) RuleOption { return withPort(port, true, true) }
-
-// Source and destination address options.
-
-func withNet(cidr string, dst, negate bool) RuleOption {
-	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ips, set.NewIPSet, func(s *set.IPSet) error { return s.Add(cidr) })
-	}
-}
-
-func WithSrcNet(cidr string) RuleOption    { return withNet(cidr, false, false) }
-func WithNotSrcNet(cidr string) RuleOption { return withNet(cidr, false, true) }
-func WithDstNet(cidr string) RuleOption    { return withNet(cidr, true, false) }
-func WithNotDstNet(cidr string) RuleOption { return withNet(cidr, true, true) }
-
-// Source and destination address:port options.
-
-func withAddrPort(addrPort string, dst, negate bool) RuleOption {
-	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ipPorts, set.NewIPPortSet, func(s *set.IPPortSet) error { return s.Add(addrPort) })
-	}
-}
-
-func WithSrcAddrPort(addrPort string) RuleOption    { return withAddrPort(addrPort, false, false) }
-func WithNotSrcAddrPort(addrPort string) RuleOption { return withAddrPort(addrPort, false, true) }
-func WithDstAddrPort(addrPort string) RuleOption    { return withAddrPort(addrPort, true, false) }
-func WithNotDstAddrPort(addrPort string) RuleOption { return withAddrPort(addrPort, true, true) }
-
-// Source and destination interface options.
-
-func withIface(iface string, dst, negate bool) RuleOption {
-	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ifaces, set.NewIfaceSet, func(s *set.IfaceSet) error { return s.Add(iface) })
-	}
-}
-
-func WithSrcIface(iface string) RuleOption    { return withIface(iface, false, false) }
-func WithNotSrcIface(iface string) RuleOption { return withIface(iface, false, true) }
-func WithDstIface(iface string) RuleOption    { return withIface(iface, true, false) }
-func WithNotDstIface(iface string) RuleOption { return withIface(iface, true, true) }
-
-// Flow state and direction options (require pipeline flow tracking).
-
-func withFlowState(s flow.State, negate bool) RuleOption {
-	return func(r *Rule) error {
+func buildStateMask(states []flow.State) (uint8, error) {
+	var mask uint8
+	for _, s := range states {
 		if s > flow.StateClosed {
-			return fmt.Errorf("invalid flow state %v", s)
+			return 0, fmt.Errorf("invalid flow state %v", s)
 		}
-		bit := uint8(1 << uint(s))
-		if negate {
-			r.notStates |= bit
-		} else {
-			r.states |= bit
-		}
-		return nil
+		mask |= uint8(1 << uint(s))
 	}
+	return mask, nil
 }
 
-// WithState matches tracked packets whose Flow is currently in state s.
-// Multiple WithState options match if the flow is in any of the listed states.
-// Packets with a nil Flow do not match.
-func WithState(s flow.State) RuleOption { return withFlowState(s, false) }
-
-// WithNotState rejects tracked packets whose Flow is in state s.
-func WithNotState(s flow.State) RuleOption { return withFlowState(s, true) }
-
-func withFlowDirection(d flow.Direction, negate bool) RuleOption {
-	return func(r *Rule) error {
+func buildDirMask(dirs []flow.Direction) (uint8, error) {
+	var mask uint8
+	for _, d := range dirs {
 		if d > flow.DirReverse {
-			return fmt.Errorf("invalid flow direction %v", d)
+			return 0, fmt.Errorf("invalid flow direction %v", d)
 		}
-		bit := uint8(1 << uint(d))
-		if negate {
-			r.notDirs |= bit
-		} else {
-			r.dirs |= bit
-		}
-		return nil
+		mask |= uint8(1 << uint(d))
 	}
+	return mask, nil
 }
 
-// WithDirection matches tracked packets travelling in flow direction d.
-// Packets with a nil Flow do not match.
-func WithDirection(d flow.Direction) RuleOption { return withFlowDirection(d, false) }
-
-// WithNotDirection rejects tracked packets travelling in flow direction d.
-func WithNotDirection(d flow.Direction) RuleOption { return withFlowDirection(d, true) }
-
-func NewRule(opts ...RuleOption) (*Rule, error) {
-	var r Rule
-	for _, o := range opts {
-		if o == nil {
-			return nil, fmt.Errorf("rule option must not be nil")
-		}
-		if err := o(&r); err != nil {
+// NewRule constructs a Rule from cfg.
+func NewRule(cfg RuleConfig) (*Rule, error) {
+	if cfg.Action != Undecided {
+		if err := cfg.Action.Validate(); err != nil {
 			return nil, err
 		}
 	}
-	return &r, nil
+
+	r := &Rule{
+		Name:   cfg.Name,
+		Order:  cfg.Order,
+		Action: cfg.Action,
+	}
+
+	if cfg.Payload != "" {
+		re, err := regexp.Compile(cfg.Payload)
+		if err != nil {
+			return nil, fmt.Errorf("invalid payload regex %q: %w", cfg.Payload, err)
+		}
+		r.payload = re
+	}
+
+	var err error
+	if r.protos, err = buildProtoSet(cfg.Protos); err != nil {
+		return nil, err
+	}
+	if r.notProtos, err = buildProtoSet(cfg.NotProtos); err != nil {
+		return nil, err
+	}
+	if r.src, err = buildEndpoint(cfg.SrcPorts, cfg.SrcNets, cfg.SrcAddrPorts, cfg.SrcIfaces); err != nil {
+		return nil, err
+	}
+	if r.notSrc, err = buildEndpoint(cfg.NotSrcPorts, cfg.NotSrcNets, cfg.NotSrcAddrPorts, cfg.NotSrcIfaces); err != nil {
+		return nil, err
+	}
+	if r.dst, err = buildEndpoint(cfg.DstPorts, cfg.DstNets, cfg.DstAddrPorts, cfg.DstIfaces); err != nil {
+		return nil, err
+	}
+	if r.notDst, err = buildEndpoint(cfg.NotDstPorts, cfg.NotDstNets, cfg.NotDstAddrPorts, cfg.NotDstIfaces); err != nil {
+		return nil, err
+	}
+	if r.states, err = buildStateMask(cfg.States); err != nil {
+		return nil, err
+	}
+	if r.notStates, err = buildStateMask(cfg.NotStates); err != nil {
+		return nil, err
+	}
+	if r.dirs, err = buildDirMask(cfg.Directions); err != nil {
+		return nil, err
+	}
+	if r.notDirs, err = buildDirMask(cfg.NotDirections); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 type Rule struct {

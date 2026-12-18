@@ -12,6 +12,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -66,76 +67,78 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	if err != nil {
 		return err
 	}
-	flt, err := filter.New(
-		filter.WithFilterName("forward-filter"),
-		filter.WithDefaultAction(defAct),
-	)
-	if err != nil {
-		return err
-	}
-
-	var srcOpts []filter.RuleOption
+	var rules []*filter.Rule
+	var srcNets []string
 	for _, raw := range cfg.dropSrc {
 		if cidr := strings.TrimSpace(raw); cidr != "" {
-			srcOpts = append(srcOpts, filter.WithSrcNet(cidr))
+			srcNets = append(srcNets, cidr)
 		}
 	}
-	if len(srcOpts) > 0 {
-		ruleOpts := append([]filter.RuleOption{
-			filter.WithName("drop-src"),
-			filter.WithOrder(10),
-			filter.WithAction(filter.Drop),
-		}, srcOpts...)
-		r, err := filter.NewRule(ruleOpts...)
+	if len(srcNets) > 0 {
+		r, err := filter.NewRule(filter.RuleConfig{
+			Name:    "drop-src",
+			Order:   10,
+			Action:  filter.Drop,
+			SrcNets: srcNets,
+		})
 		if err != nil {
 			return err
 		}
-		if err := flt.AddRule(r); err != nil {
-			return err
-		}
+		rules = append(rules, r)
 	}
 	for i, pattern := range cfg.dropPayload {
 		if pattern == "" {
 			continue
 		}
-		r, err := filter.NewRule(
-			filter.WithName(fmt.Sprintf("drop-payload-%d", i+1)),
-			filter.WithOrder(uint64(20+i)),
-			filter.WithAction(filter.Drop),
-			filter.WithPayload(pattern),
-		)
+		r, err := filter.NewRule(filter.RuleConfig{
+			Name:    fmt.Sprintf("drop-payload-%d", i+1),
+			Order:   uint64(20 + i),
+			Action:  filter.Drop,
+			Payload: pattern,
+		})
 		if err != nil {
 			return err
 		}
-		if err := flt.AddRule(r); err != nil {
-			return err
-		}
+		rules = append(rules, r)
 	}
 
-	srv, err := udpserver.New(
-		udpserver.WithName("udp-in"),
-		udpserver.WithListenAddr(cfg.listenAddr),
-		udpserver.WithLogger(logger),
-	)
+	flt, err := filter.New(filter.Config{
+		Name:          "forward-filter",
+		DefaultAction: defAct,
+		Rules:         rules,
+	})
+	if err != nil {
+		return err
+	}
+
+	srv, err := udpserver.New(udpserver.Config{
+		Name:       "udp-in",
+		ListenAddr: cfg.listenAddr,
+		Logger:     logger,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = srv.Close() }()
 
-	cli, err := udpclient.New(
-		udpclient.WithName("udp-out"),
-		udpclient.WithRemoteAddr(cfg.remoteAddr),
-		udpclient.WithBidirectional(cfg.bidirectional),
-		udpclient.WithSessionTimeout(cfg.sessionTimeout),
-		udpclient.WithLogger(logger),
-	)
+	cli, err := udpclient.New(udpclient.Config{
+		Name:           "udp-out",
+		RemoteAddr:     cfg.remoteAddr,
+		Bidirectional:  cfg.bidirectional,
+		SessionTimeout: cfg.sessionTimeout,
+		Logger:         logger,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = cli.Close() }()
 
-	eng := engine.New(engine.WithLogger(logger))
-	fwd, err := engine.NewChain("forward", engine.WithTransformers(flt), engine.WithOutput(cli))
+	eng := engine.New(engine.Config{Logger: logger})
+	fwd, err := engine.NewChain(engine.ChainConfig{
+		Name:         "forward",
+		Transformers: []module.Transformer{flt},
+		Output:       cli,
+	})
 	if err != nil {
 		return err
 	}
@@ -147,7 +150,10 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	}
 
 	if cfg.bidirectional {
-		rev, err := engine.NewChain("reverse", engine.WithOutput(srv.ReplyOutput()))
+		rev, err := engine.NewChain(engine.ChainConfig{
+			Name:   "reverse",
+			Output: srv.ReplyOutput(),
+		})
 		if err != nil {
 			return err
 		}

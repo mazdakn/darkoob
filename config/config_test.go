@@ -54,13 +54,13 @@ chain("forward", input = edge, transforms = [flt], output = fwd)
 chain("reverse", input = up.reply, output = edge.reply)
 `
 	var printed []string
-	res, err := config.Load("proxy.star", script,
-		config.WithVars(map[string]string{
+	res, err := config.Load("proxy.star", script, config.LoadConfig{
+		Vars: map[string]string{
 			"remote": upstream.LocalAddr().String(),
 			"pcap":   pcapPath,
-		}),
-		config.WithPrint(func(msg string) { printed = append(printed, msg) }),
-	)
+		},
+		Print: func(msg string) { printed = append(printed, msg) },
+	})
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -141,7 +141,7 @@ chain("forward", input = edge, output = dispatch)
 chain("reverse", inputs = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
 `, addrA, addrB)
 
-	res, err := config.Load("route.star", script)
+	res, err := config.Load("route.star", script, config.LoadConfig{})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -230,9 +230,11 @@ chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
 	}
 
 	unusedFile := filepath.Join(dir, "must-not-exist.bin")
-	res, err := config.LoadFile(pipelinePath, config.WithVars(map[string]string{
-		"unused_path": unusedFile,
-	}))
+	res, err := config.LoadFile(pipelinePath, config.LoadConfig{
+		Vars: map[string]string{
+			"unused_path": unusedFile,
+		},
+	})
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}
@@ -302,7 +304,7 @@ chain("ingress", input = wg.reply, output = t.reply)
 chain("capture", input = cap, output = out)
 `, nonExistent)
 
-	if err := config.Validate("wg_dry.star", script); err != nil {
+	if err := config.Validate("wg_dry.star", script, config.LoadConfig{}); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
 	if _, err := os.Stat(nonExistent); !os.IsNotExist(err) {
@@ -328,7 +330,7 @@ out = io.pcap("dump", path = %q, link_type = 101)
 chain("ingress", input = wg.reply, output = out)
 `, pcapPath)
 
-	res, err := config.Load("wg_build.star", wgScript)
+	res, err := config.Load("wg_build.star", wgScript, config.LoadConfig{})
 	if err != nil {
 		t.Fatalf("Load wg: %v", err)
 	}
@@ -417,7 +419,7 @@ chain("c", input = srv, transforms = [tx])
 
 	for _, tc := range badScripts {
 		t.Run(tc.name, func(t *testing.T) {
-			err := config.Validate(tc.name+".star", tc.script)
+			err := config.Validate(tc.name+".star", tc.script, config.LoadConfig{})
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -451,7 +453,7 @@ srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv, transforms = [tx])
 `, badFile)
 		_ = os.WriteFile(p, []byte(src), 0o600)
-		if err := config.ValidateFile(p); err == nil {
+		if err := config.ValidateFile(p, config.LoadConfig{}); err == nil {
 			t.Errorf("expected sandbox error for file=%q", badFile)
 		}
 	}
@@ -462,15 +464,15 @@ tx = transform.starlark("tx", file = "alias.star")
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv, transforms = [tx])
 `), 0o600)
-	if err := config.ValidateFile(okPath); err != nil {
+	if err := config.ValidateFile(okPath, config.LoadConfig{}); err != nil {
 		t.Fatalf("internal symlink should succeed, got: %v", err)
 	}
 
-	// MaxSteps option bounds.
+	// MaxSteps upper bound.
 	if err := config.Validate("steps.star", `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv)
-`, config.WithMaxSteps(0)); err == nil {
-		t.Fatal("expected error for WithMaxSteps(0)")
+`, config.LoadConfig{MaxSteps: 10_000_001}); err == nil {
+		t.Fatal("expected error for MaxSteps exceeding upper limit")
 	}
 }

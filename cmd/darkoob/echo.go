@@ -8,6 +8,7 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
@@ -43,27 +44,27 @@ func runEcho(ctx context.Context, cfg echoConfig) error {
 		return err
 	}
 
-	srv, err := udpserver.New(
-		udpserver.WithName("udp-in"),
-		udpserver.WithListenAddr(cfg.listenAddr),
-		udpserver.WithLogger(logger),
-	)
+	srv, err := udpserver.New(udpserver.Config{
+		Name:       "udp-in",
+		ListenAddr: cfg.listenAddr,
+		Logger:     logger,
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = srv.Close() }()
 
-	echoOpts := []echo.Option{echo.WithName("echo")}
-	if cfg.prefix != "" {
-		echoOpts = append(echoOpts, echo.WithPrefix([]byte(cfg.prefix)))
-	}
-	tx, err := echo.New(echoOpts...)
-	if err != nil {
-		return err
-	}
+	tx := echo.New(echo.Config{
+		Name:   "echo",
+		Prefix: []byte(cfg.prefix),
+	})
 
-	eng := engine.New(engine.WithLogger(logger))
-	ch, err := engine.NewChain("echo", engine.WithTransformers(tx), engine.WithOutput(srv.ReplyOutput()))
+	eng := engine.New(engine.Config{Logger: logger})
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "echo",
+		Transformers: []module.Transformer{tx},
+		Output:       srv.ReplyOutput(),
+	})
 	if err != nil {
 		return err
 	}

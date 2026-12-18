@@ -12,6 +12,7 @@ import (
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/module"
 )
 
 func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
@@ -21,31 +22,34 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	srv, err := udpserver.New(udpserver.WithListenAddr("127.0.0.1:0"))
+	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("udpserver.New: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.WithRemoteAddr(sink.LocalAddr().String()))
+	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
 
 	pcapPath := filepath.Join(t.TempDir(), "tap.pcap")
-	pcapOut, err := pcap.New(pcap.WithPath(pcapPath), pcap.WithSync(true))
+	pcapOut, err := pcap.New(pcap.Config{Path: pcapPath, Sync: true})
 	if err != nil {
 		t.Fatalf("pcap.New: %v", err)
 	}
 
-	fo, err := engine.NewFanOut("tap-fanout", engine.WithBranches(cli, pcapOut))
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:     "tap-fanout",
+		Branches: []module.Output{cli, pcapOut},
+	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
-	fwd, err := engine.NewChain("forward", engine.WithOutput(fo))
+	fwd, err := engine.NewChain(engine.ChainConfig{Name: "forward", Output: fo})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(fwd); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}

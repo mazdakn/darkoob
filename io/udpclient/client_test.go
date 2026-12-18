@@ -19,10 +19,10 @@ func TestClientStatelessForward(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	client, err := udpclient.New(
-		udpclient.WithName("out-udp"),
-		udpclient.WithRemoteAddr(sink.LocalAddr().String()),
-	)
+	client, err := udpclient.New(udpclient.Config{
+		Name:       "out-udp",
+		RemoteAddr: sink.LocalAddr().String(),
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
@@ -32,11 +32,11 @@ func TestClientStatelessForward(t *testing.T) {
 		t.Fatalf("Name() = %q; want out-udp", client.Name())
 	}
 
-	pkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithPayload([]byte("hello-udp")),
-		packet.WithSize(9),
-	)
+	pkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Payload: []byte("hello-udp"),
+		Size:    9,
+	}
 	if err := client.Write(context.Background(), pkt); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -71,11 +71,11 @@ func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
 		}
 	}()
 
-	client, err := udpclient.New(
-		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
-		udpclient.WithBidirectional(true),
-		udpclient.WithSessionTimeout(80*time.Millisecond),
-	)
+	client, err := udpclient.New(udpclient.Config{
+		RemoteAddr:     upstream.LocalAddr().String(),
+		Bidirectional:  true,
+		SessionTimeout: 80 * time.Millisecond,
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
@@ -142,17 +142,14 @@ func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
 }
 
 func TestClientValidation(t *testing.T) {
-	if _, err := udpclient.New(); err == nil {
+	if _, err := udpclient.New(udpclient.Config{}); err == nil {
 		t.Error("New() without remote addr or UsePacketDst expected error")
 	}
-	if _, err := udpclient.New(udpclient.WithSessionTimeout(0)); err == nil {
-		t.Error("WithSessionTimeout(0) expected error")
+	if _, err := udpclient.New(udpclient.Config{RemoteAddr: "127.0.0.1:9000", SessionTimeout: -time.Second}); err == nil {
+		t.Error("negative SessionTimeout expected error")
 	}
-	if _, err := udpclient.New(udpclient.WithName("")); err == nil {
-		t.Error("WithName empty expected error")
-	}
-	if _, err := udpclient.New(udpclient.WithMaxSessions(-1)); err == nil {
-		t.Error("WithMaxSessions(-1) expected error")
+	if _, err := udpclient.New(udpclient.Config{RemoteAddr: "127.0.0.1:9000", MaxSessions: -2}); err == nil {
+		t.Error("MaxSessions(-2) expected error")
 	}
 }
 
@@ -178,13 +175,13 @@ func TestClientMaxSessionsAndReapUnblocksFullReplies(t *testing.T) {
 		}
 	}()
 
-	client, err := udpclient.New(
-		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
-		udpclient.WithBidirectional(true),
-		udpclient.WithSessionTimeout(60*time.Millisecond),
-		udpclient.WithReplyBufferSize(1),
-		udpclient.WithMaxSessions(2),
-	)
+	client, err := udpclient.New(udpclient.Config{
+		RemoteAddr:      upstream.LocalAddr().String(),
+		Bidirectional:   true,
+		SessionTimeout:  60 * time.Millisecond,
+		ReplyBufferSize: 1,
+		MaxSessions:     2,
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
@@ -256,12 +253,12 @@ func TestClientReapsSessionsWithoutReplyInputAndEvictsOnDemand(t *testing.T) {
 	defer func() { _ = upstream.Close() }()
 
 	// Bidirectional client WITHOUT starting ReplyInput().Run().
-	client, err := udpclient.New(
-		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
-		udpclient.WithBidirectional(true),
-		udpclient.WithSessionTimeout(60*time.Millisecond),
-		udpclient.WithMaxSessions(1),
-	)
+	client, err := udpclient.New(udpclient.Config{
+		RemoteAddr:     upstream.LocalAddr().String(),
+		Bidirectional:  true,
+		SessionTimeout: 60 * time.Millisecond,
+		MaxSessions:    1,
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}
@@ -313,10 +310,10 @@ func TestClientDropsSpoofedUpstreamReplies(t *testing.T) {
 	}
 	defer func() { _ = spoofer.Close() }()
 
-	client, err := udpclient.New(
-		udpclient.WithRemoteAddr(upstream.LocalAddr().String()),
-		udpclient.WithBidirectional(true),
-	)
+	client, err := udpclient.New(udpclient.Config{
+		RemoteAddr:    upstream.LocalAddr().String(),
+		Bidirectional: true,
+	})
 	if err != nil {
 		t.Fatalf("udpclient.New: %v", err)
 	}

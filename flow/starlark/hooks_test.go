@@ -56,19 +56,19 @@ def on_expire(ev):
 		t.Fatalf("OnExpire: %v", err)
 	}
 
-	tbl, err := flow.NewTable(
-		flow.WithUDPTimeout(50*time.Millisecond),
-		flow.WithOnCreate(onCreate),
-		flow.WithOnEstablished(onEstablished),
-		flow.WithOnExpire(func(ctx context.Context, ev flow.ExpireEvent) error {
+	tbl, err := flow.NewTable(flow.TableConfig{
+		UDPTimeout:    50 * time.Millisecond,
+		OnCreate:      []flow.CreateHook{onCreate},
+		OnEstablished: []flow.EstablishedHook{onEstablished},
+		OnExpire: []flow.ExpireHook{func(ctx context.Context, ev flow.ExpireEvent) error {
 			if err := onExpire(ctx, ev); err != nil {
 				t.Errorf("onExpire: %v", err)
 				return err
 			}
 			expireChecked.Store(true)
 			return nil
-		}),
-	)
+		}},
+	})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}

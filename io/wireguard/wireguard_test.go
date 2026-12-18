@@ -57,14 +57,14 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 	}
 
 	// Start peer B first on an ephemeral loopback port so we know its UDP port.
-	wgB, err := New(
-		WithName("wg-b"),
-		WithPrivateKey(privB),
-		WithPeer(PeerConfig{
+	wgB, err := New(Config{
+		Name:       "wg-b",
+		PrivateKey: privB,
+		Peers: []PeerConfig{{
 			PublicKey:  pubA,
 			AllowedIPs: []string{"10.200.0.1/32"},
-		}),
-	)
+		}},
+	})
 	if err != nil {
 		t.Fatalf("New(wgB): %v", err)
 	}
@@ -74,15 +74,15 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 		t.Fatalf("expected non-zero ephemeral listen port for wgB, got %d", wgB.ListenPort())
 	}
 
-	wgA, err := New(
-		WithName("wg-a"),
-		WithPrivateKey(privA),
-		WithPeer(PeerConfig{
+	wgA, err := New(Config{
+		Name:       "wg-a",
+		PrivateKey: privA,
+		Peers: []PeerConfig{{
 			PublicKey:  pubB,
 			Endpoint:   fmt.Sprintf("127.0.0.1:%d", wgB.ListenPort()),
 			AllowedIPs: []string{"10.200.0.2/32"},
-		}),
-	)
+		}},
+	})
 	if err != nil {
 		t.Fatalf("New(wgA): %v", err)
 	}
@@ -96,11 +96,11 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InputPort(reply): %v", err)
 	}
-	ch, err := engine.NewChain("ingress", engine.WithOutput(sink))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "ingress", Output: sink})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -153,17 +153,21 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 }
 
 func TestTunnelValidation(t *testing.T) {
-	if _, err := New(); err == nil {
+	if _, err := New(Config{}); err == nil {
 		t.Fatal("expected error when private_key is missing")
 	}
-	if _, err := New(WithPrivateKey("not-a-key")); err == nil {
+	if _, err := New(Config{PrivateKey: "not-a-key"}); err == nil {
 		t.Fatal("expected error for invalid private_key")
 	}
-	if _, err := New(WithListenPort(70000)); err == nil {
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	if _, err := New(Config{PrivateKey: priv, ListenPort: 70000}); err == nil {
 		t.Fatal("expected error for invalid listen_port")
 	}
-	if _, err := New(WithMTU(0)); err == nil {
-		t.Fatal("expected error for non-positive MTU")
+	if _, err := New(Config{PrivateKey: priv, MTU: -1}); err == nil {
+		t.Fatal("expected error for negative MTU")
 	}
 }
 
@@ -175,10 +179,10 @@ func TestBuildUAPIConfigAndDroppedReplies(t *testing.T) {
 		t.Fatalf("invalid test hex: %v", err)
 	}
 
-	uapi, err := buildUAPIConfig(config{
-		privateKey: privHex,
-		listenPort: 51820,
-		peers: []PeerConfig{
+	uapi, err := buildUAPIConfig(Config{
+		PrivateKey: privHex,
+		ListenPort: 51820,
+		Peers: []PeerConfig{
 			{
 				PublicKey:           pubHex,
 				PresharedKey:        pskHex,
@@ -223,7 +227,7 @@ func TestQueryUAPISocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}
-	wg, err := New(WithName("wg-uapi"), WithPrivateKey(priv))
+	wg, err := New(Config{Name: "wg-uapi", PrivateKey: priv})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -260,9 +264,9 @@ func TestBuildUAPIConfigRejectsInjectionAndInvalidPeerFields(t *testing.T) {
 	pubHex := strings.Repeat("cd", 32)
 
 	t.Run("valid ipv6 endpoint and cidr accepted", func(t *testing.T) {
-		uapi, err := buildUAPIConfig(config{
-			privateKey: privHex,
-			peers: []PeerConfig{
+		uapi, err := buildUAPIConfig(Config{
+			PrivateKey: privHex,
+			Peers: []PeerConfig{
 				{
 					PublicKey:  pubHex,
 					Endpoint:   "[::1]:51820",
@@ -349,9 +353,9 @@ func TestBuildUAPIConfigRejectsInjectionAndInvalidPeerFields(t *testing.T) {
 
 	for _, tc := range badPeers {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := buildUAPIConfig(config{
-				privateKey: privHex,
-				peers:      []PeerConfig{tc.peer},
+			if _, err := buildUAPIConfig(Config{
+				PrivateKey: privHex,
+				Peers:      []PeerConfig{tc.peer},
 			}); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -385,16 +389,12 @@ func TestUAPIInterfaceValidation(t *testing.T) {
 	}
 
 	for _, bad := range badIfaces {
-		if _, err := New(WithPrivateKey(priv), WithUAPI(bad)); err == nil {
-			t.Errorf("WithUAPI(%q): expected error, got nil", bad)
+		if _, err := New(Config{PrivateKey: priv, UAPI: bad}); err == nil {
+			t.Errorf("UAPI(%q): expected error, got nil", bad)
 		}
 		if _, err := QueryUAPI(bad); err == nil {
 			t.Errorf("QueryUAPI(%q): expected error, got nil", bad)
 		}
-	}
-
-	if _, err := New(WithPrivateKey(priv), WithUAPI("")); err == nil {
-		t.Error("WithUAPI(\"\"): expected error, got nil")
 	}
 }
 
@@ -406,20 +406,24 @@ func TestWireGuardRejectsZeroKeysAndOversizedPackets(t *testing.T) {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}
 
-	if _, err := New(WithPrivateKey(zeroB64)); err == nil {
+	if _, err := New(Config{PrivateKey: zeroB64}); err == nil {
 		t.Error("expected error for all-zero base64 private_key")
 	}
-	if _, err := New(WithPrivateKey(zeroHex)); err == nil {
+	if _, err := New(Config{PrivateKey: zeroHex}); err == nil {
 		t.Error("expected error for all-zero hex private_key")
 	}
-	if _, err := New(WithPrivateKey(priv), WithPeer(PeerConfig{PublicKey: zeroB64})); err == nil {
+	if _, err := New(Config{PrivateKey: priv, Peers: []PeerConfig{{PublicKey: zeroB64}}}); err == nil {
 		t.Error("expected error for all-zero peer public_key")
 	}
 
-	tun, err := New(WithPrivateKey(priv), WithMTU(100), WithPeer(PeerConfig{
-		PublicKey:  pub,
-		AllowedIPs: []string{"10.100.0.0/24"},
-	}))
+	tun, err := New(Config{
+		PrivateKey: priv,
+		MTU:        100,
+		Peers: []PeerConfig{{
+			PublicKey:  pub,
+			AllowedIPs: []string{"10.100.0.0/24"},
+		}},
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -434,5 +438,22 @@ func TestWireGuardRejectsZeroKeysAndOversizedPackets(t *testing.T) {
 	}
 	if err := tun.Write(context.Background(), oversized); err == nil || !strings.Contains(err.Error(), "exceeds MTU") {
 		t.Fatalf("expected exceeds MTU error, got %v", err)
+	}
+}
+
+func TestConfigLogValueRedactsSecrets(t *testing.T) {
+	cfg := Config{
+		Name:       "wg-secret",
+		PrivateKey: "SUPER_SECRET_PRIVATE_KEY",
+		Peers: []PeerConfig{{
+			PublicKey:    "PUBLIC_KEY_OK",
+			PresharedKey: "SUPER_SECRET_PSK",
+		}},
+	}
+	if got := cfg.LogValue().String(); strings.Contains(got, "SUPER_SECRET_PRIVATE_KEY") {
+		t.Fatalf("Config.LogValue leaked PrivateKey: %s", got)
+	}
+	if got := cfg.Peers[0].LogValue().String(); strings.Contains(got, "SUPER_SECRET_PSK") {
+		t.Fatalf("PeerConfig.LogValue leaked PresharedKey: %s", got)
 	}
 }

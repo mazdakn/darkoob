@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -113,19 +114,14 @@ func (c *captureOutput) packets() []*packet.Packet {
 	return slices.Clone(c.pkts)
 }
 
-func makeUDP(t *testing.T, payload string) *packet.Packet {
-	t.Helper()
-	p, err := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("127.0.0.1:1000"),
-		packet.WithDstAddrPort("127.0.0.1:2000"),
-		packet.WithPayload([]byte(payload)),
-		packet.WithSize(uint32(len(payload))),
-	)
-	if err != nil {
-		t.Fatalf("packet.New: %v", err)
+func makeUDP(payload string) *packet.Packet {
+	return &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("127.0.0.1:1000"),
+		Dst:     netip.MustParseAddrPort("127.0.0.1:2000"),
+		Payload: []byte(payload),
+		Size:    uint32(len(payload)),
 	}
-	return p
 }
 
 func TestChainSequentialAndDrop(t *testing.T) {
@@ -146,20 +142,21 @@ func TestChainSequentialAndDrop(t *testing.T) {
 	}}
 
 	out := &captureOutput{name: "sink"}
-	ch, err := engine.NewChain("main",
-		engine.WithTransformers(t1, t2),
-		engine.WithOutput(out),
-	)
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "main",
+		Transformers: []module.Transformer{t1, t2},
+		Output:       out,
+	})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
 	in := &sliceInput{
 		name: "src",
-		pkts: []*packet.Packet{makeUDP(t, "good"), makeUDP(t, "bad"), makeUDP(t, "ok")},
+		pkts: []*packet.Packet{makeUDP("good"), makeUDP("bad"), makeUDP("ok")},
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -213,25 +210,26 @@ func TestFanOutBroadcastClonesAndIsolates(t *testing.T) {
 		},
 	}
 
-	fo, err := engine.NewFanOut("tee",
-		engine.WithBranches(branchA, branchB),
-		engine.WithFanOutBufferSize(8),
-	)
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:       "tee",
+		Branches:   []module.Output{branchA, branchB},
+		BufferSize: 8,
+	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
 
-	ch, err := engine.NewChain("ingress", engine.WithOutput(fo))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "ingress", Output: fo})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
 	pkts := make([]*packet.Packet, 20)
 	for i := range pkts {
-		pkts[i] = makeUDP(t, fmt.Sprintf("pkt-%02d", i))
+		pkts[i] = makeUDP(fmt.Sprintf("pkt-%02d", i))
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -267,9 +265,10 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 	even := &captureOutput{name: "even"}
 	odd := &captureOutput{name: "odd"}
 
-	fo, err := engine.NewFanOut("router",
-		engine.WithBranches(even, odd),
-		engine.WithRouter(func(p *packet.Packet) int {
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:     "router",
+		Branches: []module.Output{even, odd},
+		Router: func(p *packet.Packet) int {
 			switch string(p.Payload) {
 			case "drop":
 				return -1
@@ -278,22 +277,22 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 			default:
 				return 1
 			}
-		}),
-	)
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
 
-	ch, err := engine.NewChain("route-chain", engine.WithOutput(fo))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "route-chain", Output: fo})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&sliceInput{
 		name: "in",
-		pkts: []*packet.Packet{makeUDP(t, "0"), makeUDP(t, "1"), makeUDP(t, "2"), makeUDP(t, "drop")},
+		pkts: []*packet.Packet{makeUDP("0"), makeUDP("1"), makeUDP("2"), makeUDP("drop")},
 	}, "route-chain")
 
 	if err := eng.Run(context.Background()); err != nil {
@@ -310,15 +309,15 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 
 func TestFanInMultipleInputs(t *testing.T) {
 	out := &captureOutput{name: "merged"}
-	ch, err := engine.NewChain("merge", engine.WithOutput(out))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "merge", Output: out})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
-	in1 := &sliceInput{name: "in1", pkts: []*packet.Packet{makeUDP(t, "a1"), makeUDP(t, "a2")}}
-	in2 := &sliceInput{name: "in2", pkts: []*packet.Packet{makeUDP(t, "b1"), makeUDP(t, "b2"), makeUDP(t, "b3")}}
+	in1 := &sliceInput{name: "in1", pkts: []*packet.Packet{makeUDP("a1"), makeUDP("a2")}}
+	in2 := &sliceInput{name: "in2", pkts: []*packet.Packet{makeUDP("b1"), makeUDP("b2"), makeUDP("b3")}}
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -343,12 +342,12 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 		return nil, module.Continue, errors.New("bad packet")
 	}}
 
-	ch, _ := engine.NewChain("c", engine.WithTransformers(badTx))
-	eng := engine.New(engine.WithLogger(slog.New(&countingErrHandler{count: &handledErrs})))
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Transformers: []module.Transformer{badTx}})
+	eng := engine.New(engine.Config{Logger: slog.New(&countingErrHandler{count: &handledErrs})})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&sliceInput{
 		name: "failing-in",
-		pkts: []*packet.Packet{makeUDP(t, "x")},
+		pkts: []*packet.Packet{makeUDP("x")},
 		err:  boom,
 	}, "c")
 
@@ -362,7 +361,7 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 }
 
 func TestEngineStartStopAndValidation(t *testing.T) {
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(nil); err == nil {
 		t.Error("AddChain(nil) expected error")
 	}
@@ -370,7 +369,7 @@ func TestEngineStartStopAndValidation(t *testing.T) {
 		t.Error("Start with no inputs expected error")
 	}
 
-	ch, _ := engine.NewChain("c1")
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c1"})
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
@@ -434,13 +433,13 @@ func (n *nilCtxInput) Run(_ context.Context, emit module.EmitFunc) error {
 
 func TestFanInNilEmitCtxDoesNotPanic(t *testing.T) {
 	out := &captureOutput{name: "sink"}
-	ch, err := engine.NewChain("c", engine.WithOutput(out))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: out})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	if err := eng.BindFanIn("fi", []module.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP(t, "ok")}}, "c", 4); err != nil {
+	if err := eng.BindFanIn("fi", []module.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP("ok")}}, "c", 4); err != nil {
 		t.Fatalf("BindFanIn: %v", err)
 	}
 	if err := eng.Run(context.Background()); err != nil {
@@ -456,17 +455,17 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 	cancelBranch := &funcOutput{name: "cancel-branch", fn: func(_ context.Context, _ *packet.Packet) error {
 		return context.Canceled
 	}}
-	fo, err := engine.NewFanOut("fo", engine.WithBranches(cancelBranch))
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{cancelBranch}})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
-	ch, err := engine.NewChain("c", engine.WithOutput(fo))
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
-	eng := engine.New(engine.WithLogger(slog.New(&countingErrHandler{count: &handled})))
+	eng := engine.New(engine.Config{Logger: slog.New(&countingErrHandler{count: &handled})})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&sliceInput{name: "in", pkts: []*packet.Packet{makeUDP(t, "x")}}, "c")
+	_ = eng.Bind(&sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("x")}}, "c")
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -480,8 +479,8 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 }
 
 func TestEngineRestartAndConcurrentStop(t *testing.T) {
-	ch, _ := engine.NewChain("c")
-	eng := engine.New()
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c"})
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&reusableBlockingInput{name: "in"}, "c")
 
@@ -511,58 +510,59 @@ func (r *reusableBlockingInput) Run(ctx context.Context, _ module.EmitFunc) erro
 
 func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 	var expired atomic.Int32
-	tbl, err := flow.NewTable(
-		flow.WithOnCreate(func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
+	tbl, err := flow.NewTable(flow.TableConfig{
+		OnCreate: []flow.CreateHook{func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
 			if ev.Tuple.Src.Addr().String() == "10.0.0.9" {
 				return false, nil
 			}
 			ev.SetMeta("admitted", true)
 			return true, nil
-		}),
-		flow.WithOnExpire(func(_ context.Context, _ flow.ExpireEvent) error {
+		}},
+		OnExpire: []flow.ExpireHook{func(_ context.Context, _ flow.ExpireEvent) error {
 			expired.Add(1)
 			return nil
-		}),
-	)
+		}},
+	})
 	if err != nil {
 		t.Fatalf("flow.NewTable: %v", err)
 	}
 
-	fwdPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.1:4000"),
-		packet.WithDstAddrPort("10.0.0.2:8000"),
-		packet.WithPayload([]byte("req")),
-	)
-	revPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.2:8000"),
-		packet.WithDstAddrPort("10.0.0.1:4000"),
-		packet.WithPayload([]byte("resp")),
-	)
-	deniedPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.9:4000"),
-		packet.WithDstAddrPort("10.0.0.2:8000"),
-		packet.WithPayload([]byte("bad")),
-	)
-	untrackedPkt, _ := packet.New(
-		packet.WithProto(proto.UDP),
-		packet.WithSrcAddrPort("10.0.0.9:4000"),
-		packet.WithDstAddrPort("10.0.0.2:8000"),
-		packet.WithPayload([]byte("raw")),
-	)
+	fwdPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:8000"),
+		Payload: []byte("req"),
+	}
+	revPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.2:8000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.1:4000"),
+		Payload: []byte("resp"),
+	}
+	deniedPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.9:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:8000"),
+		Payload: []byte("bad"),
+	}
+	untrackedPkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.9:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:8000"),
+		Payload: []byte("raw"),
+	}
 
 	trackedOut := &captureOutput{name: "tracked-out"}
 	untrackedOut := &captureOutput{name: "untracked-out"}
 
-	trackedChain, _ := engine.NewChain("tracked", engine.WithOutput(trackedOut))
-	untrackedChain, _ := engine.NewChain("untracked",
-		engine.WithFlowTracking(false),
-		engine.WithOutput(untrackedOut),
-	)
+	trackedChain, _ := engine.NewChain(engine.ChainConfig{Name: "tracked", Output: trackedOut})
+	untrackedChain, _ := engine.NewChain(engine.ChainConfig{
+		Name:                "untracked",
+		DisableFlowTracking: true,
+		Output:              untrackedOut,
+	})
 
-	eng := engine.New(engine.WithFlowTable(tbl))
+	eng := engine.New(engine.Config{Flows: tbl})
 	_ = eng.AddChain(trackedChain)
 	_ = eng.AddChain(untrackedChain)
 	_ = eng.Bind(&sliceInput{name: "in-tracked", pkts: []*packet.Packet{fwdPkt, revPkt, deniedPkt}}, "tracked")
@@ -606,8 +606,8 @@ func TestChainDoesNotCountContextCancellationOrDeadlineAsErrors(t *testing.T) {
 	cancelOut := &errOutput{name: "cancel-out", err: context.Canceled}
 	deadlineOut := &errOutput{name: "deadline-out", err: context.DeadlineExceeded}
 
-	c1, _ := engine.NewChain("c1", engine.WithOutput(cancelOut))
-	c2, _ := engine.NewChain("c2", engine.WithOutput(deadlineOut))
+	c1, _ := engine.NewChain(engine.ChainConfig{Name: "c1", Output: cancelOut})
+	c2, _ := engine.NewChain(engine.ChainConfig{Name: "c2", Output: deadlineOut})
 
 	if err := c1.Write(context.Background(), &packet.Packet{}); err == nil {
 		t.Fatal("expected error from cancelOut")
@@ -632,25 +632,25 @@ func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 	// Diamond DAG: root -> foTop -> [branchChain -> foBottom, foBottom] -> sharedSink.
 	// foBottom must be stopped after foTop, and sharedSink must be closed exactly once.
 	sharedSink := &captureOutput{name: "shared-sink"}
-	foBottom, err := engine.NewFanOut("fo-bottom", engine.WithBranches(sharedSink))
+	foBottom, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-bottom", Branches: []module.Output{sharedSink}})
 	if err != nil {
 		t.Fatalf("NewFanOut bottom: %v", err)
 	}
-	midChain, err := engine.NewChain("mid", engine.WithOutput(foBottom))
+	midChain, err := engine.NewChain(engine.ChainConfig{Name: "mid", Output: foBottom})
 	if err != nil {
 		t.Fatalf("NewChain mid: %v", err)
 	}
-	foTop, err := engine.NewFanOut("fo-top", engine.WithBranches(midChain, foBottom))
+	foTop, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-top", Branches: []module.Output{midChain, foBottom}})
 	if err != nil {
 		t.Fatalf("NewFanOut top: %v", err)
 	}
-	root, err := engine.NewChain("root", engine.WithOutput(foTop))
+	root, err := engine.NewChain(engine.ChainConfig{Name: "root", Output: foTop})
 	if err != nil {
 		t.Fatalf("NewChain root: %v", err)
 	}
 
-	in := &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP(t, "hello")}}
-	eng := engine.New()
+	in := &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("hello")}}
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(root)
 	_ = eng.AddChain(midChain)
 	_ = eng.Bind(in, "root")
@@ -668,13 +668,13 @@ func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 
 func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
 	slowOut := &blockingOutput{name: "slow", release: make(chan struct{})}
-	fo, err := engine.NewFanOut("fo", engine.WithBranches(slowOut), engine.WithFanOutBufferSize(1))
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{slowOut}, BufferSize: 1})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
-	ch, _ := engine.NewChain("c", engine.WithOutput(fo))
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
 
-	eng := engine.New()
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
 	if err := eng.Start(context.Background()); err != nil {
@@ -713,8 +713,8 @@ func (b *blockingOutput) Write(ctx context.Context, _ *packet.Packet) error {
 }
 
 func TestEngineRejectsDuplicateBindingsAndFanInNames(t *testing.T) {
-	ch, _ := engine.NewChain("c1")
-	eng := engine.New()
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c1"})
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 
 	in1 := &sliceInput{name: "in1"}
@@ -745,12 +745,12 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 	slow0 := &blockingOutput{name: "slow0", release: make(chan struct{})}
 	b1 := &captureOutput{name: "b1"}
 	b2 := &captureOutput{name: "b2"}
-	fo, err := engine.NewFanOut("fo", engine.WithBranches(slow0, b1, b2), engine.WithFanOutBufferSize(1))
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{slow0, b1, b2}, BufferSize: 1})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
-	ch, _ := engine.NewChain("c", engine.WithOutput(fo))
-	eng := engine.New()
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
+	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
 	if err := eng.Start(context.Background()); err != nil {
@@ -763,13 +763,13 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 
 	// First two writes fill slow0's worker + channel buffer of 1.
 	for range 2 {
-		if err := fo.Write(context.Background(), makeUDP(t, "fill")); err != nil {
+		if err := fo.Write(context.Background(), makeUDP("fill")); err != nil {
 			t.Fatalf("fill Write: %v", err)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := fo.Write(ctx, makeUDP(t, "blocked")); err == nil {
+	if err := fo.Write(ctx, makeUDP("blocked")); err == nil {
 		t.Fatal("expected blocked Write to time out")
 	}
 	stats := fo.Stats()
