@@ -377,3 +377,61 @@ func FromGo(v any) starlark.Value {
 		return starlark.String(fmt.Sprint(x))
 	}
 }
+
+// MetaGetBuiltin constructs a Starlark get_meta(key, default=None) method
+// backed by get.
+func MetaGetBuiltin(name string, get func(string) (any, bool)) *starlark.Builtin {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var key string
+		var defVal starlark.Value = starlark.None
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
+			return nil, err
+		}
+		v, ok := get(key)
+		if !ok {
+			return defVal, nil
+		}
+		return FromGo(v), nil
+	})
+}
+
+// MetaSetBuiltin constructs a Starlark set_meta(key, value) method backed by
+// set, rejecting writes when isFrozen reports true or key is empty.
+func MetaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, any)) *starlark.Builtin {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if isFrozen != nil && isFrozen() {
+			return nil, fmt.Errorf("cannot modify frozen %s", kind)
+		}
+		var key string
+		var val starlark.Value
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
+			return nil, err
+		}
+		if key == "" {
+			return nil, fmt.Errorf("meta key must not be empty")
+		}
+		goVal, err := ToGo(val, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", name, key, err)
+		}
+		set(key, goVal)
+		return starlark.None, nil
+	})
+}
+
+// MetaDelBuiltin constructs a Starlark del_meta(key) method backed by del,
+// rejecting writes when isFrozen reports true.
+func MetaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *starlark.Builtin {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if isFrozen != nil && isFrozen() {
+			return nil, fmt.Errorf("cannot modify frozen %s", kind)
+		}
+		var key string
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
+			return nil, err
+		}
+		del(key)
+		return starlark.None, nil
+	})
+}
+

@@ -269,7 +269,13 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return fmt.Errorf("engine flow table %q is closed", e.flows.Name())
 	}
-	if err := detectGraphCycles(e.chains); err != nil {
+
+	chains := maps.Clone(e.chains)
+	bindings := slices.Clone(e.bindings)
+	fanIns := slices.Clone(e.fanIns)
+
+	fanOutLayers, closers, err := inspectGraph(chains, bindings, fanIns)
+	if err != nil {
 		e.mu.Unlock()
 		return err
 	}
@@ -282,14 +288,7 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	e.running = true
 	e.run = rs
-
-	chains := maps.Clone(e.chains)
-	bindings := slices.Clone(e.bindings)
-	fanIns := slices.Clone(e.fanIns)
 	e.mu.Unlock()
-
-	fanOutLayers := collectFanOutLayers(chains)
-	closers := collectClosers(chains, bindings, fanIns)
 
 	// Start all FanOut worker goroutines before any Input can emit packets.
 	for _, layer := range fanOutLayers {
@@ -457,7 +456,8 @@ func (e *Engine) Stats() Stats {
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
 	}
-	for _, layer := range collectFanOutLayers(chains) {
+	fanOutLayers, _, _ := inspectGraph(chains, nil, nil)
+	for _, layer := range fanOutLayers {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
 		}
@@ -516,98 +516,88 @@ func (e *Engine) handleError(stage string, err error) {
 	e.logger.Error("pipeline error", "stage", stage, "err", err)
 }
 
-func detectGraphCycles(chains map[string]*Chain) error {
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[any]int)
-
-	var dfs func(out module.Output) error
-	dfs = func(out module.Output) error {
-		if out == nil {
-			return nil
-		}
-		if !reflect.TypeOf(out).Comparable() {
-			return nil
-		}
-		switch state[out] {
-		case visiting:
-			return fmt.Errorf("cycle detected in engine graph at %q", out.Name())
-		case visited:
-			return nil
-		}
-		state[out] = visiting
-		switch v := out.(type) {
-		case *Chain:
-			_, next := v.snapshot()
-			if err := dfs(next); err != nil {
-				return err
-			}
-		case *FanOut:
-			for _, b := range v.branches {
-				if err := dfs(b); err != nil {
-					return err
-				}
-			}
-		}
-		state[out] = visited
-		return nil
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(chains)) {
-		if err := dfs(chains[name]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// collectFanOutLayers discovers every FanOut reachable from registered chains
-// and groups them by depth (shallowest first) for safe ordered teardown.
-func collectFanOutLayers(chains map[string]*Chain) [][]*FanOut {
+// inspectGraph walks the registered pipeline DAG once to detect cycles, group
+// reachable FanOuts by maximum depth (shallowest first for safe ordered
+// teardown), and collect a deduplicated list of io.Closer modules.
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding) ([][]*FanOut, []io.Closer, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
-	var walkOutput func(out module.Output, depth int, visiting map[any]bool)
-	walkOutput = func(out module.Output, depth int, visiting map[any]bool) {
-		if out == nil {
+	seenCloser := make(map[any]bool)
+	var closers []io.Closer
+
+	addCloser := func(v any) {
+		if v == nil {
 			return
+		}
+		if reflect.TypeOf(v).Comparable() {
+			if seenCloser[v] {
+				return
+			}
+			seenCloser[v] = true
+		}
+		if c, ok := v.(io.Closer); ok {
+			closers = append(closers, c)
+		}
+	}
+
+	for _, b := range bindings {
+		addCloser(b.input)
+	}
+	for _, fi := range fanIns {
+		for _, in := range fi.inputs {
+			addCloser(in)
+		}
+	}
+
+	visiting := make(map[any]bool)
+	var walk func(out module.Output, depth int) error
+	walk = func(out module.Output, depth int) error {
+		if out == nil {
+			return nil
 		}
 		comparable := reflect.TypeOf(out).Comparable()
 		if comparable {
 			if visiting[out] {
-				return
+				return fmt.Errorf("cycle detected in engine graph at %q", out.Name())
 			}
 			visiting[out] = true
 			defer delete(visiting, out)
 		}
 
+		addCloser(out)
+
 		switch v := out.(type) {
 		case *Chain:
 			if cur, ok := depthByChain[v]; ok && depth <= cur {
-				return
+				return nil
 			}
 			depthByChain[v] = depth
-			_, next := v.snapshot()
-			walkOutput(next, depth, visiting)
+			for _, t := range v.transformers {
+				addCloser(t)
+			}
+			return walk(v.output, depth)
 		case *FanOut:
 			if cur, ok := depthByFO[v]; ok && depth <= cur {
-				return
+				return nil
 			}
 			depthByFO[v] = depth
 			for _, b := range v.branches {
-				walkOutput(b, depth+1, visiting)
+				if err := walk(b, depth+1); err != nil {
+					return err
+				}
 			}
+		}
+		return nil
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(chains)) {
+		if err := walk(chains[name], 0); err != nil {
+			return nil, nil, err
 		}
 	}
 
-	for _, c := range chains {
-		walkOutput(c, 0, make(map[any]bool))
-	}
-
 	if len(depthByFO) == 0 {
-		return nil
+		return nil, closers, nil
 	}
 
 	maxDepth := 0
@@ -620,69 +610,5 @@ func collectFanOutLayers(chains map[string]*Chain) [][]*FanOut {
 	for fo, d := range depthByFO {
 		layers[d] = append(layers[d], fo)
 	}
-	return layers
-}
-
-// collectClosers returns a deduplicated list of all modules implementing
-// io.Closer across registered inputs, transformers, and outputs.
-func collectClosers(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding) []io.Closer {
-	seen := make(map[any]bool)
-	var closers []io.Closer
-
-	markSeen := func(v any) bool {
-		if v == nil {
-			return true
-		}
-		if reflect.TypeOf(v).Comparable() {
-			if seen[v] {
-				return true
-			}
-			seen[v] = true
-		}
-		return false
-	}
-
-	add := func(v any) {
-		if markSeen(v) {
-			return
-		}
-		if c, ok := v.(io.Closer); ok {
-			closers = append(closers, c)
-		}
-	}
-
-	for _, b := range bindings {
-		add(b.input)
-	}
-	for _, fi := range fanIns {
-		for _, in := range fi.inputs {
-			add(in)
-		}
-	}
-
-	var walkOutput func(out module.Output)
-	walkOutput = func(out module.Output) {
-		if markSeen(out) {
-			return
-		}
-		if c, ok := out.(io.Closer); ok {
-			closers = append(closers, c)
-		}
-		switch v := out.(type) {
-		case *Chain:
-			ts, next := v.snapshot()
-			for _, t := range ts {
-				add(t)
-			}
-			walkOutput(next)
-		case *FanOut:
-			for _, b := range v.branches {
-				walkOutput(b)
-			}
-		}
-	}
-	for _, c := range chains {
-		walkOutput(c)
-	}
-	return closers
+	return layers, closers, nil
 }

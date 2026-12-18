@@ -628,18 +628,41 @@ type errOutput struct {
 func (e *errOutput) Name() string                               { return e.name }
 func (e *errOutput) Write(_ context.Context, _ *packet.Packet) error { return e.err }
 
-func TestEngineRejectsCyclicGraph(t *testing.T) {
-	c1, _ := engine.NewChain("c1")
-	fo, _ := engine.NewFanOut("fo", engine.WithBranches(c1))
-	_ = c1.SetOutput(fo)
+func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
+	// Diamond DAG: root -> foTop -> [branchChain -> foBottom, foBottom] -> sharedSink.
+	// foBottom must be stopped after foTop, and sharedSink must be closed exactly once.
+	sharedSink := &captureOutput{name: "shared-sink"}
+	foBottom, err := engine.NewFanOut("fo-bottom", engine.WithBranches(sharedSink))
+	if err != nil {
+		t.Fatalf("NewFanOut bottom: %v", err)
+	}
+	midChain, err := engine.NewChain("mid", engine.WithOutput(foBottom))
+	if err != nil {
+		t.Fatalf("NewChain mid: %v", err)
+	}
+	foTop, err := engine.NewFanOut("fo-top", engine.WithBranches(midChain, foBottom))
+	if err != nil {
+		t.Fatalf("NewFanOut top: %v", err)
+	}
+	root, err := engine.NewChain("root", engine.WithOutput(foTop))
+	if err != nil {
+		t.Fatalf("NewChain root: %v", err)
+	}
 
+	in := &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP(t, "hello")}}
 	eng := engine.New()
-	_ = eng.AddChain(c1)
-	_ = eng.Bind(&sliceInput{name: "in"}, "c1")
+	_ = eng.AddChain(root)
+	_ = eng.AddChain(midChain)
+	_ = eng.Bind(in, "root")
 
-	if err := eng.Start(context.Background()); err == nil {
-		_ = eng.Stop(context.Background())
-		t.Fatal("expected cycle detection error on Start")
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(sharedSink.packets()); got != 2 {
+		t.Fatalf("sharedSink received %d packets; want 2", got)
+	}
+	if sharedSink.closed.Load() != 1 {
+		t.Fatalf("sharedSink closed %d times; want 1", sharedSink.closed.Load())
 	}
 }
 
@@ -714,28 +737,6 @@ func TestEngineRejectsDuplicateBindingsAndFanInNames(t *testing.T) {
 	if err := eng.BindFanIn("fi1", []module.Input{&sliceInput{name: "in3"}}, "c1", 8); err == nil {
 		t.Fatal("expected error for duplicate FanIn name")
 	}
-}
-
-func TestChainConcurrentMutationAndWrite(t *testing.T) {
-	ch, _ := engine.NewChain("c", engine.WithOutput(&captureOutput{name: "out1"}))
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for range 50 {
-			_ = ch.AddTransformer(&funcTransformer{
-				name: "noop",
-				fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
-					return pkt, module.Continue, nil
-				},
-			})
-			_ = ch.SetOutput(&captureOutput{name: "out2"})
-		}
-	})
-	wg.Go(func() {
-		for range 50 {
-			_ = ch.Write(context.Background(), makeUDP(t, "x"))
-		}
-	})
-	wg.Wait()
 }
 
 func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 
 	"go.starlark.net/starlark"
 
+	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
 	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
@@ -252,16 +253,26 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return starutil.FrozenDict(p.pkt.Meta), nil
 	case "get_meta":
-		return starlark.NewBuiltin("packet.get_meta", p.methodGetMeta), nil
+		return starutil.MetaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
 	case "set_meta":
-		return starlark.NewBuiltin("packet.set_meta", p.methodSetMeta), nil
+		return starutil.MetaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
 	case "del_meta":
-		return starlark.NewBuiltin("packet.del_meta", p.methodDelMeta), nil
+		return starutil.MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, func(k string) {
+			if p.pkt.Meta != nil {
+				delete(p.pkt.Meta, k)
+			}
+		}), nil
 	case "flow":
 		if p.pkt.Flow == nil {
 			return starlark.None, nil
 		}
-		return &packetFlowProxy{parent: p}, nil
+		dir := p.pkt.Direction
+		return &flowstarlark.FlowView{
+			Flow:      p.pkt.Flow,
+			Direction: &dir,
+			Writable:  true,
+			IsFrozen:  func() bool { return p.frozen },
+		}, nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("packet has no attribute %q", name))
 	}
@@ -348,154 +359,6 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		return fmt.Errorf("packet attribute %q is not writable", name)
 	}
 	return nil
-}
-
-func (p *packetProxy) methodGetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var key string
-	var defVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
-		return nil, err
-	}
-	v, ok := p.pkt.GetMeta(key)
-	if !ok {
-		return defVal, nil
-	}
-	return starutil.FromGo(v), nil
-}
-
-func (p *packetProxy) methodSetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if p.frozen {
-		return nil, fmt.Errorf("cannot modify frozen packet")
-	}
-	var key string
-	var val starlark.Value
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
-		return nil, err
-	}
-	if key == "" {
-		return nil, fmt.Errorf("meta key must not be empty")
-	}
-	goVal, err := starutil.ToGo(val, nil)
-	if err != nil {
-		return nil, fmt.Errorf("set_meta(%q): %w", key, err)
-	}
-	p.pkt.SetMeta(key, goVal)
-	return starlark.None, nil
-}
-
-func (p *packetProxy) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if p.frozen {
-		return nil, fmt.Errorf("cannot modify frozen packet")
-	}
-	var key string
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
-		return nil, err
-	}
-	if p.pkt.Meta != nil {
-		delete(p.pkt.Meta, key)
-	}
-	return starlark.None, nil
-}
-
-// packetFlowProxy exposes pkt.Flow directly to Starlark scripts.
-type packetFlowProxy struct {
-	parent *packetProxy
-}
-
-var (
-	_ starlark.Value    = (*packetFlowProxy)(nil)
-	_ starlark.HasAttrs = (*packetFlowProxy)(nil)
-)
-
-func (f *packetFlowProxy) String() string {
-	fl := f.parent.pkt.Flow
-	return fmt.Sprintf("flow(id=%d, state=%q, direction=%q)", fl.ID(), fl.State(), f.parent.pkt.Direction)
-}
-func (f *packetFlowProxy) Type() string          { return "flow" }
-func (f *packetFlowProxy) Freeze()               {}
-func (f *packetFlowProxy) Truth() starlark.Bool  { return starlark.True }
-func (f *packetFlowProxy) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: flow") }
-
-func (f *packetFlowProxy) AttrNames() []string {
-	return []string{
-		"del_meta", "direction", "fwd_bytes", "fwd_packets", "get_meta",
-		"id", "meta", "rev_bytes", "rev_packets", "set_meta", "state",
-	}
-}
-
-func (f *packetFlowProxy) Attr(name string) (starlark.Value, error) {
-	fl := f.parent.pkt.Flow
-	switch name {
-	case "id":
-		return starlark.MakeUint64(uint64(fl.ID())), nil
-	case "state":
-		return starlark.String(fl.State().String()), nil
-	case "direction":
-		return starlark.String(f.parent.pkt.Direction.String()), nil
-	case "fwd_packets":
-		return starlark.MakeUint64(fl.FwdPackets()), nil
-	case "fwd_bytes":
-		return starlark.MakeUint64(fl.FwdBytes()), nil
-	case "rev_packets":
-		return starlark.MakeUint64(fl.RevPackets()), nil
-	case "rev_bytes":
-		return starlark.MakeUint64(fl.RevBytes()), nil
-	case "meta":
-		return starutil.FrozenDict(fl.Meta()), nil
-	case "get_meta":
-		return starlark.NewBuiltin("flow.get_meta", f.methodGetMeta), nil
-	case "set_meta":
-		return starlark.NewBuiltin("flow.set_meta", f.methodSetMeta), nil
-	case "del_meta":
-		return starlark.NewBuiltin("flow.del_meta", f.methodDelMeta), nil
-	default:
-		return nil, starlark.NoSuchAttrError(fmt.Sprintf("flow has no attribute %q", name))
-	}
-}
-
-func (f *packetFlowProxy) methodGetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var key string
-	var defVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
-		return nil, err
-	}
-	v, ok := f.parent.pkt.Flow.GetMeta(key)
-	if !ok {
-		return defVal, nil
-	}
-	return starutil.FromGo(v), nil
-}
-
-func (f *packetFlowProxy) methodSetMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if f.parent.frozen {
-		return nil, fmt.Errorf("cannot modify frozen packet")
-	}
-	var key string
-	var val starlark.Value
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
-		return nil, err
-	}
-	if key == "" {
-		return nil, fmt.Errorf("flow meta key must not be empty")
-	}
-	goVal, err := starutil.ToGo(val, nil)
-	if err != nil {
-		return nil, fmt.Errorf("flow.set_meta(%q): %w", key, err)
-	}
-	f.parent.pkt.Flow.SetMeta(key, goVal)
-	return starlark.None, nil
-}
-
-func (f *packetFlowProxy) methodDelMeta(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if f.parent.frozen {
-		return nil, fmt.Errorf("cannot modify frozen packet")
-	}
-	var key string
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
-		return nil, err
-	}
-	f.parent.pkt.Flow.DelMeta(key)
-	return starlark.None, nil
 }
 
 func addrPortString(ap netip.AddrPort) string {

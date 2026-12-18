@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"sync"
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/module"
@@ -26,9 +25,10 @@ type ChainOption func(*Chain) error
 func WithTransformers(ts ...module.Transformer) ChainOption {
 	return func(c *Chain) error {
 		for _, t := range ts {
-			if err := c.AddTransformer(t); err != nil {
-				return err
+			if t == nil {
+				return fmt.Errorf("chain %q: transformer must not be nil", c.name)
 			}
+			c.transformers = append(c.transformers, t)
 		}
 		return nil
 	}
@@ -37,7 +37,8 @@ func WithTransformers(ts ...module.Transformer) ChainOption {
 // WithOutput sets the terminal Output of the Chain.
 func WithOutput(out module.Output) ChainOption {
 	return func(c *Chain) error {
-		return c.SetOutput(out)
+		c.output = out
+		return nil
 	}
 }
 
@@ -50,15 +51,13 @@ func WithFlowTracking(enabled bool) ChainOption {
 	}
 }
 
-// Chain evaluates an ordered sequence of Transformers synchronously in the
-// caller's goroutine and forwards surviving packets to its terminal Output.
-// Chain itself implements module.Output so chains can be composed or attached
-// as FanOut branches.
+// Chain evaluates an immutable, ordered sequence of Transformers synchronously
+// in the caller's goroutine and forwards surviving packets to its terminal
+// Output. Chain itself implements module.Output so chains can be composed or
+// attached as FanOut branches.
 type Chain struct {
-	name       string
-	trackFlows bool
-
-	mu           sync.RWMutex
+	name         string
+	trackFlows   bool
 	transformers []module.Transformer
 	output       module.Output
 
@@ -70,7 +69,7 @@ type Chain struct {
 
 var _ module.Output = (*Chain)(nil)
 
-// NewChain creates a named sequential Chain.
+// NewChain creates an immutable named sequential Chain.
 func NewChain(name string, opts ...ChainOption) (*Chain, error) {
 	if name == "" {
 		return nil, fmt.Errorf("chain name must not be empty")
@@ -101,37 +100,6 @@ func (c *Chain) TracksFlows() bool {
 	return c.trackFlows
 }
 
-// AddTransformer appends t to the end of the Chain's transformer list.
-func (c *Chain) AddTransformer(t module.Transformer) error {
-	if t == nil {
-		return fmt.Errorf("chain %q: transformer must not be nil", c.name)
-	}
-	c.mu.Lock()
-	next := make([]module.Transformer, len(c.transformers)+1)
-	copy(next, c.transformers)
-	next[len(c.transformers)] = t
-	c.transformers = next
-	c.mu.Unlock()
-	return nil
-}
-
-// SetOutput assigns the terminal Output for packets that survive all
-// transformers in the Chain. Passing nil clears the output.
-func (c *Chain) SetOutput(out module.Output) error {
-	c.mu.Lock()
-	c.output = out
-	c.mu.Unlock()
-	return nil
-}
-
-func (c *Chain) snapshot() ([]module.Transformer, module.Output) {
-	c.mu.RLock()
-	ts := c.transformers
-	out := c.output
-	c.mu.RUnlock()
-	return ts, out
-}
-
 // Write evaluates pkt sequentially through every transformer in the Chain and,
 // if it survives, writes it to the terminal Output.
 func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
@@ -142,10 +110,8 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	c.packetsIn.Add(1)
 
-	transformers, out := c.snapshot()
-
 	cur := pkt
-	for _, t := range transformers {
+	for _, t := range c.transformers {
 		next, action, err := t.Process(ctx, cur)
 		if err != nil {
 			if !isCtxDone(err) {
@@ -160,12 +126,12 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 		cur = next
 	}
 
-	if out != nil {
-		if err := out.Write(ctx, cur); err != nil {
+	if c.output != nil {
+		if err := c.output.Write(ctx, cur); err != nil {
 			if !isCtxDone(err) {
 				c.errors.Add(1)
 			}
-			return fmt.Errorf("chain %q output %q: %w", c.name, out.Name(), err)
+			return fmt.Errorf("chain %q output %q: %w", c.name, c.output.Name(), err)
 		}
 	}
 
