@@ -74,7 +74,7 @@ func main() {
 
 ## Starlark Pipeline Configuration
 
-Topologies can be expressed in sandboxed Starlark scripts that compile into darkoob's format-agnostic pipeline Graph IR (`config.Spec`) and then build an `engine.Engine`:
+Topologies can be expressed in sandboxed Starlark scripts that build directly into an `engine.Engine`:
 
 ```python
 edge = io.udp_server("edge", listen = var("listen", "127.0.0.1:9000"))
@@ -92,10 +92,9 @@ chain("forward", input = edge, transforms = [flt], output = up)
 chain("reverse", input = up.reply, output = edge.reply)
 ```
 
-Validate and inspect the resolved graph (JSON or Graphviz DOT) without binding sockets:
+Run a Starlark pipeline with optional `--var` overrides:
 
 ```sh
-./bin/darkoob inspect --config pipeline.star --format dot
 ./bin/darkoob run --config pipeline.star --var remote=127.0.0.1:9001
 ```
 
@@ -110,7 +109,6 @@ make build
 Commands:
 - `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`)
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
-- `darkoob inspect` — evaluate and validate a Starlark config and print its Graph IR (`--format json|dot`)
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob cat` — listen for UDP packets and write payloads to stdout or a file (`--listen`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
 - `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel
@@ -135,8 +133,7 @@ Flags (`darkoob proxy`):
 
 | Package | Purpose |
 |---|---|
-| `config` | Format-agnostic pipeline Graph IR (`Spec`), static DAG validator, `Registry`, DOT exporter, and `Engine` builder |
-| `config/starlark` | Sandboxed Starlark frontend compiling pipeline scripts into `config.Spec` |
+| `config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`) wiring directly into `engine.Engine` |
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
 | `flow/starlark` | Sandboxed Starlark lifecycle hooks (`on_create`, `on_established`, `on_expire`) for `flow.Table` |
@@ -153,7 +150,7 @@ Flags (`darkoob proxy`):
 | [`io/udpserver`](io/udpserver/README.md) | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpclient`](io/udpclient/README.md) | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
 | [`io/wireguard`](io/wireguard/README.md) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
-| `cmd/darkoob` | CLI binary (`run`, `proxy`, `inspect`, `echo`, `cat`, `wg`, `version`) |
+| `cmd/darkoob` | CLI binary (`run`, `proxy`, `echo`, `cat`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 
 ## Testing & Verification

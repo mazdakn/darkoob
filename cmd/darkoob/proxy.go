@@ -9,7 +9,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 type proxyConfig struct {
@@ -50,97 +53,120 @@ func newProxyCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func buildProxySpec(cfg proxyConfig) (*config.Spec, error) {
+func runProxy(ctx context.Context, cfg proxyConfig) error {
 	if cfg.remoteAddr == "" {
-		return nil, fmt.Errorf("--remote address is required")
+		return fmt.Errorf("--remote address is required")
+	}
+	logger, err := config.NewLogger(cfg.logLevel)
+	if err != nil {
+		return err
 	}
 
-	spec := config.NewSpec()
-	spec.Engine.LogLevel = cfg.logLevel
-	spec.IO["udp-in"] = config.ModuleSpec{
-		Type:   "udp_server",
-		Config: map[string]any{"listen": cfg.listenAddr},
+	defAct, err := filter.ParseAction(cfg.defaultAction)
+	if err != nil {
+		return err
 	}
-	spec.IO["udp-out"] = config.ModuleSpec{
-		Type: "udp_client",
-		Config: map[string]any{
-			"remote":          cfg.remoteAddr,
-			"bidirectional":   cfg.bidirectional,
-			"session_timeout": cfg.sessionTimeout.String(),
-		},
+	flt, err := filter.New(
+		filter.WithFilterName("forward-filter"),
+		filter.WithDefaultAction(defAct),
+	)
+	if err != nil {
+		return err
 	}
 
-	var rules []map[string]any
-	var cleanedSrc []string
+	var srcOpts []filter.RuleOption
 	for _, raw := range cfg.dropSrc {
 		if cidr := strings.TrimSpace(raw); cidr != "" {
-			cleanedSrc = append(cleanedSrc, cidr)
+			srcOpts = append(srcOpts, filter.WithSrcNet(cidr))
 		}
 	}
-	if len(cleanedSrc) > 0 {
-		rules = append(rules, map[string]any{
-			"name":    "drop-src",
-			"order":   10,
-			"action":  "drop",
-			"src_net": cleanedSrc,
-		})
+	if len(srcOpts) > 0 {
+		ruleOpts := append([]filter.RuleOption{
+			filter.WithName("drop-src"),
+			filter.WithOrder(10),
+			filter.WithAction(filter.Drop),
+		}, srcOpts...)
+		r, err := filter.NewRule(ruleOpts...)
+		if err != nil {
+			return err
+		}
+		if err := flt.AddRule(r); err != nil {
+			return err
+		}
 	}
 	for i, pattern := range cfg.dropPayload {
 		if pattern == "" {
 			continue
 		}
-		rules = append(rules, map[string]any{
-			"name":    fmt.Sprintf("drop-payload-%d", i+1),
-			"order":   20 + i,
-			"action":  "drop",
-			"payload": pattern,
-		})
-	}
-
-	filterCfg := map[string]any{
-		"default_action": cfg.defaultAction,
-	}
-	if len(rules) > 0 {
-		filterCfg["rules"] = rules
-	}
-	spec.Transforms["forward-filter"] = config.ModuleSpec{
-		Type:   "filter",
-		Config: filterCfg,
-	}
-
-	outRef := config.EndpointRef{Module: "udp-out"}
-	spec.Chains["forward"] = config.ChainSpec{
-		From:       []config.EndpointRef{{Module: "udp-in"}},
-		Transforms: []config.ModuleRef{{Ref: "forward-filter"}},
-		To:         &outRef,
-	}
-
-	if cfg.bidirectional {
-		replyOut := config.EndpointRef{Module: "udp-in", Port: "reply"}
-		spec.Chains["reverse"] = config.ChainSpec{
-			From: []config.EndpointRef{{Module: "udp-out", Port: "reply"}},
-			To:   &replyOut,
+		r, err := filter.NewRule(
+			filter.WithName(fmt.Sprintf("drop-payload-%d", i+1)),
+			filter.WithOrder(uint64(20+i)),
+			filter.WithAction(filter.Drop),
+			filter.WithPayload(pattern),
+		)
+		if err != nil {
+			return err
+		}
+		if err := flt.AddRule(r); err != nil {
+			return err
 		}
 	}
 
-	return spec, nil
-}
-
-func runProxy(ctx context.Context, cfg proxyConfig) error {
-	spec, err := buildProxySpec(cfg)
+	srv, err := udpserver.New(
+		udpserver.WithName("udp-in"),
+		udpserver.WithListenAddr(cfg.listenAddr),
+		udpserver.WithLogger(logger),
+	)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = srv.Close() }()
 
-	return runSpec(ctx, spec, func(res *config.BuildResult) {
-		listen := cfg.listenAddr
-		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
-			listen = srv.Addr().String()
+	cli, err := udpclient.New(
+		udpclient.WithName("udp-out"),
+		udpclient.WithRemoteAddr(cfg.remoteAddr),
+		udpclient.WithBidirectional(cfg.bidirectional),
+		udpclient.WithSessionTimeout(cfg.sessionTimeout),
+		udpclient.WithLogger(logger),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cli.Close() }()
+
+	eng := engine.New(engine.WithLogger(logger))
+	fwd, err := engine.NewChain("forward", engine.WithTransformers(flt), engine.WithOutput(cli))
+	if err != nil {
+		return err
+	}
+	if err := eng.AddChain(fwd); err != nil {
+		return err
+	}
+	if err := eng.Bind(srv, "forward"); err != nil {
+		return err
+	}
+
+	if cfg.bidirectional {
+		rev, err := engine.NewChain("reverse", engine.WithOutput(srv.ReplyOutput()))
+		if err != nil {
+			return err
 		}
-		res.Logger.Info("darkoob proxy started",
-			"listen", listen,
-			"remote", cfg.remoteAddr,
-			"bidirectional", cfg.bidirectional,
-		)
-	})
+		if err := eng.AddChain(rev); err != nil {
+			return err
+		}
+		replyIn, err := cli.InputPort("reply")
+		if err != nil {
+			return err
+		}
+		if err := eng.Bind(replyIn, "reverse"); err != nil {
+			return err
+		}
+	}
+
+	logger.Info("darkoob proxy started",
+		"listen", srv.Addr().String(),
+		"remote", cfg.remoteAddr,
+		"bidirectional", cfg.bidirectional,
+	)
+	return runEngine(ctx, eng, logger)
 }

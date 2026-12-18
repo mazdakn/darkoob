@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
 )
 
@@ -73,13 +72,9 @@ chain("forward", input = edge, transforms = [fwd_tx], output = up)
 chain("reverse", input = up.reply, transforms = [rev_fw, rev_tx], output = edge.reply)
 `, upstream.LocalAddr().String())
 
-	spec, err := darkoobstarlark.Load("flow_proxy.star", script)
+	res, err := config.Load("flow_proxy.star", script)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	res, err := config.Build(spec)
-	if err != nil {
-		t.Fatalf("config.Build: %v", err)
+		t.Fatalf("config.Load: %v", err)
 	}
 	defer func() { _ = res.Close() }()
 

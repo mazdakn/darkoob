@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/udpserver"
 )
@@ -44,58 +45,63 @@ func newCatCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func buildCatSpec(cfg catConfig) *config.Spec {
-	spec := config.NewSpec()
-	spec.Engine.LogLevel = cfg.logLevel
-	spec.IO["udp-in"] = config.ModuleSpec{
-		Type:   "udp_server",
-		Config: map[string]any{"listen": cfg.listenAddr},
-	}
-
-	fileCfg := map[string]any{}
-	if cfg.output != "" {
-		fileCfg["path"] = cfg.output
-	}
-	if cfg.appendMode {
-		fileCfg["append"] = true
-	}
-	if cfg.delimiter != "" {
-		fileCfg["delimiter"] = cfg.delimiter
-	}
-	if cfg.sync {
-		fileCfg["sync"] = true
-	}
-	if cfg.maxPackets != 0 {
-		fileCfg["max_packets"] = cfg.maxPackets
-	}
-	spec.IO["file-out"] = config.ModuleSpec{
-		Type:   "file",
-		Config: fileCfg,
-	}
-
-	outRef := config.EndpointRef{Module: "file-out"}
-	spec.Chains["cat"] = config.ChainSpec{
-		From: []config.EndpointRef{{Module: "udp-in"}},
-		To:   &outRef,
-	}
-
-	return spec
+func runCat(ctx context.Context, cfg catConfig) error {
+	return runCatWith(ctx, cfg, nil)
 }
 
-func runCat(ctx context.Context, cfg catConfig) error {
-	spec := buildCatSpec(cfg)
-	return runSpec(ctx, spec, func(res *config.BuildResult) {
-		listen := cfg.listenAddr
-		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
-			listen = srv.Addr().String()
-		}
-		output := cfg.output
-		if fw, ok := res.IO["file-out"].(*file.Writer); ok {
-			output = fw.Path()
-		}
-		res.Logger.Info("darkoob cat started",
-			"listen", listen,
-			"output", output,
-		)
-	})
+func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) error {
+	logger, err := config.NewLogger(cfg.logLevel)
+	if err != nil {
+		return err
+	}
+
+	fileOpts := []file.Option{
+		file.WithName("file-out"),
+		file.WithAppend(cfg.appendMode),
+		file.WithSync(cfg.sync),
+		file.WithMaxPackets(cfg.maxPackets),
+		file.WithLogger(logger),
+	}
+	if cfg.output != "" {
+		fileOpts = append(fileOpts, file.WithPath(cfg.output))
+	}
+	if cfg.delimiter != "" {
+		fileOpts = append(fileOpts, file.WithDelimiter([]byte(cfg.delimiter)))
+	}
+	fw, err := file.New(fileOpts...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fw.Close() }()
+
+	srv, err := udpserver.New(
+		udpserver.WithName("udp-in"),
+		udpserver.WithListenAddr(cfg.listenAddr),
+		udpserver.WithLogger(logger),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srv.Close() }()
+
+	eng := engine.New(engine.WithLogger(logger))
+	ch, err := engine.NewChain("cat", engine.WithOutput(fw))
+	if err != nil {
+		return err
+	}
+	if err := eng.AddChain(ch); err != nil {
+		return err
+	}
+	if err := eng.Bind(srv, "cat"); err != nil {
+		return err
+	}
+
+	logger.Info("darkoob cat started",
+		"listen", srv.Addr().String(),
+		"output", fw.Path(),
+	)
+	if onStart != nil {
+		onStart(srv.Addr().String())
+	}
+	return runEngine(ctx, eng, logger)
 }

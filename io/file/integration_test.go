@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
 	"github.com/mazdakn/darkoob/io/udpserver"
 )
 
@@ -29,15 +28,11 @@ sink = io.file("sink", path = var("out"), delimiter = "\n", sync = True)
 
 chain("cat", input = srv, transforms = [flt], output = sink)
 `
-	spec, err := darkoobstarlark.Load("cat.star", script, darkoobstarlark.WithVars(map[string]string{
+	res, err := config.Load("cat.star", script, config.WithVars(map[string]string{
 		"out": outPath,
 	}))
 	if err != nil {
-		t.Fatalf("starlark.Load: %v", err)
-	}
-	res, err := config.Build(spec)
-	if err != nil {
-		t.Fatalf("config.Build: %v", err)
+		t.Fatalf("config.Load: %v", err)
 	}
 	defer func() { _ = res.Close() }()
 

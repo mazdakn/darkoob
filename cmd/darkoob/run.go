@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
-	darkoobstarlark "github.com/mazdakn/darkoob/config/starlark"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
@@ -57,88 +58,78 @@ func newRunCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func loadStarlarkConfig(path string, varEntries []string, logLevel string, logLevelSet bool) (*config.Spec, error) {
-	loadLogger, err := config.NewLogger(logLevel)
-	if err != nil {
-		return nil, err
-	}
-	vars, err := parseVars(varEntries)
-	if err != nil {
-		return nil, err
-	}
-	spec, err := darkoobstarlark.LoadFile(
-		path,
-		darkoobstarlark.WithVars(vars),
-		darkoobstarlark.WithPrint(func(msg string) {
-			loadLogger.Debug("starlark print", "msg", msg)
-		}),
-	)
-	if err != nil {
-		return nil, err
-	}
-	if logLevelSet {
-		spec.Engine.LogLevel = strings.ToLower(logLevel)
-		if err := spec.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	return spec, nil
-}
-
 func runConfigFile(ctx context.Context, cfg runConfig) error {
-	spec, err := loadStarlarkConfig(cfg.configPath, cfg.vars, cfg.logLevel, cfg.logLevelSet)
+	loadLogger, err := config.NewLogger(cfg.logLevel)
+	if err != nil {
+		return err
+	}
+	vars, err := parseVars(cfg.vars)
 	if err != nil {
 		return err
 	}
 
-	return runSpec(ctx, spec, func(res *config.BuildResult) {
-		res.Logger.Info("darkoob started",
-			"config", cfg.configPath,
-			"io_modules", len(res.IO),
-			"chains", len(spec.Chains),
-		)
-		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-			switch mod := res.IO[name].(type) {
-			case *udpserver.Server:
-				res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
-			case *udpclient.Client:
-				remote := "packet_dst"
-				if mod.RemoteAddr().IsValid() {
-					remote = mod.RemoteAddr().String()
-				}
-				res.Logger.Info("udp client active", "module", name, "remote", remote, "bidirectional", mod.Bidirectional())
-			case *afpacket.Capture:
-				res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
-			case *file.Writer:
-				res.Logger.Info("file writer active", "module", name, "path", mod.Path())
-			case *pcap.Writer:
-				res.Logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
-			case *tun.Device:
-				res.Logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
-			case *wireguard.Tunnel:
-				res.Logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
-			}
-		}
-	})
-}
+	opts := []config.Option{
+		config.WithVars(vars),
+		config.WithPrint(func(msg string) {
+			loadLogger.Debug("starlark print", "msg", msg)
+		}),
+	}
+	if cfg.logLevelSet {
+		opts = append(opts, config.WithLogLevel(cfg.logLevel))
+	}
 
-func runSpec(ctx context.Context, spec *config.Spec, onBuilt func(*config.BuildResult)) error {
-	res, err := config.Build(spec)
+	res, err := config.LoadFile(cfg.configPath, opts...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = res.Close() }()
 
-	if onBuilt != nil {
-		onBuilt(res)
+	res.Logger.Info("darkoob started",
+		"config", cfg.configPath,
+		"io_modules", len(res.IO),
+		"chains", res.Chains,
+	)
+	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+		switch mod := res.IO[name].(type) {
+		case *udpserver.Server:
+			res.Logger.Info("udp listener active", "module", name, "listen", mod.Addr().String())
+		case *udpclient.Client:
+			remote := "packet_dst"
+			if mod.RemoteAddr().IsValid() {
+				remote = mod.RemoteAddr().String()
+			}
+			res.Logger.Info("udp client active", "module", name, "remote", remote, "bidirectional", mod.Bidirectional())
+		case *afpacket.Capture:
+			res.Logger.Info("afpacket capture active", "module", name, "iface", mod.Interface(), "snaplen", mod.SnapLen())
+		case *file.Writer:
+			res.Logger.Info("file writer active", "module", name, "path", mod.Path())
+		case *pcap.Writer:
+			res.Logger.Info("pcap writer active", "module", name, "path", mod.Path(), "link_type", mod.LinkType())
+		case *tun.Device:
+			res.Logger.Info("tun interface active", "module", name, "iface", mod.Interface(), "mtu", mod.MTU(), "address", mod.Address())
+		case *wireguard.Tunnel:
+			res.Logger.Info("wireguard tunnel active", "module", name, "listen_port", mod.ListenPort(), "mtu", mod.MTU(), "uapi", mod.UAPI())
+		}
 	}
 
-	runErr := res.Engine.Run(ctx)
+	runErr := runEngine(ctx, res.Engine, res.Logger)
+	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
+			if dropped := wg.DroppedReplies(); dropped > 0 {
+				res.Logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
+			}
+		}
+	}
+	return runErr
+}
 
-	stats := res.Engine.Stats()
+func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {
+	runErr := eng.Run(ctx)
+
+	stats := eng.Stats()
 	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
 		cs := stats.Chains[name]
-		res.Logger.Info("chain stats",
+		logger.Info("chain stats",
 			"chain", name,
 			"in", cs.PacketsIn,
 			"out", cs.PacketsOut,
@@ -148,7 +139,7 @@ func runSpec(ctx context.Context, spec *config.Spec, onBuilt func(*config.BuildR
 	}
 	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
 		fs := stats.FanOuts[name]
-		res.Logger.Info("fanout stats",
+		logger.Info("fanout stats",
 			"fanout", name,
 			"in", fs.PacketsIn,
 			"dispatched", fs.Dispatched,
@@ -157,20 +148,13 @@ func runSpec(ctx context.Context, spec *config.Spec, onBuilt func(*config.BuildR
 		)
 	}
 	if stats.Flows != nil {
-		res.Logger.Info("flow stats",
+		logger.Info("flow stats",
 			"active", stats.Flows.Active,
 			"created", stats.Flows.Created,
 			"expired", stats.Flows.Expired,
 			"denied", stats.Flows.Denied,
 			"rejected", stats.Flows.Rejected,
 		)
-	}
-	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-		if wg, ok := res.IO[name].(*wireguard.Tunnel); ok {
-			if dropped := wg.DroppedReplies(); dropped > 0 {
-				res.Logger.Warn("wireguard replies dropped", "module", name, "dropped_replies", dropped)
-			}
-		}
 	}
 	return runErr
 }

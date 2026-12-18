@@ -6,7 +6,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/transform/echo"
 )
 
 type echoConfig struct {
@@ -35,43 +37,46 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func buildEchoSpec(cfg echoConfig) *config.Spec {
-	spec := config.NewSpec()
-	spec.Engine.LogLevel = cfg.logLevel
-	spec.IO["udp-in"] = config.ModuleSpec{
-		Type:   "udp_server",
-		Config: map[string]any{"listen": cfg.listenAddr},
-	}
-
-	var echoCfg map[string]any
-	if cfg.prefix != "" {
-		echoCfg = map[string]any{"prefix": cfg.prefix}
-	}
-	spec.Transforms["echo"] = config.ModuleSpec{
-		Type:   "echo",
-		Config: echoCfg,
-	}
-
-	replyOut := config.EndpointRef{Module: "udp-in", Port: "reply"}
-	spec.Chains["echo"] = config.ChainSpec{
-		From:       []config.EndpointRef{{Module: "udp-in"}},
-		Transforms: []config.ModuleRef{{Ref: "echo"}},
-		To:         &replyOut,
-	}
-
-	return spec
-}
-
 func runEcho(ctx context.Context, cfg echoConfig) error {
-	spec := buildEchoSpec(cfg)
-	return runSpec(ctx, spec, func(res *config.BuildResult) {
-		listen := cfg.listenAddr
-		if srv, ok := res.IO["udp-in"].(*udpserver.Server); ok {
-			listen = srv.Addr().String()
-		}
-		res.Logger.Info("darkoob echo started",
-			"listen", listen,
-			"prefix", cfg.prefix,
-		)
-	})
+	logger, err := config.NewLogger(cfg.logLevel)
+	if err != nil {
+		return err
+	}
+
+	srv, err := udpserver.New(
+		udpserver.WithName("udp-in"),
+		udpserver.WithListenAddr(cfg.listenAddr),
+		udpserver.WithLogger(logger),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srv.Close() }()
+
+	echoOpts := []echo.Option{echo.WithName("echo")}
+	if cfg.prefix != "" {
+		echoOpts = append(echoOpts, echo.WithPrefix([]byte(cfg.prefix)))
+	}
+	tx, err := echo.New(echoOpts...)
+	if err != nil {
+		return err
+	}
+
+	eng := engine.New(engine.WithLogger(logger))
+	ch, err := engine.NewChain("echo", engine.WithTransformers(tx), engine.WithOutput(srv.ReplyOutput()))
+	if err != nil {
+		return err
+	}
+	if err := eng.AddChain(ch); err != nil {
+		return err
+	}
+	if err := eng.Bind(srv, "echo"); err != nil {
+		return err
+	}
+
+	logger.Info("darkoob echo started",
+		"listen", srv.Addr().String(),
+		"prefix", cfg.prefix,
+	)
+	return runEngine(ctx, eng, logger)
 }

@@ -2,14 +2,20 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
-	"strconv"
+	"strings"
 	"time"
 
+	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
+
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/internal/conv"
+	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
+	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
@@ -18,709 +24,1225 @@ import (
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/module"
-	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
 	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
 
-func registerBuiltins(r *Registry) {
-	_ = r.RegisterIO("udp_server", buildUDPServer)
-	_ = r.RegisterIO("udp_client", buildUDPClient)
-	_ = r.RegisterIO("afpacket", buildAFPacket)
-	_ = r.RegisterIO("file", buildFile)
-	_ = r.RegisterIO("pcap", buildPCAP)
-	_ = r.RegisterIO("tun", buildTUN)
-	_ = r.RegisterIO("wireguard", buildWireGuard)
-	_ = r.RegisterTransform("filter", buildFilterTransform)
-	_ = r.RegisterTransform("echo", buildEchoTransform)
-	_ = r.RegisterTransform("starlark", buildStarlarkTransform)
+func (e *scriptEnv) predeclared() starlark.StringDict {
+	varsDict := starlark.NewDict(len(e.vars))
+	for _, k := range slices.Sorted(maps.Keys(e.vars)) {
+		_ = varsDict.SetKey(starlark.String(k), starlark.String(e.vars[k]))
+	}
+	varsDict.Freeze()
+
+	ioMod := &starlarkstruct.Module{
+		Name: "io",
+		Members: starlark.StringDict{
+			"udp_server": starlark.NewBuiltin("io.udp_server", e.builtinUDPServer),
+			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinUDPClient),
+			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinAFPacket),
+			"file":       starlark.NewBuiltin("io.file", e.builtinFile),
+			"pcap":       starlark.NewBuiltin("io.pcap", e.builtinPCAP),
+			"tun":        starlark.NewBuiltin("io.tun", e.builtinTUN),
+			"wireguard":  starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
+		},
+	}
+
+	txMod := &starlarkstruct.Module{
+		Name: "transform",
+		Members: starlark.StringDict{
+			"filter":   starlark.NewBuiltin("transform.filter", e.builtinFilter),
+			"echo":     starlark.NewBuiltin("transform.echo", e.builtinEcho),
+			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
+		},
+	}
+
+	return starlark.StringDict{
+		"engine":    starlark.NewBuiltin("engine", e.builtinEngine),
+		"flows":     starlark.NewBuiltin("flows", e.builtinFlows),
+		"io":        ioMod,
+		"transform": txMod,
+		"rule":      starlark.NewBuiltin("rule", builtinRule),
+		"peer":      starlark.NewBuiltin("peer", builtinPeer),
+		"route":     starlark.NewBuiltin("route", builtinRoute),
+		"fanout":    starlark.NewBuiltin("fanout", e.builtinFanOut),
+		"chain":     starlark.NewBuiltin("chain", e.builtinChain),
+		"var":       starlark.NewBuiltin("var", e.builtinVar),
+		"vars":      varsDict,
+	}
 }
 
-func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
-	listen := r.reqString("listen")
+func (e *scriptEnv) addIO(name string, build func(*buildState) (any, error)) (starlark.Value, error) {
+	if err := e.registerEndpoint(name, kindIO); err != nil {
+		return nil, err
+	}
+	e.ioDefs[name] = &ioDef{name: name, build: build}
+	return &endpointHandle{module: name, kind: kindIO}, nil
+}
+
+func (e *scriptEnv) addTransform(name string, build func(*buildState) (module.Transformer, error)) (starlark.Value, error) {
+	if name == "" {
+		return nil, fmt.Errorf("transform name must not be empty")
+	}
+	if _, exists := e.txDefs[name]; exists {
+		return nil, fmt.Errorf("transform %q is already defined", name)
+	}
+	e.txDefs[name] = &txDef{name: name, build: build}
+	return &transformHandle{name: name}, nil
+}
+
+func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name string
+	var defVal starlark.Value
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &name, "default?", &defVal); err != nil {
+		return nil, err
+	}
+	if v, ok := e.vars[name]; ok {
+		return starlark.String(v), nil
+	}
+	if defVal != nil {
+		return defVal, nil
+	}
+	return nil, fmt.Errorf("var %q is not set and has no default", name)
+}
+
+func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var bufVal, levelVal starlark.Value
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"default_buffer_size?", &bufVal,
+		"log_level?", &levelVal,
+	); err != nil {
+		return nil, err
+	}
+	if isSet(bufVal) {
+		n, err := unpackInt("default_buffer_size", bufVal)
+		if err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("engine: default_buffer_size must be non-negative, got %d", n)
+		}
+		e.defaultBufSize = n
+	}
+	if isSet(levelVal) {
+		s, ok := levelVal.(starlark.String)
+		if !ok {
+			return nil, fmt.Errorf("engine: log_level must be a string, got %s", levelVal.Type())
+		}
+		level := strings.ToLower(string(s))
+		if _, err := ParseLogLevel(level); err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+		e.logLevel = level
+	}
+	return starlark.None, nil
+}
+
+type flowScriptSpec struct {
+	code     string
+	file     string
+	entry    string
+	maxSteps uint64
+}
+
+func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
+	}
+	var (
+		maxFlowsVal, defTOVal, udpTOVal, tcpTOVal, icmpTOVal, closeTOVal starlark.Value
+		onCreateVal, onEstVal, onExpVal                                  starlark.Value
+		enabled                                                          = true
+	)
+	if err := starlark.UnpackArgs(fn.Name(), nil, kwargs,
+		"max_flows?", &maxFlowsVal,
+		"default_timeout?", &defTOVal,
+		"udp_timeout?", &udpTOVal,
+		"tcp_timeout?", &tcpTOVal,
+		"icmp_timeout?", &icmpTOVal,
+		"closing_timeout?", &closeTOVal,
+		"enabled?", &enabled,
+		"on_create?", &onCreateVal,
+		"on_established?", &onEstVal,
+		"on_expire?", &onExpVal,
+	); err != nil {
+		return nil, err
+	}
+
+	var opts []flow.Option
+	if isSet(maxFlowsVal) {
+		n, err := unpackInt("max_flows", maxFlowsVal)
+		if err != nil {
+			return nil, fmt.Errorf("flows: %w", err)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("flows: max_flows must be non-negative, got %d", n)
+		}
+		opts = append(opts, flow.WithMaxFlows(n))
+	}
+	addDur := func(label string, v starlark.Value, optFn func(time.Duration) flow.Option) error {
+		if !isSet(v) {
+			return nil
+		}
+		d, err := unpackDuration(label, v)
+		if err != nil {
+			return fmt.Errorf("flows: %w", err)
+		}
+		opts = append(opts, optFn(d))
+		return nil
+	}
+	if err := addDur("default_timeout", defTOVal, flow.WithDefaultTimeout); err != nil {
+		return nil, err
+	}
+	if err := addDur("udp_timeout", udpTOVal, flow.WithUDPTimeout); err != nil {
+		return nil, err
+	}
+	if err := addDur("tcp_timeout", tcpTOVal, flow.WithTCPTimeout); err != nil {
+		return nil, err
+	}
+	if err := addDur("icmp_timeout", icmpTOVal, flow.WithICMPTimeout); err != nil {
+		return nil, err
+	}
+	if err := addDur("closing_timeout", closeTOVal, flow.WithClosingTimeout); err != nil {
+		return nil, err
+	}
+
+	var createScripts, estScripts, expScripts []flowScriptSpec
+	var err error
+	if isSet(onCreateVal) {
+		if createScripts, err = e.unpackFlowScripts(onCreateVal); err != nil {
+			return nil, fmt.Errorf("flows: on_create: %w", err)
+		}
+	}
+	if isSet(onEstVal) {
+		if estScripts, err = e.unpackFlowScripts(onEstVal); err != nil {
+			return nil, fmt.Errorf("flows: on_established: %w", err)
+		}
+	}
+	if isSet(onExpVal) {
+		if expScripts, err = e.unpackFlowScripts(onExpVal); err != nil {
+			return nil, fmt.Errorf("flows: on_expire: %w", err)
+		}
+	}
+
+	e.flowsEnabled = enabled
+	e.flowBuild = func(logger *slog.Logger) (*flow.Table, error) {
+		allOpts := make([]flow.Option, 0, len(opts)+1+len(createScripts)+len(estScripts)+len(expScripts))
+		allOpts = append(allOpts, flow.WithLogger(logger))
+		allOpts = append(allOpts, opts...)
+
+		toOpts := func(name string, sc flowScriptSpec) flowstarlark.Options {
+			return flowstarlark.Options{
+				Name:     name,
+				Code:     sc.code,
+				HasCode:  sc.code != "",
+				File:     sc.file,
+				Entry:    sc.entry,
+				MaxSteps: sc.maxSteps,
+				Logger:   logger,
+			}
+		}
+		for i, sc := range createScripts {
+			fn, err := flowstarlark.OnCreate(toOpts(fmt.Sprintf("flows:on_create[%d]", i), sc))
+			if err != nil {
+				return nil, fmt.Errorf("on_create[%d]: %w", i, err)
+			}
+			allOpts = append(allOpts, flow.WithOnCreate(fn))
+		}
+		for i, sc := range estScripts {
+			fn, err := flowstarlark.OnEstablished(toOpts(fmt.Sprintf("flows:on_established[%d]", i), sc))
+			if err != nil {
+				return nil, fmt.Errorf("on_established[%d]: %w", i, err)
+			}
+			allOpts = append(allOpts, flow.WithOnEstablished(fn))
+		}
+		for i, sc := range expScripts {
+			fn, err := flowstarlark.OnExpire(toOpts(fmt.Sprintf("flows:on_expire[%d]", i), sc))
+			if err != nil {
+				return nil, fmt.Errorf("on_expire[%d]: %w", i, err)
+			}
+			allOpts = append(allOpts, flow.WithOnExpire(fn))
+		}
+		return flow.NewTable(allOpts...)
+	}
+	return starlark.None, nil
+}
+
+func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]flowScriptSpec, error) {
+	return unpackSequence(v, true, "script string, dict, or list", func(item starlark.Value) (flowScriptSpec, error) {
+		switch x := item.(type) {
+		case starlark.String:
+			if string(x) == "" {
+				return flowScriptSpec{}, fmt.Errorf("script code must not be empty")
+			}
+			return flowScriptSpec{code: string(x)}, nil
+		case *starlark.Dict:
+			goVal, err := starutil.ToGo(x, nil)
+			if err != nil {
+				return flowScriptSpec{}, err
+			}
+			m := goVal.(map[string]any)
+			var sc flowScriptSpec
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				val := m[k]
+				if val == nil {
+					continue
+				}
+				switch k {
+				case "code":
+					s, ok := val.(string)
+					if !ok {
+						return flowScriptSpec{}, fmt.Errorf("code must be a string, got %T", val)
+					}
+					sc.code = s
+				case "file":
+					s, ok := val.(string)
+					if !ok {
+						return flowScriptSpec{}, fmt.Errorf("file must be a string, got %T", val)
+					}
+					resolved, err := e.resolveSandboxedPath(s)
+					if err != nil {
+						return flowScriptSpec{}, err
+					}
+					sc.file = resolved
+				case "entry":
+					s, ok := val.(string)
+					if !ok {
+						return flowScriptSpec{}, fmt.Errorf("entry must be a string, got %T", val)
+					}
+					sc.entry = s
+				case "max_steps":
+					n, ok := val.(int)
+					if !ok {
+						return flowScriptSpec{}, fmt.Errorf("max_steps must be an int, got %T", val)
+					}
+					if n <= 0 {
+						return flowScriptSpec{}, fmt.Errorf("max_steps must be positive, got %d", n)
+					}
+					sc.maxSteps = uint64(n)
+				default:
+					return flowScriptSpec{}, fmt.Errorf("unknown script key %q", k)
+				}
+			}
+			if sc.code != "" && sc.file != "" {
+				return flowScriptSpec{}, fmt.Errorf("specify either code or file, not both")
+			}
+			if sc.code == "" && sc.file == "" {
+				return flowScriptSpec{}, fmt.Errorf("either code or file is required")
+			}
+			return sc, nil
+		default:
+			return flowScriptSpec{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
+		}
+	})
+}
+
+// --- I/O Builtins ---
+
+func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, listen       string
+		readBuf, workersV  starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"listen", &listen,
+		"read_buffer_size?", &readBuf,
+		"workers?", &workersV,
+	); err != nil {
+		return nil, err
+	}
+	if listen == "" {
+		return nil, fmt.Errorf("io.udp_server(%q): listen must not be empty", name)
+	}
 	opts := []udpserver.Option{
 		udpserver.WithName(name),
 		udpserver.WithListenAddr(listen),
-		udpserver.WithLogger(ctx.Logger),
 	}
-	r.intVal("read_buffer_size", func(n int) { opts = append(opts, udpserver.WithReadBufferSize(n)) })
-	r.intVal("workers", func(n int) { opts = append(opts, udpserver.WithWorkers(n)) })
-	if err := r.finish(); err != nil {
-		return nil, err
+	if isSet(readBuf) {
+		n, err := unpackInt("read_buffer_size", readBuf)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_server(%q): %w", name, err)
+		}
+		opts = append(opts, udpserver.WithReadBufferSize(n))
 	}
-	return udpserver.New(opts...)
+	if isSet(workersV) {
+		n, err := unpackInt("workers", workersV)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_server(%q): %w", name, err)
+		}
+		opts = append(opts, udpserver.WithWorkers(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return udpserver.New(append(slices.Clone(opts), udpserver.WithLogger(b.logger))...)
+	})
 }
 
-func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
+func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, remote                                           string
+		usePacketDst, bidirectional                            bool
+		sessTO, maxSess, readBuf, replyBuf                     starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"remote?", &remote,
+		"use_packet_dst?", &usePacketDst,
+		"bidirectional?", &bidirectional,
+		"session_timeout?", &sessTO,
+		"max_sessions?", &maxSess,
+		"read_buffer_size?", &readBuf,
+		"reply_buffer_size?", &replyBuf,
+	); err != nil {
+		return nil, err
+	}
+	if remote == "" && !usePacketDst {
+		return nil, fmt.Errorf("io.udp_client(%q): remote or use_packet_dst=True is required", name)
+	}
 	opts := []udpclient.Option{
 		udpclient.WithName(name),
-		udpclient.WithLogger(ctx.Logger),
+		udpclient.WithUsePacketDst(usePacketDst),
+		udpclient.WithBidirectional(bidirectional),
 	}
-	if ctx.Flows != nil {
-		opts = append(opts, udpclient.WithFlowTable(ctx.Flows))
+	if remote != "" {
+		opts = append(opts, udpclient.WithRemoteAddr(remote))
 	}
-	r.nonEmptyStr("remote", func(s string) { opts = append(opts, udpclient.WithRemoteAddr(s)) })
-	r.boolVal("use_packet_dst", func(b bool) { opts = append(opts, udpclient.WithUsePacketDst(b)) })
-	r.boolVal("bidirectional", func(b bool) { opts = append(opts, udpclient.WithBidirectional(b)) })
-	r.duration("session_timeout", func(d time.Duration) { opts = append(opts, udpclient.WithSessionTimeout(d)) })
-	r.intVal("max_sessions", func(n int) { opts = append(opts, udpclient.WithMaxSessions(n)) })
-	r.intVal("read_buffer_size", func(n int) { opts = append(opts, udpclient.WithReadBufferSize(n)) })
-	r.intVal("reply_buffer_size", func(n int) { opts = append(opts, udpclient.WithReplyBufferSize(n)) })
-	if err := r.finish(); err != nil {
-		return nil, err
+	if isSet(sessTO) {
+		d, err := unpackDuration("session_timeout", sessTO)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
+		}
+		opts = append(opts, udpclient.WithSessionTimeout(d))
 	}
-	return udpclient.New(opts...)
+	if isSet(maxSess) {
+		n, err := unpackInt("max_sessions", maxSess)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
+		}
+		opts = append(opts, udpclient.WithMaxSessions(n))
+	}
+	if isSet(readBuf) {
+		n, err := unpackInt("read_buffer_size", readBuf)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
+		}
+		opts = append(opts, udpclient.WithReadBufferSize(n))
+	}
+	if isSet(replyBuf) {
+		n, err := unpackInt("reply_buffer_size", replyBuf)
+		if err != nil {
+			return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
+		}
+		opts = append(opts, udpclient.WithReplyBufferSize(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		all := append(slices.Clone(opts), udpclient.WithLogger(b.logger))
+		if b.flows != nil {
+			all = append(all, udpclient.WithFlowTable(b.flows))
+		}
+		return udpclient.New(all...)
+	})
 }
 
-func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
-	opts := []afpacket.Option{
-		afpacket.WithName(name),
-		afpacket.WithLogger(ctx.Logger),
-	}
-	r.str("iface", func(s string) { opts = append(opts, afpacket.WithInterface(s)) })
-	r.intVal("snaplen", func(n int) { opts = append(opts, afpacket.WithSnapLen(n)) })
-	r.intVal("max_packets", func(n int) { opts = append(opts, afpacket.WithMaxPackets(n)) })
-	if err := r.finish(); err != nil {
+func (e *scriptEnv) builtinAFPacket(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, iface          string
+		snaplenV, maxPktsV   starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"iface?", &iface,
+		"snaplen?", &snaplenV,
+		"max_packets?", &maxPktsV,
+	); err != nil {
 		return nil, err
 	}
-	return afpacket.New(opts...)
+	opts := []afpacket.Option{afpacket.WithName(name)}
+	if iface != "" {
+		opts = append(opts, afpacket.WithInterface(iface))
+	}
+	if isSet(snaplenV) {
+		n, err := unpackInt("snaplen", snaplenV)
+		if err != nil {
+			return nil, fmt.Errorf("io.afpacket(%q): %w", name, err)
+		}
+		opts = append(opts, afpacket.WithSnapLen(n))
+	}
+	if isSet(maxPktsV) {
+		n, err := unpackInt("max_packets", maxPktsV)
+		if err != nil {
+			return nil, fmt.Errorf("io.afpacket(%q): %w", name, err)
+		}
+		opts = append(opts, afpacket.WithMaxPackets(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return afpacket.New(append(slices.Clone(opts), afpacket.WithLogger(b.logger))...)
+	})
 }
 
-func buildFile(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
+func (e *scriptEnv) builtinFile(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, path, delim string
+		appendMode, syncF bool
+		maxPktsV          starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"path?", &path,
+		"append?", &appendMode,
+		"delimiter?", &delim,
+		"sync?", &syncF,
+		"max_packets?", &maxPktsV,
+	); err != nil {
+		return nil, err
+	}
 	opts := []file.Option{
 		file.WithName(name),
-		file.WithLogger(ctx.Logger),
+		file.WithAppend(appendMode),
+		file.WithSync(syncF),
 	}
-	r.nonEmptyStr("path", func(s string) { opts = append(opts, file.WithPath(s)) })
-	r.boolVal("append", func(b bool) { opts = append(opts, file.WithAppend(b)) })
-	r.str("delimiter", func(s string) { opts = append(opts, file.WithDelimiter([]byte(s))) })
-	r.boolVal("sync", func(b bool) { opts = append(opts, file.WithSync(b)) })
-	r.intVal("max_packets", func(n int) { opts = append(opts, file.WithMaxPackets(n)) })
-	if err := r.finish(); err != nil {
-		return nil, err
+	if path != "" {
+		opts = append(opts, file.WithPath(path))
 	}
-	return file.New(opts...)
+	if delim != "" {
+		opts = append(opts, file.WithDelimiter([]byte(delim)))
+	}
+	if isSet(maxPktsV) {
+		n, err := unpackInt("max_packets", maxPktsV)
+		if err != nil {
+			return nil, fmt.Errorf("io.file(%q): %w", name, err)
+		}
+		opts = append(opts, file.WithMaxPackets(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return file.New(append(slices.Clone(opts), file.WithLogger(b.logger))...)
+	})
 }
 
-func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
-	path := r.reqString("path")
+func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, path                    string
+		snaplenV, linkTypeV, maxPktsV starlark.Value
+		syncF                         bool
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"path", &path,
+		"snaplen?", &snaplenV,
+		"link_type?", &linkTypeV,
+		"sync?", &syncF,
+		"max_packets?", &maxPktsV,
+	); err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, fmt.Errorf("io.pcap(%q): path must not be empty", name)
+	}
 	opts := []pcap.Option{
 		pcap.WithName(name),
 		pcap.WithPath(path),
-		pcap.WithLogger(ctx.Logger),
+		pcap.WithSync(syncF),
 	}
-	r.intVal("snaplen", func(n int) {
+	if isSet(snaplenV) {
+		n, err := unpackInt("snaplen", snaplenV)
+		if err != nil {
+			return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
+		}
 		if n <= 0 || uint64(n) > math.MaxUint32 {
-			r.fail(fmt.Errorf("snaplen must be in [1, %d], got %d", uint32(math.MaxUint32), n))
-			return
+			return nil, fmt.Errorf("io.pcap(%q): snaplen must be in [1, %d], got %d", name, uint32(math.MaxUint32), n)
 		}
 		opts = append(opts, pcap.WithSnapLen(uint32(n)))
-	})
-	r.raw("link_type", func(v any) error {
-		lt, err := parsePCAPLinkType(v)
-		if err != nil {
-			return fmt.Errorf("link_type: %w", err)
+	}
+	if isSet(linkTypeV) {
+		var lt uint32
+		switch x := linkTypeV.(type) {
+		case starlark.String:
+			parsed, err := pcap.ParseLinkType(string(x))
+			if err != nil {
+				return nil, fmt.Errorf("io.pcap(%q): link_type: %w", name, err)
+			}
+			lt = parsed
+		case starlark.Int:
+			n, err := unpackInt("link_type", x)
+			if err != nil {
+				return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
+			}
+			if n < 0 || uint64(n) > math.MaxUint32 {
+				return nil, fmt.Errorf("io.pcap(%q): link_type %d out of range", name, n)
+			}
+			lt = uint32(n)
+		default:
+			return nil, fmt.Errorf("io.pcap(%q): link_type must be a name or int, got %s", name, linkTypeV.Type())
 		}
 		opts = append(opts, pcap.WithLinkType(lt))
-		return nil
-	})
-	r.boolVal("sync", func(b bool) { opts = append(opts, pcap.WithSync(b)) })
-	r.intVal("max_packets", func(n int) { opts = append(opts, pcap.WithMaxPackets(n)) })
-	if err := r.finish(); err != nil {
-		return nil, err
 	}
-	return pcap.New(opts...)
+	if isSet(maxPktsV) {
+		n, err := unpackInt("max_packets", maxPktsV)
+		if err != nil {
+			return nil, fmt.Errorf("io.pcap(%q): %w", name, err)
+		}
+		opts = append(opts, pcap.WithMaxPackets(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return pcap.New(append(slices.Clone(opts), pcap.WithLogger(b.logger))...)
+	})
 }
 
-func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
+func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, iface, address string
+		mtuV                 starlark.Value
+		up                   bool
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"iface?", &iface,
+		"mtu?", &mtuV,
+		"address?", &address,
+		"up?", &up,
+	); err != nil {
+		return nil, err
+	}
 	opts := []tun.Option{
 		tun.WithName(name),
-		tun.WithLogger(ctx.Logger),
+		tun.WithUp(up),
 	}
-	r.str("iface", func(s string) { opts = append(opts, tun.WithInterface(s)) })
-	r.intVal("mtu", func(n int) { opts = append(opts, tun.WithMTU(n)) })
-	r.nonEmptyStr("address", func(s string) { opts = append(opts, tun.WithAddress(s)) })
-	r.boolVal("up", func(b bool) { opts = append(opts, tun.WithUp(b)) })
-	if err := r.finish(); err != nil {
-		return nil, err
+	if iface != "" {
+		opts = append(opts, tun.WithInterface(iface))
 	}
-	return tun.New(opts...)
+	if address != "" {
+		opts = append(opts, tun.WithAddress(address))
+	}
+	if isSet(mtuV) {
+		n, err := unpackInt("mtu", mtuV)
+		if err != nil {
+			return nil, fmt.Errorf("io.tun(%q): %w", name, err)
+		}
+		opts = append(opts, tun.WithMTU(n))
+	}
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return tun.New(append(slices.Clone(opts), tun.WithLogger(b.logger))...)
+	})
 }
 
-func buildWireGuard(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	r := newCfgReader(cfg)
-	privKey := r.reqString("private_key")
+func (e *scriptEnv) builtinWireGuard(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, privKey, uapi                              string
+		listenPortV, mtuV, outBufV, replyBufV, peersVal  starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"private_key", &privKey,
+		"listen_port?", &listenPortV,
+		"mtu?", &mtuV,
+		"uapi?", &uapi,
+		"outbound_buffer_size?", &outBufV,
+		"reply_buffer_size?", &replyBufV,
+		"peers?", &peersVal,
+	); err != nil {
+		return nil, err
+	}
+	if privKey == "" {
+		return nil, fmt.Errorf("io.wireguard(%q): private_key must not be empty", name)
+	}
 	opts := []wireguard.Option{
 		wireguard.WithName(name),
 		wireguard.WithPrivateKey(privKey),
-		wireguard.WithLogger(ctx.Logger),
 	}
-	r.intVal("listen_port", func(n int) { opts = append(opts, wireguard.WithListenPort(n)) })
-	r.intVal("mtu", func(n int) { opts = append(opts, wireguard.WithMTU(n)) })
-	r.nonEmptyStr("uapi", func(s string) { opts = append(opts, wireguard.WithUAPI(s)) })
-	r.intVal("outbound_buffer_size", func(n int) { opts = append(opts, wireguard.WithOutboundBufferSize(n)) })
-	r.intVal("reply_buffer_size", func(n int) { opts = append(opts, wireguard.WithReplyBufferSize(n)) })
-	r.raw("peers", func(v any) error {
-		peerMaps, err := toMapSlice(v)
+	if isSet(listenPortV) {
+		n, err := unpackInt("listen_port", listenPortV)
 		if err != nil {
-			return fmt.Errorf("peers: %w", err)
+			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
 		}
-		for i, pm := range peerMaps {
-			p, err := buildWireGuardPeer(pm)
-			if err != nil {
-				return fmt.Errorf("peers[%d]: %w", i, err)
+		opts = append(opts, wireguard.WithListenPort(n))
+	}
+	if isSet(mtuV) {
+		n, err := unpackInt("mtu", mtuV)
+		if err != nil {
+			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
+		}
+		opts = append(opts, wireguard.WithMTU(n))
+	}
+	if uapi != "" {
+		opts = append(opts, wireguard.WithUAPI(uapi))
+	}
+	if isSet(outBufV) {
+		n, err := unpackInt("outbound_buffer_size", outBufV)
+		if err != nil {
+			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
+		}
+		opts = append(opts, wireguard.WithOutboundBufferSize(n))
+	}
+	if isSet(replyBufV) {
+		n, err := unpackInt("reply_buffer_size", replyBufV)
+		if err != nil {
+			return nil, fmt.Errorf("io.wireguard(%q): %w", name, err)
+		}
+		opts = append(opts, wireguard.WithReplyBufferSize(n))
+	}
+	if isSet(peersVal) {
+		peers, err := unpackSequence(peersVal, false, "list of peer(...)", func(item starlark.Value) (wireguard.PeerConfig, error) {
+			ph, ok := item.(*peerHandle)
+			if !ok {
+				return wireguard.PeerConfig{}, fmt.Errorf("expected peer(...), got %s", item.Type())
 			}
+			return ph.cfg, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("io.wireguard(%q): peers: %w", name, err)
+		}
+		for _, p := range peers {
 			opts = append(opts, wireguard.WithPeer(p))
 		}
-		return nil
-	})
-	if err := r.finish(); err != nil {
-		return nil, err
 	}
-	return wireguard.New(opts...)
+	return e.addIO(name, func(b *buildState) (any, error) {
+		return wireguard.New(append(slices.Clone(opts), wireguard.WithLogger(b.logger))...)
+	})
 }
 
-func buildWireGuardPeer(cfg map[string]any) (wireguard.PeerConfig, error) {
-	r := newCfgReader(cfg)
-	p := wireguard.PeerConfig{PublicKey: r.reqString("public_key")}
-	r.str("preshared_key", func(s string) { p.PresharedKey = s })
-	r.str("endpoint", func(s string) { p.Endpoint = s })
-	r.raw("allowed_ips", func(v any) error {
-		ips, err := parseStringList("allowed_ips", v)
+func builtinPeer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
+	}
+	var (
+		pubKey, psk, endpoint string
+		allowedVal, kaVal     starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), nil, kwargs,
+		"public_key", &pubKey,
+		"preshared_key?", &psk,
+		"endpoint?", &endpoint,
+		"allowed_ips?", &allowedVal,
+		"persistent_keepalive?", &kaVal,
+	); err != nil {
+		return nil, err
+	}
+	if pubKey == "" {
+		return nil, fmt.Errorf("peer: public_key must not be empty")
+	}
+	p := wireguard.PeerConfig{
+		PublicKey:    pubKey,
+		PresharedKey: psk,
+		Endpoint:     endpoint,
+	}
+	if isSet(allowedVal) {
+		ips, err := unpackStringList(allowedVal)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("peer: allowed_ips: %w", err)
 		}
 		p.AllowedIPs = ips
-		return nil
-	})
-	r.intVal("persistent_keepalive", func(n int) {
+	}
+	if isSet(kaVal) {
+		n, err := unpackInt("persistent_keepalive", kaVal)
+		if err != nil {
+			return nil, fmt.Errorf("peer: %w", err)
+		}
 		if n < 0 {
-			r.fail(fmt.Errorf("persistent_keepalive must be non-negative, got %d", n))
-			return
+			return nil, fmt.Errorf("peer: persistent_keepalive must be non-negative, got %d", n)
 		}
 		p.PersistentKeepalive = n
-	})
-	if err := r.finish(); err != nil {
-		return wireguard.PeerConfig{}, err
 	}
-	return p, nil
+	return &peerHandle{cfg: p}, nil
 }
 
-func parsePCAPLinkType(v any) (uint32, error) {
-	if s, ok := v.(string); ok {
-		return pcap.ParseLinkType(s)
-	}
-	n, err := conv.ToInt(v)
-	if err != nil {
-		return 0, fmt.Errorf("must be a link type name or integer, got %T", v)
-	}
-	if n < 0 || uint64(n) > math.MaxUint32 {
-		return 0, fmt.Errorf("link_type %d out of range", n)
-	}
-	return uint32(n), nil
-}
+// --- Transform & Rule Builtins ---
 
-func buildEchoTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	r := newCfgReader(cfg)
-	opts := []echo.Option{echo.WithName(name)}
-	r.str("prefix", func(s string) { opts = append(opts, echo.WithPrefix([]byte(s))) })
-	if err := r.finish(); err != nil {
+func (e *scriptEnv) builtinEcho(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name, prefix string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &name, "prefix?", &prefix); err != nil {
 		return nil, err
 	}
-	return echo.New(opts...)
+	opts := []echo.Option{echo.WithName(name)}
+	if prefix != "" {
+		opts = append(opts, echo.WithPrefix([]byte(prefix)))
+	}
+	return e.addTransform(name, func(_ *buildState) (module.Transformer, error) {
+		return echo.New(opts...)
+	})
 }
 
-func buildStarlarkTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	r := newCfgReader(cfg)
-	opts := []starlarktx.Option{
-		starlarktx.WithName(name),
-		starlarktx.WithLogger(ctx.Logger),
+func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, code, filePath, entry string
+		maxStepsVal                 starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"code?", &code,
+		"file?", &filePath,
+		"entry?", &entry,
+		"max_steps?", &maxStepsVal,
+	); err != nil {
+		return nil, err
 	}
-	r.str("code", func(s string) { opts = append(opts, starlarktx.WithCode(s)) })
-	r.str("file", func(s string) { opts = append(opts, starlarktx.WithFile(s)) })
-	r.str("entry", func(s string) { opts = append(opts, starlarktx.WithEntry(s)) })
-	r.intVal("max_steps", func(n int) {
+	hasFile := hasKwarg(kwargs, "file")
+	hasCode := hasKwarg(kwargs, "code")
+	if hasCode && hasFile {
+		return nil, fmt.Errorf("transform.starlark(%q): specify either code or file, not both", name)
+	}
+	if !hasCode && !hasFile {
+		return nil, fmt.Errorf("transform.starlark(%q): either code or file is required", name)
+	}
+
+	opts := []starlarktx.Option{starlarktx.WithName(name)}
+	if hasCode {
+		opts = append(opts, starlarktx.WithCode(code))
+	}
+	if hasFile {
+		resolved, err := e.resolveSandboxedPath(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("transform.starlark(%q): %w", name, err)
+		}
+		opts = append(opts, starlarktx.WithFile(resolved))
+	}
+	if entry != "" {
+		opts = append(opts, starlarktx.WithEntry(entry))
+	}
+	if isSet(maxStepsVal) {
+		n, err := unpackInt("max_steps", maxStepsVal)
+		if err != nil {
+			return nil, fmt.Errorf("transform.starlark(%q): %w", name, err)
+		}
 		if n <= 0 {
-			r.fail(fmt.Errorf("max_steps must be positive, got %d", n))
-			return
+			return nil, fmt.Errorf("transform.starlark(%q): max_steps must be positive, got %d", name, n)
 		}
 		opts = append(opts, starlarktx.WithMaxSteps(uint64(n)))
-	})
-	if err := r.finish(); err != nil {
-		return nil, err
 	}
-	return starlarktx.New(opts...)
+	return e.addTransform(name, func(b *buildState) (module.Transformer, error) {
+		return starlarktx.New(append(slices.Clone(opts), starlarktx.WithLogger(b.logger))...)
+	})
 }
 
-func buildFilterTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	r := newCfgReader(cfg)
-	opts := []filter.Option{filter.WithFilterName(name)}
-	r.nonEmptyStr("default_action", func(s string) {
-		act, err := filter.ParseAction(s)
+func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, defaultAction string
+		trace               bool
+		rulesVal            starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"default_action?", &defaultAction,
+		"trace?", &trace,
+		"rules?", &rulesVal,
+	); err != nil {
+		return nil, err
+	}
+	opts := []filter.Option{
+		filter.WithFilterName(name),
+		filter.WithTrace(trace),
+	}
+	if defaultAction != "" {
+		act, err := filter.ParseAction(defaultAction)
 		if err != nil {
-			r.fail(fmt.Errorf("invalid default_action: %w", err))
-			return
+			return nil, fmt.Errorf("transform.filter(%q): invalid default_action: %w", name, err)
 		}
 		opts = append(opts, filter.WithDefaultAction(act))
-	})
-	r.boolVal("trace", func(b bool) { opts = append(opts, filter.WithTrace(b)) })
-
-	var ruleMaps []map[string]any
-	r.raw("rules", func(v any) error {
+	}
+	var rules []*filter.Rule
+	if isSet(rulesVal) {
 		var err error
-		ruleMaps, err = toMapSlice(v)
-		if err != nil {
-			return fmt.Errorf("rules: %w", err)
-		}
-		return nil
-	})
-	if err := r.finish(); err != nil {
-		return nil, err
-	}
-
-	f, err := filter.New(opts...)
-	if err != nil {
-		return nil, err
-	}
-	for i, rm := range ruleMaps {
-		rule, err := buildFilterRule(rm)
-		if err != nil {
-			return nil, fmt.Errorf("rules[%d]: %w", i, err)
-		}
-		if err := f.AddRule(rule); err != nil {
-			return nil, fmt.Errorf("rules[%d]: %w", i, err)
-		}
-	}
-	return f, nil
-}
-
-func buildFilterRule(cfg map[string]any) (*filter.Rule, error) {
-	r := newCfgReader(cfg)
-	var opts []filter.RuleOption
-	r.nonEmptyStr("name", func(s string) { opts = append(opts, filter.WithName(s)) })
-	r.intVal("order", func(n int) {
-		if n < 0 {
-			r.fail(fmt.Errorf("order must be non-negative, got %d", n))
-			return
-		}
-		opts = append(opts, filter.WithOrder(uint64(n)))
-	})
-	if actStr := r.reqString("action"); actStr != "" {
-		act, err := filter.ParseAction(actStr)
-		if err != nil {
-			r.fail(err)
-		} else {
-			opts = append(opts, filter.WithAction(act))
-		}
-	}
-	opts = append(opts, parseRuleMatchOptions(r)...)
-	if err := r.finish(); err != nil {
-		return nil, err
-	}
-	return filter.NewRule(opts...)
-}
-
-func buildRouteMatcher(match map[string]any) (*filter.Rule, error) {
-	r := newCfgReader(match)
-	opts := parseRuleMatchOptions(r)
-	if err := r.finish(); err != nil {
-		return nil, err
-	}
-	return filter.NewRule(opts...)
-}
-
-type ruleMatcher struct {
-	key   string
-	parse func(key string, v any) ([]filter.RuleOption, error)
-}
-
-func mapRuleOpts[T any](vals []T, fn func(T) filter.RuleOption) []filter.RuleOption {
-	out := make([]filter.RuleOption, len(vals))
-	for i, v := range vals {
-		out[i] = fn(v)
-	}
-	return out
-}
-
-func listMatcher[T any](key string, parse func(string, any) ([]T, error), fn func(T) filter.RuleOption) ruleMatcher {
-	return ruleMatcher{
-		key: key,
-		parse: func(k string, v any) ([]filter.RuleOption, error) {
-			vals, err := parse(k, v)
-			if err != nil {
-				return nil, err
+		rules, err = unpackSequence(rulesVal, false, "list of rule(...)", func(item starlark.Value) (*filter.Rule, error) {
+			rh, ok := item.(*ruleHandle)
+			if !ok {
+				return nil, fmt.Errorf("expected rule(...), got %s", item.Type())
 			}
-			return mapRuleOpts(vals, fn), nil
-		},
+			return rh.rule, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("transform.filter(%q): rules: %w", name, err)
+		}
+	}
+	return e.addTransform(name, func(_ *buildState) (module.Transformer, error) {
+		f, err := filter.New(opts...)
+		if err != nil {
+			return nil, err
+		}
+		for i, r := range rules {
+			if err := f.AddRule(r); err != nil {
+				return nil, fmt.Errorf("rules[%d]: %w", i, err)
+			}
+		}
+		return f, nil
+	})
+}
+
+func listRuleMatcher[T any](parse func(starlark.Value) ([]T, error), fn func(T) filter.RuleOption) func(starlark.Value) ([]filter.RuleOption, error) {
+	return func(v starlark.Value) ([]filter.RuleOption, error) {
+		vals, err := parse(v)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]filter.RuleOption, len(vals))
+		for i, item := range vals {
+			out[i] = fn(item)
+		}
+		return out, nil
 	}
 }
 
-var ruleMatchers = []ruleMatcher{
-	listMatcher("proto", parseProtoList, filter.WithProto),
-	listMatcher("not_proto", parseProtoList, filter.WithNotProto),
-	listMatcher("src_net", parseStringList, filter.WithSrcNet),
-	listMatcher("not_src_net", parseStringList, filter.WithNotSrcNet),
-	listMatcher("dst_net", parseStringList, filter.WithDstNet),
-	listMatcher("not_dst_net", parseStringList, filter.WithNotDstNet),
-	listMatcher("src_port", parsePortList, filter.WithSrcPort),
-	listMatcher("not_src_port", parsePortList, filter.WithNotSrcPort),
-	listMatcher("dst_port", parsePortList, filter.WithDstPort),
-	listMatcher("not_dst_port", parsePortList, filter.WithNotDstPort),
-	listMatcher("src_addr_port", parseStringList, filter.WithSrcAddrPort),
-	listMatcher("not_src_addr_port", parseStringList, filter.WithNotSrcAddrPort),
-	listMatcher("dst_addr_port", parseStringList, filter.WithDstAddrPort),
-	listMatcher("not_dst_addr_port", parseStringList, filter.WithNotDstAddrPort),
-	listMatcher("src_iface", parseStringList, filter.WithSrcIface),
-	listMatcher("not_src_iface", parseStringList, filter.WithNotSrcIface),
-	listMatcher("dst_iface", parseStringList, filter.WithDstIface),
-	listMatcher("not_dst_iface", parseStringList, filter.WithNotDstIface),
-	listMatcher("state", parseFlowStateList, filter.WithState),
-	listMatcher("not_state", parseFlowStateList, filter.WithNotState),
-	listMatcher("direction", parseFlowDirectionList, filter.WithDirection),
-	listMatcher("not_direction", parseFlowDirectionList, filter.WithNotDirection),
+var starlarkRuleMatchers = map[string]func(starlark.Value) ([]filter.RuleOption, error){
+	"proto":             listRuleMatcher(unpackProtoList, filter.WithProto),
+	"not_proto":         listRuleMatcher(unpackProtoList, filter.WithNotProto),
+	"src_net":           listRuleMatcher(unpackStringList, filter.WithSrcNet),
+	"not_src_net":       listRuleMatcher(unpackStringList, filter.WithNotSrcNet),
+	"dst_net":           listRuleMatcher(unpackStringList, filter.WithDstNet),
+	"not_dst_net":       listRuleMatcher(unpackStringList, filter.WithNotDstNet),
+	"src_port":          listRuleMatcher(unpackPortList, filter.WithSrcPort),
+	"not_src_port":      listRuleMatcher(unpackPortList, filter.WithNotSrcPort),
+	"dst_port":          listRuleMatcher(unpackPortList, filter.WithDstPort),
+	"not_dst_port":      listRuleMatcher(unpackPortList, filter.WithNotDstPort),
+	"src_addr_port":     listRuleMatcher(unpackStringList, filter.WithSrcAddrPort),
+	"not_src_addr_port": listRuleMatcher(unpackStringList, filter.WithNotSrcAddrPort),
+	"dst_addr_port":     listRuleMatcher(unpackStringList, filter.WithDstAddrPort),
+	"not_dst_addr_port": listRuleMatcher(unpackStringList, filter.WithNotDstAddrPort),
+	"src_iface":         listRuleMatcher(unpackStringList, filter.WithSrcIface),
+	"not_src_iface":     listRuleMatcher(unpackStringList, filter.WithNotSrcIface),
+	"dst_iface":         listRuleMatcher(unpackStringList, filter.WithDstIface),
+	"not_dst_iface":     listRuleMatcher(unpackStringList, filter.WithNotDstIface),
+	"state":             listRuleMatcher(unpackFlowStateList, filter.WithState),
+	"not_state":         listRuleMatcher(unpackFlowStateList, filter.WithNotState),
+	"direction":         listRuleMatcher(unpackFlowDirectionList, filter.WithDirection),
+	"not_direction":     listRuleMatcher(unpackFlowDirectionList, filter.WithNotDirection),
 }
 
-func parseRuleMatchOptions(r *cfgReader) []filter.RuleOption {
-	var opts []filter.RuleOption
-	for _, m := range ruleMatchers {
-		r.raw(m.key, func(v any) error {
-			parsed, err := m.parse(m.key, v)
+func unpackRuleMatchers(kwargs []starlark.Tuple, allowRuleMeta bool) (opts []filter.RuleOption, actionSet bool, err error) {
+	for _, kv := range kwargs {
+		k := string(kv[0].(starlark.String))
+		v := kv[1]
+		if v == starlark.None {
+			continue
+		}
+		if parseFn, ok := starlarkRuleMatchers[k]; ok {
+			parsed, err := parseFn(v)
 			if err != nil {
-				return err
+				return nil, false, fmt.Errorf("%s: %w", k, err)
 			}
 			opts = append(opts, parsed...)
-			return nil
-		})
-	}
-	r.nonEmptyStr("payload", func(s string) { opts = append(opts, filter.WithPayload(s)) })
-	return opts
-}
-
-// cfgReader parses keys from a module config map with sticky error handling
-// and tracks every key inspected so finish() can reject unknown keys.
-type cfgReader struct {
-	cfg  map[string]any
-	seen map[string]bool
-	err  error
-}
-
-func newCfgReader(cfg map[string]any) *cfgReader {
-	return &cfgReader{
-		cfg:  cfg,
-		seen: make(map[string]bool, len(cfg)),
-	}
-}
-
-func (r *cfgReader) fail(err error) {
-	if r.err == nil {
-		r.err = err
-	}
-}
-
-func (r *cfgReader) lookup(key string) (any, bool) {
-	r.seen[key] = true
-	if r.err != nil {
-		return nil, false
-	}
-	v, ok := r.cfg[key]
-	if !ok || v == nil {
-		return nil, false
-	}
-	return v, true
-}
-
-func (r *cfgReader) reqString(key string) string {
-	v, ok := r.lookup(key)
-	if r.err != nil {
-		return ""
-	}
-	if !ok {
-		r.fail(fmt.Errorf("missing required field %q", key))
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		r.fail(fmt.Errorf("%s must be a string, got %T", key, v))
-		return ""
-	}
-	if s == "" {
-		r.fail(fmt.Errorf("missing required field %q", key))
-		return ""
-	}
-	return s
-}
-
-func (r *cfgReader) str(key string, apply func(string)) {
-	v, ok := r.lookup(key)
-	if !ok {
-		return
-	}
-	s, ok := v.(string)
-	if !ok {
-		r.fail(fmt.Errorf("%s must be a string, got %T", key, v))
-		return
-	}
-	apply(s)
-}
-
-func (r *cfgReader) nonEmptyStr(key string, apply func(string)) {
-	r.str(key, func(s string) {
-		if s != "" {
-			apply(s)
+			continue
 		}
-	})
-}
-
-func (r *cfgReader) boolVal(key string, apply func(bool)) {
-	v, ok := r.lookup(key)
-	if !ok {
-		return
-	}
-	b, ok := v.(bool)
-	if !ok {
-		r.fail(fmt.Errorf("%s must be a bool, got %T", key, v))
-		return
-	}
-	apply(b)
-}
-
-func (r *cfgReader) intVal(key string, apply func(int)) {
-	v, ok := r.lookup(key)
-	if !ok {
-		return
-	}
-	n, err := conv.ToInt(v)
-	if err != nil {
-		r.fail(fmt.Errorf("%s: %w", key, err))
-		return
-	}
-	apply(n)
-}
-
-const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
-
-func (r *cfgReader) duration(key string, apply func(time.Duration)) {
-	v, ok := r.lookup(key)
-	if !ok {
-		return
-	}
-	switch d := v.(type) {
-	case time.Duration:
-		apply(d)
-	case string:
-		parsed, err := time.ParseDuration(d)
-		if err != nil {
-			r.fail(fmt.Errorf("%s: invalid duration %q: %w", key, d, err))
-			return
-		}
-		apply(parsed)
-	case int:
-		if int64(d) < -maxDurationSeconds || int64(d) > maxDurationSeconds {
-			r.fail(fmt.Errorf("%s: duration %d seconds overflows time.Duration", key, d))
-			return
-		}
-		apply(time.Duration(d) * time.Second)
-	case int64:
-		if d < -maxDurationSeconds || d > maxDurationSeconds {
-			r.fail(fmt.Errorf("%s: duration %d seconds overflows time.Duration", key, d))
-			return
-		}
-		apply(time.Duration(d) * time.Second)
-	case float64:
-		if math.IsNaN(d) || math.IsInf(d, 0) {
-			r.fail(fmt.Errorf("%s: invalid duration %v", key, d))
-			return
-		}
-		if d < -float64(maxDurationSeconds) || d > float64(maxDurationSeconds) {
-			r.fail(fmt.Errorf("%s: duration %v seconds overflows time.Duration", key, d))
-			return
-		}
-		dur := time.Duration(d * float64(time.Second))
-		if d > 0 && dur <= 0 {
-			r.fail(fmt.Errorf("%s: duration %v seconds is smaller than 1ns", key, d))
-			return
-		}
-		apply(dur)
-	default:
-		r.fail(fmt.Errorf("%s must be a duration string or seconds, got %T", key, v))
-	}
-}
-
-func (r *cfgReader) raw(key string, apply func(any) error) {
-	v, ok := r.lookup(key)
-	if !ok {
-		return
-	}
-	if err := apply(v); err != nil {
-		r.fail(err)
-	}
-}
-
-func (r *cfgReader) finish() error {
-	for _, k := range slices.Sorted(maps.Keys(r.cfg)) {
-		if !r.seen[k] {
-			return fmt.Errorf("unknown config key %q", k)
-		}
-	}
-	return r.err
-}
-
-func parseListOrSingle[T any](v any, key string, parseOne func(any) (T, error)) ([]T, error) {
-	if elems, ok := v.([]any); ok {
-		out := make([]T, len(elems))
-		for i, elem := range elems {
-			parsed, err := parseOne(elem)
-			if err != nil {
-				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+		switch k {
+		case "name":
+			if !allowRuleMeta {
+				return nil, false, fmt.Errorf("unexpected keyword argument %q", k)
 			}
-			out[i] = parsed
-		}
-		return out, nil
-	}
-	parsed, err := parseOne(v)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", key, err)
-	}
-	return []T{parsed}, nil
-}
-
-func parseStringList(key string, v any) ([]string, error) {
-	switch val := v.(type) {
-	case string:
-		return []string{val}, nil
-	case []string:
-		return val, nil
-	case []any:
-		out := make([]string, len(val))
-		for i, elem := range val {
-			s, ok := elem.(string)
+			s, ok := v.(starlark.String)
 			if !ok {
-				return nil, fmt.Errorf("%s[%d] must be a string, got %T", key, i, elem)
+				return nil, false, fmt.Errorf("name must be a string, got %s", v.Type())
 			}
-			out[i] = s
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("%s must be a string or list of strings, got %T", key, v)
-	}
-}
-
-func parsePortList(key string, v any) ([]uint16, error) {
-	parseOne := func(elem any) (uint16, error) {
-		n, err := conv.ToInt(elem)
-		if err != nil {
-			return 0, err
-		}
-		if n < 0 || n > math.MaxUint16 {
-			return 0, fmt.Errorf("port %d out of range [0, 65535]", n)
-		}
-		return uint16(n), nil
-	}
-
-	switch val := v.(type) {
-	case []uint16:
-		return val, nil
-	case []int:
-		out := make([]uint16, len(val))
-		for i, n := range val {
-			p, err := parseOne(n)
+			if string(s) != "" {
+				opts = append(opts, filter.WithName(string(s)))
+			}
+		case "order":
+			if !allowRuleMeta {
+				return nil, false, fmt.Errorf("unexpected keyword argument %q", k)
+			}
+			n, err := unpackInt("order", v)
 			if err != nil {
-				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+				return nil, false, err
 			}
-			out[i] = p
-		}
-		return out, nil
-	default:
-		return parseListOrSingle(val, key, parseOne)
-	}
-}
-
-func parseProtoList(key string, v any) ([]proto.Proto, error) {
-	parseOne := func(elem any) (proto.Proto, error) {
-		switch p := elem.(type) {
-		case proto.Proto:
-			return p, nil
-		case string:
-			return proto.Parse(p)
+			if n < 0 {
+				return nil, false, fmt.Errorf("order must be non-negative, got %d", n)
+			}
+			opts = append(opts, filter.WithOrder(uint64(n)))
+		case "action":
+			if !allowRuleMeta {
+				return nil, false, fmt.Errorf("unexpected keyword argument %q", k)
+			}
+			s, ok := v.(starlark.String)
+			if !ok {
+				return nil, false, fmt.Errorf("action must be a string, got %s", v.Type())
+			}
+			act, err := filter.ParseAction(string(s))
+			if err != nil {
+				return nil, false, err
+			}
+			opts = append(opts, filter.WithAction(act))
+			actionSet = true
+		case "payload":
+			s, ok := v.(starlark.String)
+			if !ok {
+				return nil, false, fmt.Errorf("payload must be a string, got %s", v.Type())
+			}
+			if string(s) != "" {
+				opts = append(opts, filter.WithPayload(string(s)))
+			}
 		default:
-			n, err := conv.ToInt(elem)
-			if err != nil {
-				return 0, fmt.Errorf("must be a protocol name or number, got %T", elem)
-			}
-			return proto.Parse(strconv.Itoa(n))
+			return nil, false, fmt.Errorf("unknown matcher key %q", k)
 		}
 	}
+	return opts, actionSet, nil
+}
 
-	switch val := v.(type) {
-	case []string:
-		out := make([]proto.Proto, len(val))
-		for i, s := range val {
-			p, err := proto.Parse(s)
-			if err != nil {
-				return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+func builtinRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
+	}
+	opts, actionSet, err := unpackRuleMatchers(kwargs, true)
+	if err != nil {
+		return nil, fmt.Errorf("rule: %w", err)
+	}
+	if !actionSet {
+		return nil, fmt.Errorf("rule: missing required argument %q", "action")
+	}
+	r, err := filter.NewRule(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("rule: %w", err)
+	}
+	return &ruleHandle{rule: r}, nil
+}
+
+func builtinRoute(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("%s: got %d positional arguments, want at most 1 (to)", fn.Name(), len(args))
+	}
+	var toVal starlark.Value
+	if len(args) == 1 {
+		toVal = args[0]
+	}
+	var matchKwargs []starlark.Tuple
+	for _, kv := range kwargs {
+		k := string(kv[0].(starlark.String))
+		switch k {
+		case "to":
+			if toVal != nil {
+				return nil, fmt.Errorf("%s: duplicate argument %q", fn.Name(), "to")
 			}
-			out[i] = p
+			toVal = kv[1]
+		case "name":
+			if _, ok := kv[1].(starlark.String); !ok {
+				return nil, fmt.Errorf("%s: name must be a string, got %s", fn.Name(), kv[1].Type())
+			}
+		default:
+			matchKwargs = append(matchKwargs, kv)
 		}
-		return out, nil
+	}
+	if toVal == nil {
+		return nil, fmt.Errorf("%s: missing required argument %q", fn.Name(), "to")
+	}
+	target, err := unpackEndpoint(toVal)
+	if err != nil {
+		return nil, fmt.Errorf("%s: to: %w", fn.Name(), err)
+	}
+	opts, _, err := unpackRuleMatchers(matchKwargs, false)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fn.Name(), err)
+	}
+	compiled, err := filter.NewRule(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fn.Name(), err)
+	}
+	return &routeHandle{
+		route: compiledRoute{
+			target: target,
+			rule:   compiled,
+		},
+	}, nil
+}
+
+// --- Topology Builtins ---
+
+func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, mode, backpressure        string
+		bufferSize                      int
+		branchesVal, routesVal, defVal  starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"mode?", &mode,
+		"buffer_size?", &bufferSize,
+		"backpressure?", &backpressure,
+		"branches?", &branchesVal,
+		"routes?", &routesVal,
+		"default?", &defVal,
+	); err != nil {
+		return nil, err
+	}
+	if bufferSize < 0 {
+		return nil, fmt.Errorf("fanout %q: buffer_size must be non-negative, got %d", name, bufferSize)
+	}
+
+	var bp engine.Backpressure
+	switch strings.ToLower(backpressure) {
+	case "", "block":
+		bp = engine.BackpressureBlock
+	case "drop_newest":
+		bp = engine.BackpressureDropNewest
 	default:
-		return parseListOrSingle(val, key, parseOne)
+		return nil, fmt.Errorf("fanout %q: unknown backpressure %q (supported: block, drop_newest)", name, backpressure)
 	}
-}
 
-func parseFlowStateList(key string, v any) ([]flow.State, error) {
-	names, err := parseStringList(key, v)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]flow.State, len(names))
-	for i, name := range names {
-		st, err := flow.ParseState(name)
+	var branches []*endpointHandle
+	if isSet(branchesVal) {
+		var err error
+		branches, err = unpackSequence(branchesVal, true, "endpoint or list of endpoints", unpackEndpoint)
 		if err != nil {
-			return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
+			return nil, fmt.Errorf("fanout %q branches: %w", name, err)
 		}
-		out[i] = st
 	}
-	return out, nil
-}
 
-func parseFlowDirectionList(key string, v any) ([]flow.Direction, error) {
-	names, err := parseStringList(key, v)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]flow.Direction, len(names))
-	for i, name := range names {
-		dir, err := flow.ParseDirection(name)
-		if err != nil {
-			return nil, fmt.Errorf("%s[%d]: %w", key, i, err)
-		}
-		out[i] = dir
-	}
-	return out, nil
-}
-
-func toMapSlice(v any) ([]map[string]any, error) {
-	switch val := v.(type) {
-	case []map[string]any:
-		return val, nil
-	case []any:
-		out := make([]map[string]any, len(val))
-		for i, elem := range val {
-			m, ok := elem.(map[string]any)
+	var routes []compiledRoute
+	if isSet(routesVal) {
+		var err error
+		routes, err = unpackSequence(routesVal, false, "list of route(...)", func(item starlark.Value) (compiledRoute, error) {
+			rh, ok := item.(*routeHandle)
 			if !ok {
-				return nil, fmt.Errorf("element %d must be a map, got %T", i, elem)
+				return compiledRoute{}, fmt.Errorf("expected route(...), got %s", item.Type())
 			}
-			out[i] = m
+			return rh.route, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("fanout %q routes: %w", name, err)
 		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("must be a list of maps, got %T", v)
+		if mode == "" {
+			mode = "route"
+		}
 	}
+
+	var defaultTo *endpointHandle
+	if isSet(defVal) {
+		var err error
+		defaultTo, err = unpackEndpoint(defVal)
+		if err != nil {
+			return nil, fmt.Errorf("fanout %q default: %w", name, err)
+		}
+		if mode == "" {
+			mode = "route"
+		}
+	}
+
+	mode = strings.ToLower(mode)
+	if mode == "" {
+		mode = "broadcast"
+	}
+	switch mode {
+	case "broadcast":
+		if len(routes) > 0 || defaultTo != nil {
+			return nil, fmt.Errorf("fanout %q: broadcast mode cannot specify routes or default", name)
+		}
+		if len(branches) == 0 {
+			return nil, fmt.Errorf("fanout %q: broadcast mode requires at least one branch", name)
+		}
+	case "route":
+		if len(branches) > 0 {
+			return nil, fmt.Errorf("fanout %q: route mode cannot specify branches (use routes/default)", name)
+		}
+		if len(routes) == 0 && defaultTo == nil {
+			return nil, fmt.Errorf("fanout %q: route mode requires at least one route or default", name)
+		}
+	default:
+		return nil, fmt.Errorf("fanout %q: unknown mode %q (supported: broadcast, route)", name, mode)
+	}
+
+	if err := e.registerEndpoint(name, kindFanOut); err != nil {
+		return nil, err
+	}
+	e.fanOutDefs[name] = &fanOutDef{
+		name:         name,
+		mode:         mode,
+		bufSize:      bufferSize,
+		backpressure: bp,
+		branches:     branches,
+		routes:       routes,
+		defaultTo:    defaultTo,
+	}
+	return &endpointHandle{module: name, kind: kindFanOut}, nil
+}
+
+func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name                             string
+		inputVal, inputsVal, txsVal, out starlark.Value
+		fanIn                            bool
+		bufferSize                       int
+		enabled                          = true
+		trackFlows                       = true
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"input?", &inputVal,
+		"inputs?", &inputsVal,
+		"transforms?", &txsVal,
+		"output?", &out,
+		"fan_in?", &fanIn,
+		"buffer_size?", &bufferSize,
+		"enabled?", &enabled,
+		"track_flows?", &trackFlows,
+	); err != nil {
+		return nil, err
+	}
+	if bufferSize < 0 {
+		return nil, fmt.Errorf("chain %q: buffer_size must be non-negative, got %d", name, bufferSize)
+	}
+	if isSet(inputVal) && isSet(inputsVal) {
+		return nil, fmt.Errorf("chain %q: specify either input or inputs, not both", name)
+	}
+
+	var from []*endpointHandle
+	if isSet(inputVal) {
+		var err error
+		from, err = unpackSequence(inputVal, true, "endpoint or list of endpoints", unpackEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("chain %q input: %w", name, err)
+		}
+	} else if isSet(inputsVal) {
+		var err error
+		from, err = unpackSequence(inputsVal, true, "endpoint or list of endpoints", unpackEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("chain %q inputs: %w", name, err)
+		}
+	}
+
+	var transforms []*transformHandle
+	if isSet(txsVal) {
+		var err error
+		transforms, err = unpackSequence(txsVal, true, "transform or list of transforms", func(item starlark.Value) (*transformHandle, error) {
+			th, ok := item.(*transformHandle)
+			if !ok {
+				return nil, fmt.Errorf("expected transform, got %s", item.Type())
+			}
+			return th, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("chain %q transforms: %w", name, err)
+		}
+	}
+
+	var to *endpointHandle
+	if isSet(out) {
+		var err error
+		to, err = unpackEndpoint(out)
+		if err != nil {
+			return nil, fmt.Errorf("chain %q output: %w", name, err)
+		}
+	}
+
+	if err := e.registerEndpoint(name, kindChain); err != nil {
+		return nil, err
+	}
+	e.chainDefs[name] = &chainDef{
+		name:         name,
+		enabled:      enabled,
+		trackFlows:   trackFlows,
+		from:         from,
+		fanIn:        fanIn,
+		fanInBufSize: bufferSize,
+		transforms:   transforms,
+		to:           to,
+	}
+	return &endpointHandle{module: name, kind: kindChain}, nil
+}
+
+func isSet(v starlark.Value) bool {
+	return v != nil && v != starlark.None
+}
+
+func hasKwarg(kwargs []starlark.Tuple, key string) bool {
+	for _, kv := range kwargs {
+		if string(kv[0].(starlark.String)) == key && kv[1] != starlark.None {
+			return true
+		}
+	}
+	return false
 }
