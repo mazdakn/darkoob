@@ -12,7 +12,7 @@ import (
 )
 
 // TraceMetaKey is the packet.Packet metadata key populated with []*Rule when
-// tracing is enabled via WithTrace(true).
+// tracing is enabled via Config.Trace.
 const TraceMetaKey = "filter.trace"
 
 // Result is the outcome of evaluating a packet with Filter.Evaluate.
@@ -34,18 +34,11 @@ type Config struct {
 	Rules         []*Rule
 }
 
-type ruleEntry struct {
-	rule   *Rule
-	name   string
-	order  uint64
-	action Action
-}
-
 // Filter evaluates packets against an ordered list of firewall-style Rules and
 // implements module.Transformer.
 type Filter struct {
 	mu            sync.RWMutex
-	rules         []ruleEntry
+	rules         []*Rule
 	name          string
 	defaultAction Action
 	trace         bool
@@ -89,47 +82,36 @@ func (f *Filter) Rules() []*Rule {
 	if len(f.rules) == 0 {
 		return nil
 	}
-	out := make([]*Rule, len(f.rules))
-	for i, e := range f.rules {
-		out[i] = e.rule
-	}
-	return out
+	return slices.Clone(f.rules)
 }
 
-// AddRule inserts r into the filter, maintaining ascending order by Rule.Order.
-// Unnamed rules (Rule.Name == "") are anonymous and may repeat; a non-empty
+// AddRule inserts r into the filter, maintaining ascending order by r.Order().
+// Unnamed rules (r.Name() == "") are anonymous and may repeat; a non-empty
 // name must be unique within the filter. The rule must have a valid Action
-// (Accept or Drop). Name, Order, and Action are captured at insertion time so
-// subsequent mutations to r cannot break ordering or race with evaluation.
+// (Accept or Drop).
 func (f *Filter) AddRule(r *Rule) error {
 	if r == nil {
 		return fmt.Errorf("rule must not be nil")
 	}
-	entry := ruleEntry{
-		rule:   r,
-		name:   r.Name,
-		order:  r.Order,
-		action: r.Action,
-	}
-	if err := entry.action.Validate(); err != nil {
-		return fmt.Errorf("rule %q: %w", entry.name, err)
+	if err := r.action.Validate(); err != nil {
+		return fmt.Errorf("rule %q: %w", r.name, err)
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if entry.name != "" {
+	if r.name != "" {
 		for _, existing := range f.rules {
-			if existing.name == entry.name {
-				return fmt.Errorf("rule %q already exists", entry.name)
+			if existing.name == r.name {
+				return fmt.Errorf("rule %q already exists", r.name)
 			}
 		}
 	}
 
 	i := sort.Search(len(f.rules), func(i int) bool {
-		return f.rules[i].order > entry.order
+		return f.rules[i].order > r.order
 	})
-	f.rules = slices.Insert(f.rules, i, entry)
+	f.rules = slices.Insert(f.rules, i, r)
 	return nil
 }
 
@@ -144,10 +126,10 @@ func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 	defer f.mu.RUnlock()
 
 	result := &Result{}
-	for _, e := range f.rules {
-		result.Trace = append(result.Trace, e.rule)
-		if e.rule.match(pkt) && (e.action == Accept || e.action == Drop) {
-			result.Verdict = e.action
+	for _, r := range f.rules {
+		result.Trace = append(result.Trace, r)
+		if r.match(pkt) && (r.action == Accept || r.action == Drop) {
+			result.Verdict = r.action
 			break
 		}
 	}
@@ -179,9 +161,9 @@ func (f *Filter) evaluateFast(pkt *packet.Packet) Action {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	for _, e := range f.rules {
-		if e.rule.match(pkt) && (e.action == Accept || e.action == Drop) {
-			return e.action
+	for _, r := range f.rules {
+		if r.match(pkt) && (r.action == Accept || r.action == Drop) {
+			return r.action
 		}
 	}
 	return Undecided

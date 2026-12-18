@@ -208,9 +208,9 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 	}
 
 	r := &Rule{
-		Name:   cfg.Name,
-		Order:  cfg.Order,
-		Action: cfg.Action,
+		name:   cfg.Name,
+		order:  cfg.Order,
+		action: cfg.Action,
 	}
 
 	if cfg.Payload != "" {
@@ -255,10 +255,12 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 	return r, nil
 }
 
+// Rule is an immutable, compiled firewall matching rule safe for concurrent
+// evaluation.
 type Rule struct {
-	Name   string
-	Order  uint64
-	Action Action
+	name   string
+	order  uint64
+	action Action
 
 	protos    *set.ProtoSet
 	notProtos *set.ProtoSet
@@ -275,6 +277,15 @@ type Rule struct {
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
 }
+
+// Name returns the rule's optional identifier.
+func (r *Rule) Name() string { return r.name }
+
+// Order returns the rule's ascending evaluation priority.
+func (r *Rule) Order() uint64 { return r.order }
+
+// Action returns the rule's verdict (Accept, Drop, or Undecided).
+func (r *Rule) Action() Action { return r.action }
 
 func (r *Rule) Match(pkt *packet.Packet) bool {
 	if pkt == nil {

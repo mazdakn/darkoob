@@ -19,7 +19,7 @@ func expectMatchResult(t *testing.T, result *Result, expectedVerdict Action, exp
 	if len(result.Trace) == 0 {
 		t.Fatal("expected non-empty trace")
 	}
-	if last := result.Trace[len(result.Trace)-1].Name; last != expectedRule {
+	if last := result.Trace[len(result.Trace)-1].Name(); last != expectedRule {
 		t.Errorf("expected last trace rule %q, got %q", expectedRule, last)
 	}
 }
@@ -78,14 +78,14 @@ func TestAddRuleSortAscending(t *testing.T) {
 	if len(rules) != 3 {
 		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
 	}
-	if rules[0].Order != 10 {
-		t.Errorf("rules[0].Order = %d; want 10", rules[0].Order)
+	if rules[0].Order() != 10 {
+		t.Errorf("rules[0].Order() = %d; want 10", rules[0].Order())
 	}
-	if rules[1].Order != 20 {
-		t.Errorf("rules[1].Order = %d; want 20", rules[1].Order)
+	if rules[1].Order() != 20 {
+		t.Errorf("rules[1].Order() = %d; want 20", rules[1].Order())
 	}
-	if rules[2].Order != 30 {
-		t.Errorf("rules[2].Order = %d; want 30", rules[2].Order)
+	if rules[2].Order() != 30 {
+		t.Errorf("rules[2].Order() = %d; want 30", rules[2].Order())
 	}
 
 	// Mutating the returned snapshot must not affect the filter.
@@ -116,14 +116,14 @@ func TestAddRuleSortStableForEqualOrders(t *testing.T) {
 	if len(rules) != 3 {
 		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
 	}
-	if rules[0].Name != "rule1" {
-		t.Errorf("rules[0].Name = %q; want rule1", rules[0].Name)
+	if rules[0].Name() != "rule1" {
+		t.Errorf("rules[0].Name() = %q; want rule1", rules[0].Name())
 	}
-	if rules[1].Name != "rule2" {
-		t.Errorf("rules[1].Name = %q; want rule2", rules[1].Name)
+	if rules[1].Name() != "rule2" {
+		t.Errorf("rules[1].Name() = %q; want rule2", rules[1].Name())
 	}
-	if rules[2].Name != "rule3" {
-		t.Errorf("rules[2].Name = %q; want rule3", rules[2].Name)
+	if rules[2].Name() != "rule3" {
+		t.Errorf("rules[2].Name() = %q; want rule3", rules[2].Name())
 	}
 }
 
@@ -248,7 +248,7 @@ func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 	if result.Verdict != Undecided {
 		t.Errorf("result.Verdict = %v; want %v", result.Verdict, Undecided)
 	}
-	if len(result.Trace) != 1 || result.Trace[0].Name != "allow-https" {
+	if len(result.Trace) != 1 || result.Trace[0].Name() != "allow-https" {
 		t.Errorf("result.Trace = %v; want [allow-https]", result.Trace)
 	}
 }
@@ -351,36 +351,5 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	}
 	if res, err := flt.Evaluate(revPkt); err != nil || res.Verdict != Accept {
 		t.Fatalf("rev established verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
-	}
-}
-
-func TestFilterSnapshotsRuleMetadataOnAdd(t *testing.T) {
-	flt := mustNewFilter(t, Config{})
-	r1, _ := NewRule(RuleConfig{Name: "r1", Order: 10, Action: Drop})
-	r2, _ := NewRule(RuleConfig{Name: "r2", Order: 20, Action: Accept})
-	if err := flt.AddRule(r1); err != nil {
-		t.Fatalf("AddRule r1: %v", err)
-	}
-	if err := flt.AddRule(r2); err != nil {
-		t.Fatalf("AddRule r2: %v", err)
-	}
-
-	// Mutating exported fields on r1 after AddRule must not alter evaluation
-	// verdict, ordering, or duplicate-name enforcement.
-	r1.Order = 100
-	r1.Action = Accept
-	r1.Name = "mutated"
-
-	pkt := &packet.Packet{Proto: proto.UDP}
-	res, err := flt.Evaluate(pkt)
-	if err != nil {
-		t.Fatalf("Evaluate: %v", err)
-	}
-	if res.Verdict != Drop {
-		t.Fatalf("Verdict = %v; want Drop (snapshotted at AddRule)", res.Verdict)
-	}
-	dup, _ := NewRule(RuleConfig{Name: "r1", Order: 15, Action: Accept})
-	if err := flt.AddRule(dup); err == nil {
-		t.Fatal("expected duplicate rule name error for snapshotted r1")
 	}
 }

@@ -68,16 +68,16 @@ func TestPayloadRegexPolicy(t *testing.T) {
 	if len(allowedResult.Trace) != 1 {
 		t.Fatalf("len(allowedResult.Trace) = %d; want 1", len(allowedResult.Trace))
 	}
-	if allowedResult.Trace[0].Name != "allow-api-key" {
-		t.Errorf("allowedResult.Trace[0].Name = %q; want allow-api-key", allowedResult.Trace[0].Name)
+	if allowedResult.Trace[0].Name() != "allow-api-key" {
+		t.Errorf("allowedResult.Trace[0].Name() = %q; want allow-api-key", allowedResult.Trace[0].Name())
 	}
 
 	expectMatchResult(t, blockedResult, filter.Drop, "drop-all")
 	if len(blockedResult.Trace) != 2 {
 		t.Fatalf("len(blockedResult.Trace) = %d; want 2", len(blockedResult.Trace))
 	}
-	if blockedResult.Trace[1].Name != "drop-all" {
-		t.Errorf("blockedResult.Trace[1].Name = %q; want drop-all", blockedResult.Trace[1].Name)
+	if blockedResult.Trace[1].Name() != "drop-all" {
+		t.Errorf("blockedResult.Trace[1].Name() = %q; want drop-all", blockedResult.Trace[1].Name())
 	}
 
 	if got := allowAPIKey.PacketCount(); got != 1 {

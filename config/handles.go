@@ -145,7 +145,7 @@ type ruleHandle struct {
 
 var _ starlark.Value = (*ruleHandle)(nil)
 
-func (r *ruleHandle) String() string        { return fmt.Sprintf("rule(%q)", r.rule.Name) }
+func (r *ruleHandle) String() string        { return fmt.Sprintf("rule(%q)", r.rule.Name()) }
 func (r *ruleHandle) Type() string          { return "rule" }
 func (r *ruleHandle) Freeze()               {}
 func (r *ruleHandle) Truth() starlark.Bool  { return starlark.True }

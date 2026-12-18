@@ -18,7 +18,7 @@ func expectMatchResult(t *testing.T, result *filter.Result, expectedVerdict filt
 	if len(result.Trace) == 0 {
 		t.Fatal("expected non-empty trace")
 	}
-	if last := result.Trace[len(result.Trace)-1].Name; last != expectedRule {
+	if last := result.Trace[len(result.Trace)-1].Name(); last != expectedRule {
 		t.Errorf("expected last trace rule %q, got %q", expectedRule, last)
 	}
 }

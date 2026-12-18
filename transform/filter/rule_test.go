@@ -399,21 +399,15 @@ func TestRuleByteCounter(t *testing.T) {
 	}
 }
 
-func TestRuleWithName(t *testing.T) {
+func TestRuleAccessors(t *testing.T) {
 	ruleNoName := mustNew(RuleConfig{Action: Accept, Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}})
-	if ruleNoName.Name != "" {
-		t.Errorf("ruleNoName.Name = %q; want empty string", ruleNoName.Name)
+	if ruleNoName.Name() != "" || ruleNoName.Order() != 0 || ruleNoName.Action() != Accept {
+		t.Errorf("got (%q, %d, %v); want (\"\", 0, Accept)", ruleNoName.Name(), ruleNoName.Order(), ruleNoName.Action())
 	}
 
-	ruleWithName := mustNew(RuleConfig{Action: Accept, Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}, Name: "allow-http"})
-	if ruleWithName.Name != "allow-http" {
-		t.Errorf("ruleWithName.Name = %q; want allow-http", ruleWithName.Name)
-	}
-
-	ruleDirectName := mustNew(RuleConfig{Action: Drop})
-	ruleDirectName.Name = "block-all"
-	if ruleDirectName.Name != "block-all" {
-		t.Errorf("ruleDirectName.Name = %q; want block-all", ruleDirectName.Name)
+	ruleWithName := mustNew(RuleConfig{Action: Drop, Order: 42, Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}, Name: "block-http"})
+	if ruleWithName.Name() != "block-http" || ruleWithName.Order() != 42 || ruleWithName.Action() != Drop {
+		t.Errorf("got (%q, %d, %v); want (block-http, 42, Drop)", ruleWithName.Name(), ruleWithName.Order(), ruleWithName.Action())
 	}
 }
 

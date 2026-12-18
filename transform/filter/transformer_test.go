@@ -56,7 +56,7 @@ func TestFilterTransformerProcess(t *testing.T) {
 		t.Fatal("expected trace metadata on allowed packet")
 	}
 	trace, ok := traceVal.([]*filter.Rule)
-	if !ok || len(trace) != 1 || trace[0].Name != "drop-bad" {
+	if !ok || len(trace) != 1 || trace[0].Name() != "drop-bad" {
 		t.Fatalf("unexpected trace: %#v", traceVal)
 	}
 

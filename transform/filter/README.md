@@ -11,7 +11,7 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
   +--------------------------------------------------+
   |                 transform/filter                 |
   |                                                  |
-  |   Rules sorted by ascending Rule.Order           |
+  |   Rules sorted by ascending Rule.Order()         |
   |                                                  |
   |   +------------------------------------------+   |
   |   | Rule 1: match proto, src/dst, payload?   |   |
@@ -49,7 +49,7 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 
 ## Behavior
 
-- **Ordered first-match evaluation**: Rules are inserted in ascending `Rule.Order` (preserving insertion order for equal `Order` values). Evaluation stops at the first matching rule whose action is `Accept` or `Drop`.
+- **Ordered first-match evaluation**: Rules are inserted in ascending `Rule.Order()` (preserving insertion order for equal `Order` values). Evaluation stops at the first matching rule whose action is `Accept` or `Drop`.
 - **Default action**: If no rule matches (`Undecided`), `defaultAction` is applied (`Accept` by default; configurable to `Drop`).
 - **Rule matching semantics**:
   - All configured criteria on a rule are **ANDed** together (protocol, source endpoint, destination endpoint, payload regex).
