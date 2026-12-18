@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -167,36 +166,27 @@ func TestTableLifecycleHooks(t *testing.T) {
 
 	tbl, err := flow.NewTable(
 		flow.WithUDPTimeout(50*time.Millisecond),
-		flow.WithHook(flow.EventFlowCreate, hook.Func("admit", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
-			ip, _ := hctx.Field("src_ip")
-			if ip == "10.0.0.99" {
-				return hook.Deny, nil
+		flow.WithOnCreate(func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
+			if ev.Tuple.Src.Addr().String() == "10.0.0.99" {
+				return false, nil
 			}
-			if err := hctx.SetMeta("tier", "vip"); err != nil {
-				return hook.Deny, err
-			}
-			return hook.Allow, nil
-		})),
-		flow.WithHook(flow.EventFlowEstablished, hook.Func("est", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			ev.SetMeta("tier", "vip")
+			return true, nil
+		}),
+		flow.WithOnEstablished(func(_ context.Context, f *flow.Flow) error {
 			estCount.Add(1)
-			if err := hctx.SetMeta("seen_reply", true); err != nil {
-				return hook.Deny, err
-			}
-			return hook.Allow, nil
-		})),
-		flow.WithHook(flow.EventFlowExpire, hook.Func("exp", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+			f.SetMeta("seen_reply", true)
+			return nil
+		}),
+		flow.WithOnExpire(func(_ context.Context, ev flow.ExpireEvent) error {
 			expCount.Add(1)
-			if v, ok := hctx.Field("fwd_packets"); ok {
-				lastExpFwd.Store(v.(uint64))
-			}
-			if v, ok := hctx.Field("rev_packets"); ok {
-				lastExpRev.Store(v.(uint64))
-			}
-			if v, ok := hctx.GetMeta("tier"); ok {
+			lastExpFwd.Store(ev.Flow.FwdPackets())
+			lastExpRev.Store(ev.Flow.RevPackets())
+			if v, ok := ev.Flow.GetMeta("tier"); ok {
 				lastExpTag.Store(v)
 			}
-			return hook.Allow, nil
-		})),
+			return nil
+		}),
 	)
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
@@ -364,15 +354,13 @@ func TestEstablishedHookPreservesConcurrentFlowMeta(t *testing.T) {
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 
-	estHook := hook.Func("est", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
+	estHook := func(_ context.Context, f *flow.Flow) error {
 		close(entered)
 		<-proceed
-		if err := hctx.SetMeta("est_key", "from-est"); err != nil {
-			return hook.Deny, err
-		}
-		return hook.Allow, nil
-	})
-	tbl, err := flow.NewTable(flow.WithHook(flow.EventFlowEstablished, estHook))
+		f.SetMeta("est_key", "from-est")
+		return nil
+	}
+	tbl, err := flow.NewTable(flow.WithOnEstablished(estHook))
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}

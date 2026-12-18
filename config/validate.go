@@ -13,7 +13,6 @@ import (
 type ReachableSet struct {
 	IO         map[string]bool
 	Transforms map[string]bool
-	Hooks      map[string]bool
 	FanOuts    map[string]bool
 	Chains     map[string]bool
 }
@@ -106,7 +105,35 @@ func (s *Spec) validateFlows() error {
 			return fmt.Errorf("flows.%s must be positive, got %v", to.name, d)
 		}
 	}
-	return s.validateModuleHooks("flows", s.Flows.Hooks)
+	scriptLists := []struct {
+		name    string
+		scripts []ScriptSpec
+	}{
+		{"on_create", s.Flows.OnCreate},
+		{"on_established", s.Flows.OnEstablished},
+		{"on_expire", s.Flows.OnExpire},
+	}
+	for _, sl := range scriptLists {
+		for i, sc := range sl.scripts {
+			if err := validateScriptSpec(fmt.Sprintf("flows.%s[%d]", sl.name, i), sc); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateScriptSpec(label string, sc ScriptSpec) error {
+	if sc.Code != "" && sc.File != "" {
+		return fmt.Errorf("%s: specify either code or file, not both", label)
+	}
+	if sc.Code == "" && sc.File == "" {
+		return fmt.Errorf("%s: either code or file is required", label)
+	}
+	if sc.MaxSteps < 0 {
+		return fmt.Errorf("%s: max_steps must be non-negative, got %d", label, sc.MaxSteps)
+	}
+	return nil
 }
 
 func (s *Spec) validateNamesAndTypes() error {
@@ -133,9 +160,6 @@ func (s *Spec) validateNamesAndTypes() error {
 		if s.IO[name].Type == "" {
 			return fmt.Errorf("io %q: type must not be empty", name)
 		}
-		if err := s.validateModuleHooks(fmt.Sprintf("io %q", name), s.IO[name].Hooks); err != nil {
-			return err
-		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.Transforms)) {
@@ -144,24 +168,6 @@ func (s *Spec) validateNamesAndTypes() error {
 		}
 		if s.Transforms[name].Type == "" {
 			return fmt.Errorf("transform %q: type must not be empty", name)
-		}
-		if err := s.validateModuleHooks(fmt.Sprintf("transform %q", name), s.Transforms[name].Hooks); err != nil {
-			return err
-		}
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(s.Hooks)) {
-		if name == "" {
-			return fmt.Errorf("hook name must not be empty")
-		}
-		if s.Hooks[name].Type == "" {
-			return fmt.Errorf("hook %q: type must not be empty", name)
-		}
-		if len(s.Hooks[name].Hooks) > 0 {
-			return fmt.Errorf("hook %q: nested hooks are not supported", name)
-		}
-		if _, _, err := parseHookCaps(s.Hooks[name].Config); err != nil {
-			return fmt.Errorf("hook %q: %w", name, err)
 		}
 	}
 
@@ -208,9 +214,7 @@ func (s *Spec) validateChain(name string, ch ChainSpec, boundInputs map[string]s
 	chainOwner := fmt.Sprintf("chain %q", name)
 	for i, tr := range ch.Transforms {
 		refLabel := fmt.Sprintf("transforms[%d]", i)
-		err := validateModuleRef(chainOwner, refLabel, "transform", tr.Ref, tr.Inline, s.Transforms, func(_ string, spec *ModuleSpec) error {
-			return s.validateModuleHooks(fmt.Sprintf("%s inline %s", chainOwner, refLabel), spec.Hooks)
-		})
+		err := validateModuleRef(chainOwner, refLabel, "transform", tr.Ref, tr.Inline, s.Transforms)
 		if err != nil {
 			return err
 		}
@@ -389,7 +393,6 @@ func validateModuleRef(
 	owner, refLabel, kind, ref string,
 	inline *ModuleSpec,
 	known map[string]ModuleSpec,
-	checkInline func(inlineLabel string, spec *ModuleSpec) error,
 ) error {
 	switch {
 	case ref != "" && inline != nil:
@@ -400,69 +403,23 @@ func validateModuleRef(
 		}
 		return nil
 	case inline != nil:
-		inlineLabel := fmt.Sprintf("%s: inline %s", owner, refLabel)
 		if inline.Type == "" {
-			return fmt.Errorf("%s type must not be empty", inlineLabel)
+			return fmt.Errorf("%s: inline %s type must not be empty", owner, refLabel)
 		}
-		return checkInline(inlineLabel, inline)
+		return nil
 	default:
 		return fmt.Errorf("%s: %s must reference a %s or define an inline spec", owner, refLabel, kind)
 	}
 }
 
-func (s *Spec) validateModuleHooks(owner string, hooks map[string][]ModuleRef) error {
-	for _, event := range slices.Sorted(maps.Keys(hooks)) {
-		if event == "" {
-			return fmt.Errorf("%s: hook event name must not be empty", owner)
-		}
-		for i, hr := range hooks[event] {
-			refLabel := fmt.Sprintf("hooks[%q][%d]", event, i)
-			err := validateModuleRef(owner, refLabel, "hook", hr.Ref, hr.Inline, s.Hooks, func(inlineLabel string, spec *ModuleSpec) error {
-				if len(spec.Hooks) > 0 {
-					return fmt.Errorf("%s nested hooks are not supported", inlineLabel)
-				}
-				if _, _, err := parseHookCaps(spec.Config); err != nil {
-					return fmt.Errorf("%s: %w", inlineLabel, err)
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// Reachable computes the subset of IO modules, Transforms, Hooks, FanOuts, and
+// Reachable computes the subset of IO modules, Transforms, FanOuts, and
 // Chains reachable from enabled Chains that have at least one Input binding.
 func (s *Spec) Reachable() ReachableSet {
 	r := ReachableSet{
 		IO:         make(map[string]bool),
 		Transforms: make(map[string]bool),
-		Hooks:      make(map[string]bool),
 		FanOuts:    make(map[string]bool),
 		Chains:     make(map[string]bool),
-	}
-
-	markHooks := func(hooks map[string][]ModuleRef) {
-		for _, refs := range hooks {
-			for _, hr := range refs {
-				if hr.Ref != "" {
-					r.Hooks[hr.Ref] = true
-				}
-			}
-		}
-	}
-
-	markIO := func(name string) {
-		if r.IO[name] {
-			return
-		}
-		r.IO[name] = true
-		if ms, ok := s.IO[name]; ok {
-			markHooks(ms.Hooks)
-		}
 	}
 
 	var visitTarget func(ref EndpointRef)
@@ -471,7 +428,7 @@ func (s *Spec) Reachable() ReachableSet {
 
 	visitTarget = func(ref EndpointRef) {
 		if _, ok := s.IO[ref.Module]; ok {
-			markIO(ref.Module)
+			r.IO[ref.Module] = true
 			return
 		}
 		if _, ok := s.FanOuts[ref.Module]; ok {
@@ -493,18 +450,11 @@ func (s *Spec) Reachable() ReachableSet {
 		}
 		r.Chains[name] = true
 		for _, from := range ch.From {
-			markIO(from.Module)
+			r.IO[from.Module] = true
 		}
 		for _, tr := range ch.Transforms {
 			if tr.Ref != "" {
-				if !r.Transforms[tr.Ref] {
-					r.Transforms[tr.Ref] = true
-					if ms, ok := s.Transforms[tr.Ref]; ok {
-						markHooks(ms.Hooks)
-					}
-				}
-			} else if tr.Inline != nil {
-				markHooks(tr.Inline.Hooks)
+				r.Transforms[tr.Ref] = true
 			}
 		}
 		if ch.To != nil {
@@ -537,9 +487,6 @@ func (s *Spec) Reachable() ReachableSet {
 		if ch.IsEnabled() && len(ch.From) > 0 {
 			visitChain(name)
 		}
-	}
-	if s.Flows.IsEnabled() {
-		markHooks(s.Flows.Hooks)
 	}
 
 	return r

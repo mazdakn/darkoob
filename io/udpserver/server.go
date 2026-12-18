@@ -15,58 +15,23 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mazdakn/darkoob/hook"
-	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-const (
-	defaultReadBufferSize = 64 * 1024
-	defaultClientTimeout  = 60 * time.Second
-	defaultMaxClients     = 65536
-
-	// EventClientAccept is invoked when a datagram arrives from a previously
-	// unseen (or expired) client address. Context fields provided:
-	//   - client_addr (string): "ip:port" of the client
-	//   - client_ip (string): client IP address
-	//   - client_port (int): client UDP port
-	//   - local_addr (string): "ip:port" of the listening socket
-	//   - local_ip (string): local IP address
-	//   - local_port (int): local UDP port
-	//   - proto (string): "udp"
-	//   - payload ([]byte): initial datagram payload
-	//   - size (int): initial datagram payload length
-	//
-	// Returning hook.Deny drops the datagram without admitting the client.
-	// Any metadata written via Context.SetMeta is stored with the client
-	// session and attached to emitted packets from that client.
-	EventClientAccept = "client_accept"
-)
-
-// ClientAcceptSpec declares the capabilities granted to EventClientAccept hooks.
-// Hooks may inspect client/datagram fields and metadata (CapRead), attach
-// session metadata (CapMeta), and deny client admission (CapVerdict), but
-// cannot mutate event fields.
-var ClientAcceptSpec = hook.EventSpec{
-	Name:         EventClientAccept,
-	Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict,
-}
+const defaultReadBufferSize = 64 * 1024
 
 // Option configures a Server.
 type Option func(*config) error
 
 type config struct {
-	name          string
-	listenAddr    string
-	readBuf       int
-	workers       int
-	clientTimeout time.Duration
-	maxClients    int
-	hooks         []hook.Registration
-	logger        *slog.Logger
+	name       string
+	listenAddr string
+	readBuf    int
+	workers    int
+	logger     *slog.Logger
 }
 
 // WithName sets the module name returned by Server.Name.
@@ -117,46 +82,6 @@ func WithWorkers(n int) Option {
 	}
 }
 
-// WithClientTimeout sets how long an accepted client remains tracked before
-// expiring and re-triggering client_accept hooks on subsequent datagrams.
-// Defaults to 60s.
-func WithClientTimeout(d time.Duration) Option {
-	return func(c *config) error {
-		if d <= 0 {
-			return fmt.Errorf("client timeout must be positive, got %v", d)
-		}
-		c.clientTimeout = d
-		return nil
-	}
-}
-
-// WithMaxClients caps the number of tracked client sessions when client_accept
-// hooks are registered. Defaults to 65536. Pass 0 to disable the limit.
-func WithMaxClients(n int) Option {
-	return func(c *config) error {
-		if n < 0 {
-			return fmt.Errorf("max clients must be non-negative, got %d", n)
-		}
-		c.maxClients = n
-		return nil
-	}
-}
-
-// WithHook registers a generic hook.Hook for the named event on the server.
-// Supported events: EventClientAccept ("client_accept").
-func WithHook(event string, h hook.Hook) Option {
-	return func(c *config) error {
-		if event == "" {
-			return fmt.Errorf("udpserver hook event must not be empty")
-		}
-		if h == nil {
-			return fmt.Errorf("udpserver hook for event %q must not be nil", event)
-		}
-		c.hooks = append(c.hooks, hook.Registration{Event: event, Hook: h})
-		return nil
-	}
-}
-
 // WithLogger sets the structured logger for the Server.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) error {
@@ -167,37 +92,18 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-type clientSession struct {
-	lastActive time.Time
-	meta       map[string]any
-}
-
-type acceptCall struct {
-	done    chan struct{}
-	allowed bool
-	meta    map[string]any
-	err     error
-}
-
 // Server is a UDP Input I/O module that reads datagrams and emits darkoob
 // Packets. It also exposes ReplyOutput for sending reverse-chain packets back
 // to clients from the same bound UDP socket(s).
 type Server struct {
-	name          string
-	conns         []*net.UDPConn
-	localAddr     netip.AddrPort
-	readBuf       int
-	workers       int
-	clientTimeout time.Duration
-	maxClients    int
-	hooks         *hook.Runner
-	logger        *slog.Logger
-	closeOnce     sync.Once
-	replyIdx      atomic.Uint64
-
-	clientsMu sync.Mutex
-	clients   map[netip.AddrPort]*clientSession
-	accepting map[netip.AddrPort]*acceptCall
+	name      string
+	conns     []*net.UDPConn
+	localAddr netip.AddrPort
+	readBuf   int
+	workers   int
+	logger    *slog.Logger
+	closeOnce sync.Once
+	replyIdx  atomic.Uint64
 }
 
 var (
@@ -209,12 +115,10 @@ var (
 // New binds a UDP listener and returns a ready-to-run Server.
 func New(opts ...Option) (*Server, error) {
 	cfg := config{
-		name:          "udp-server",
-		readBuf:       defaultReadBufferSize,
-		workers:       1,
-		clientTimeout: defaultClientTimeout,
-		maxClients:    defaultMaxClients,
-		logger:        slog.Default(),
+		name:    "udp-server",
+		readBuf: defaultReadBufferSize,
+		workers: 1,
+		logger:  slog.Default(),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -223,11 +127,6 @@ func New(opts ...Option) (*Server, error) {
 		if err := opt(&cfg); err != nil {
 			return nil, err
 		}
-	}
-
-	runner, err := hook.NewRunnerWith([]hook.EventSpec{ClientAcceptSpec}, cfg.hooks)
-	if err != nil {
-		return nil, fmt.Errorf("udpserver %q: %w", cfg.name, err)
 	}
 
 	if cfg.listenAddr == "" {
@@ -241,17 +140,12 @@ func New(opts ...Option) (*Server, error) {
 	localAP := netutil.NormalizeAddrPort(conns[0].LocalAddr().(*net.UDPAddr).AddrPort())
 
 	return &Server{
-		name:          cfg.name,
-		conns:         conns,
-		localAddr:     localAP,
-		readBuf:       cfg.readBuf,
-		workers:       cfg.workers,
-		clientTimeout: cfg.clientTimeout,
-		maxClients:    cfg.maxClients,
-		hooks:         runner,
-		logger:        cfg.logger,
-		clients:       make(map[netip.AddrPort]*clientSession),
-		accepting:     make(map[netip.AddrPort]*acceptCall),
+		name:      cfg.name,
+		conns:     conns,
+		localAddr: localAP,
+		readBuf:   cfg.readBuf,
+		workers:   cfg.workers,
+		logger:    cfg.logger,
 	}, nil
 }
 
@@ -290,21 +184,8 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	})
 	defer stopWake()
 
-	hasAcceptHooks := s.hooks.Has(EventClientAccept)
-	if hasAcceptHooks {
-		reaperCtx, cancelReaper := context.WithCancel(runCtx)
-		var reaperWG sync.WaitGroup
-		reaperWG.Go(func() {
-			s.reapLoop(reaperCtx)
-		})
-		defer func() {
-			cancelReaper()
-			reaperWG.Wait()
-		}()
-	}
-
 	if s.workers <= 1 {
-		return s.readLoop(runCtx, s.conns[0], emit, hasAcceptHooks)
+		return s.readLoop(runCtx, s.conns[0], emit)
 	}
 
 	var (
@@ -315,7 +196,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	for i := range s.workers {
 		conn := s.conns[i%len(s.conns)]
 		wg.Go(func() {
-			if err := s.readLoop(runCtx, conn, emit, hasAcceptHooks); err != nil {
+			if err := s.readLoop(runCtx, conn, emit); err != nil {
 				errOnce.Do(func() {
 					firstErr = err
 					cancelRun()
@@ -327,7 +208,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	return firstErr
 }
 
-func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.EmitFunc, hasAcceptHooks bool) error {
+func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.EmitFunc) error {
 	buf := make([]byte, s.readBuf)
 	for {
 		if ctx.Err() != nil {
@@ -354,39 +235,12 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 		payload := make([]byte, n)
 		copy(payload, buf[:n])
 
-		var clientMeta map[string]any
-		if hasAcceptHooks {
-			allowed, meta, hookErr := s.acceptClient(ctx, src, payload)
-			if hookErr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				s.logger.Error("udpserver hook error",
-					"module", s.name,
-					"event", EventClientAccept,
-					"client", src.String(),
-					"err", hookErr,
-				)
-				continue
-			}
-			if !allowed {
-				s.logger.Debug("udpserver client rejected by hook",
-					"module", s.name,
-					"event", EventClientAccept,
-					"client", src.String(),
-				)
-				continue
-			}
-			clientMeta = meta
-		}
-
 		pkt := &packet.Packet{
 			Src:     src,
 			Dst:     s.localAddr,
 			Proto:   proto.UDP,
 			Payload: payload,
 			Size:    uint32(n),
-			Meta:    clone.Map(clientMeta),
 		}
 
 		if err := emit(ctx, pkt); err != nil {
@@ -394,134 +248,6 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 				return nil
 			}
 			s.logger.Error("udpserver emit error", "module", s.name, "err", err)
-		}
-	}
-}
-
-func (s *Server) evictExpiredClientsLocked(now time.Time) {
-	for addr, sess := range s.clients {
-		if now.Sub(sess.lastActive) > s.clientTimeout {
-			delete(s.clients, addr)
-		}
-	}
-}
-
-func (s *Server) acceptClient(ctx context.Context, src netip.AddrPort, payload []byte) (bool, map[string]any, error) {
-	now := time.Now()
-	s.clientsMu.Lock()
-	if sess, ok := s.clients[src]; ok {
-		if now.Sub(sess.lastActive) <= s.clientTimeout {
-			sess.lastActive = now
-			meta := sess.meta
-			s.clientsMu.Unlock()
-			return true, meta, nil
-		}
-		delete(s.clients, src)
-	}
-	if inflight, ok := s.accepting[src]; ok {
-		s.clientsMu.Unlock()
-		select {
-		case <-inflight.done:
-			return inflight.allowed, inflight.meta, inflight.err
-		case <-ctx.Done():
-			return false, nil, ctx.Err()
-		}
-	}
-	if s.maxClients > 0 && len(s.clients) >= s.maxClients {
-		s.evictExpiredClientsLocked(now)
-		if len(s.clients) >= s.maxClients {
-			s.clientsMu.Unlock()
-			return false, nil, fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
-		}
-	}
-	call := &acceptCall{done: make(chan struct{})}
-	s.accepting[src] = call
-	s.clientsMu.Unlock()
-
-	allowed, meta, err := s.runClientAcceptHooks(ctx, src, payload)
-	if err == nil && allowed {
-		acceptedAt := time.Now()
-		s.clientsMu.Lock()
-		if _, exists := s.clients[src]; !exists && s.maxClients > 0 && len(s.clients) >= s.maxClients {
-			s.evictExpiredClientsLocked(acceptedAt)
-			if len(s.clients) >= s.maxClients {
-				delete(s.accepting, src)
-				call.err = fmt.Errorf("udpserver %q: max tracked clients limit (%d) reached", s.name, s.maxClients)
-				close(call.done)
-				s.clientsMu.Unlock()
-				return false, nil, call.err
-			}
-		}
-		s.clients[src] = &clientSession{
-			lastActive: acceptedAt,
-			meta:       meta,
-		}
-		delete(s.accepting, src)
-		call.allowed = true
-		call.meta = meta
-		close(call.done)
-		s.clientsMu.Unlock()
-		return true, meta, nil
-	}
-
-	s.clientsMu.Lock()
-	delete(s.accepting, src)
-	call.allowed = allowed
-	call.meta = meta
-	call.err = err
-	close(call.done)
-	s.clientsMu.Unlock()
-	return allowed, meta, err
-}
-
-func (s *Server) runClientAcceptHooks(ctx context.Context, src netip.AddrPort, payload []byte) (bool, map[string]any, error) {
-	ev, err := s.hooks.NewEvent(EventClientAccept, s.name)
-	if err != nil {
-		return false, nil, err
-	}
-	ev.WithField("client_addr", src.String()).
-		WithField("client_ip", src.Addr().String()).
-		WithField("client_port", int(src.Port())).
-		WithField("local_addr", s.localAddr.String()).
-		WithField("local_ip", s.localAddr.Addr().String()).
-		WithField("local_port", int(s.localAddr.Port())).
-		WithField("proto", proto.UDP.String()).
-		WithField("payload", payload).
-		WithField("size", len(payload))
-
-	act, err := s.hooks.Run(ctx, ev)
-	if err != nil {
-		return false, nil, err
-	}
-	if act == hook.Deny {
-		return false, nil, nil
-	}
-	return true, ev.Meta(), nil
-}
-
-func (s *Server) reapLoop(ctx context.Context) {
-	interval := s.clientTimeout / 2
-	if interval < 50*time.Millisecond {
-		interval = 50 * time.Millisecond
-	}
-	if interval > 30*time.Second {
-		interval = 30 * time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			s.clientsMu.Lock()
-			for addr, sess := range s.clients {
-				if now.Sub(sess.lastActive) > s.clientTimeout {
-					delete(s.clients, addr)
-				}
-			}
-			s.clientsMu.Unlock()
 		}
 	}
 }
@@ -544,8 +270,7 @@ func (s *Server) OutputPort(name string) (module.Output, error) {
 	}
 }
 
-// Close closes the underlying UDP socket(s) and any closable registered hooks.
-// Safe to call multiple times.
+// Close closes the underlying UDP socket(s). Safe to call multiple times.
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
@@ -553,9 +278,6 @@ func (s *Server) Close() error {
 			if closeErr := c.Close(); closeErr != nil && err == nil {
 				err = closeErr
 			}
-		}
-		if hookErr := s.hooks.Close(); hookErr != nil && err == nil {
-			err = hookErr
 		}
 	})
 	return err

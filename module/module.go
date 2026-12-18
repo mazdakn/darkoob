@@ -51,6 +51,29 @@ type Transformer interface {
 	Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error)
 }
 
+type funcTransformer struct {
+	name string
+	fn   func(context.Context, *packet.Packet) (*packet.Packet, Action, error)
+}
+
+func (f *funcTransformer) Name() string { return f.name }
+
+func (f *funcTransformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error) {
+	if f.fn == nil {
+		return pkt, Continue, nil
+	}
+	return f.fn(ctx, pkt)
+}
+
+// TransformFunc adapts a Go function into a named Transformer. If name is
+// empty, "func" is used. If fn is nil, Process forwards packets unchanged.
+func TransformFunc(name string, fn func(context.Context, *packet.Packet) (*packet.Packet, Action, error)) Transformer {
+	if name == "" {
+		name = "func"
+	}
+	return &funcTransformer{name: name, fn: fn}
+}
+
 // Output consumes packets at the end of a Chain or FanOut branch.
 type Output interface {
 	Name() string

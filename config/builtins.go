@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/hook"
-	starlarkhook "github.com/mazdakn/darkoob/hook/starlark"
 	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
@@ -23,7 +21,7 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
-	"github.com/mazdakn/darkoob/transform/passthrough"
+	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
 
 func registerBuiltins(r *Registry) {
@@ -36,24 +34,7 @@ func registerBuiltins(r *Registry) {
 	_ = r.RegisterIO("wireguard", buildWireGuard)
 	_ = r.RegisterTransform("filter", buildFilterTransform)
 	_ = r.RegisterTransform("echo", buildEchoTransform)
-	_ = r.RegisterTransform("passthrough", buildPassthroughTransform)
-	_ = r.RegisterHook("starlark", buildStarlarkHook)
-}
-
-func rejectUnsupportedHooks(ctx BuildContext) error {
-	if len(ctx.Hooks) == 0 {
-		return nil
-	}
-	return fmt.Errorf("module does not support hooks (got events: %v)", slices.Sorted(maps.Keys(ctx.Hooks)))
-}
-
-func appendHooks[O any](opts []O, hooks map[string][]hook.Hook, fn func(string, hook.Hook) O) []O {
-	for _, event := range slices.Sorted(maps.Keys(hooks)) {
-		for _, h := range hooks[event] {
-			opts = append(opts, fn(event, h))
-		}
-	}
-	return opts
+	_ = r.RegisterTransform("starlark", buildStarlarkTransform)
 }
 
 func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, error) {
@@ -66,19 +47,13 @@ func buildUDPServer(ctx BuildContext, name string, cfg map[string]any) (any, err
 	}
 	r.intVal("read_buffer_size", func(n int) { opts = append(opts, udpserver.WithReadBufferSize(n)) })
 	r.intVal("workers", func(n int) { opts = append(opts, udpserver.WithWorkers(n)) })
-	r.duration("client_timeout", func(d time.Duration) { opts = append(opts, udpserver.WithClientTimeout(d)) })
-	r.intVal("max_clients", func(n int) { opts = append(opts, udpserver.WithMaxClients(n)) })
 	if err := r.finish(); err != nil {
 		return nil, err
 	}
-	opts = appendHooks(opts, ctx.Hooks, udpserver.WithHook)
 	return udpserver.New(opts...)
 }
 
 func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	opts := []udpclient.Option{
 		udpclient.WithName(name),
@@ -101,9 +76,6 @@ func buildUDPClient(ctx BuildContext, name string, cfg map[string]any) (any, err
 }
 
 func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	opts := []afpacket.Option{
 		afpacket.WithName(name),
@@ -119,9 +91,6 @@ func buildAFPacket(ctx BuildContext, name string, cfg map[string]any) (any, erro
 }
 
 func buildFile(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	opts := []file.Option{
 		file.WithName(name),
@@ -139,9 +108,6 @@ func buildFile(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 }
 
 func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	path := r.reqString("path")
 	opts := []pcap.Option{
@@ -173,9 +139,6 @@ func buildPCAP(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 }
 
 func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	opts := []tun.Option{
 		tun.WithName(name),
@@ -192,9 +155,6 @@ func buildTUN(ctx BuildContext, name string, cfg map[string]any) (any, error) {
 }
 
 func buildWireGuard(ctx BuildContext, name string, cfg map[string]any) (any, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
 	r := newCfgReader(cfg)
 	privKey := r.reqString("private_key")
 	opts := []wireguard.Option{
@@ -267,10 +227,7 @@ func parsePCAPLinkType(v any) (uint32, error) {
 	return uint32(n), nil
 }
 
-func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
+func buildEchoTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
 	r := newCfgReader(cfg)
 	opts := []echo.Option{echo.WithName(name)}
 	r.str("prefix", func(s string) { opts = append(opts, echo.WithPrefix([]byte(s))) })
@@ -280,40 +237,29 @@ func buildEchoTransform(ctx BuildContext, name string, cfg map[string]any) (modu
 	return echo.New(opts...)
 }
 
-func buildPassthroughTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := newCfgReader(cfg).finish(); err != nil {
-		return nil, err
-	}
-	opts := appendHooks([]passthrough.Option{passthrough.WithName(name)}, ctx.Hooks, passthrough.WithHook)
-	return passthrough.New(opts...)
-}
-
-func buildStarlarkHook(ctx BuildContext, name string, cfg map[string]any) (hook.Hook, error) {
+func buildStarlarkTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
 	r := newCfgReader(cfg)
-	opts := []starlarkhook.Option{
-		starlarkhook.WithName(name),
-		starlarkhook.WithLogger(ctx.Logger),
+	opts := []starlarktx.Option{
+		starlarktx.WithName(name),
+		starlarktx.WithLogger(ctx.Logger),
 	}
-	r.str("code", func(s string) { opts = append(opts, starlarkhook.WithCode(s)) })
-	r.str("file", func(s string) { opts = append(opts, starlarkhook.WithFile(s)) })
-	r.str("entry", func(s string) { opts = append(opts, starlarkhook.WithEntry(s)) })
+	r.str("code", func(s string) { opts = append(opts, starlarktx.WithCode(s)) })
+	r.str("file", func(s string) { opts = append(opts, starlarktx.WithFile(s)) })
+	r.str("entry", func(s string) { opts = append(opts, starlarktx.WithEntry(s)) })
 	r.intVal("max_steps", func(n int) {
 		if n <= 0 {
 			r.fail(fmt.Errorf("max_steps must be positive, got %d", n))
 			return
 		}
-		opts = append(opts, starlarkhook.WithMaxSteps(uint64(n)))
+		opts = append(opts, starlarktx.WithMaxSteps(uint64(n)))
 	})
 	if err := r.finish(); err != nil {
 		return nil, err
 	}
-	return starlarkhook.New(opts...)
+	return starlarktx.New(opts...)
 }
 
-func buildFilterTransform(ctx BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
-	if err := rejectUnsupportedHooks(ctx); err != nil {
-		return nil, err
-	}
+func buildFilterTransform(_ BuildContext, name string, cfg map[string]any) (module.Transformer, error) {
 	r := newCfgReader(cfg)
 	opts := []filter.Option{filter.WithFilterName(name)}
 	r.nonEmptyStr("default_action", func(s string) {
@@ -624,26 +570,6 @@ func (r *cfgReader) finish() error {
 		}
 	}
 	return r.err
-}
-
-func parseHookCaps(cfg map[string]any) (hook.Capability, bool, error) {
-	v, ok := cfg["caps"]
-	if !ok || v == nil {
-		return hook.CapAll, false, nil
-	}
-	names, err := parseStringList("caps", v)
-	if err != nil {
-		return hook.CapNone, false, err
-	}
-	var caps hook.Capability
-	for i, name := range names {
-		c, valid := hook.ParseCapability(name)
-		if !valid {
-			return hook.CapNone, false, fmt.Errorf("caps[%d]: unknown capability %q (supported: read, meta, write, verdict)", i, name)
-		}
-		caps |= c
-	}
-	return caps, true, nil
 }
 
 func parseListOrSingle[T any](v any, key string, parseOne func(any) (T, error)) ([]T, error) {

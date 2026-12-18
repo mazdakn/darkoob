@@ -13,7 +13,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -513,17 +512,17 @@ func (r *reusableBlockingInput) Run(ctx context.Context, _ module.EmitFunc) erro
 func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 	var expired atomic.Int32
 	tbl, err := flow.NewTable(
-		flow.WithHook(flow.EventFlowCreate, hook.Func("deny-blocked", func(_ context.Context, hctx *hook.Context) (hook.Action, error) {
-			if ip, _ := hctx.Field("src_ip"); ip == "10.0.0.9" {
-				return hook.Deny, nil
+		flow.WithOnCreate(func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
+			if ev.Tuple.Src.Addr().String() == "10.0.0.9" {
+				return false, nil
 			}
-			_ = hctx.SetMeta("admitted", true)
-			return hook.Allow, nil
-		})),
-		flow.WithHook(flow.EventFlowExpire, hook.Func("count-exp", func(_ context.Context, _ *hook.Context) (hook.Action, error) {
+			ev.SetMeta("admitted", true)
+			return true, nil
+		}),
+		flow.WithOnExpire(func(_ context.Context, _ flow.ExpireEvent) error {
 			expired.Add(1)
-			return hook.Allow, nil
-		})),
+			return nil
+		}),
 	)
 	if err != nil {
 		t.Fatalf("flow.NewTable: %v", err)

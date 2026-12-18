@@ -1,6 +1,6 @@
 # io/udpserver
 
-Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus an optional `ReplyOutput()` / `OutputPort("reply")` sharing the listener socket for bidirectional flows (such as reverse proxy chains or echo servers). It supports multi-worker `SO_REUSEPORT` scaling on Unix and per-client admission hooks (`client_accept`).
+Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus an optional `ReplyOutput()` / `OutputPort("reply")` sharing the listener socket for bidirectional flows (such as reverse proxy chains or echo servers). It supports multi-worker `SO_REUSEPORT` scaling on Unix.
 
 ## How It Works
 
@@ -13,11 +13,7 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
   |                                                          |
   |  Worker 1..N (SO_REUSEPORT on Unix when workers > 1)     |
   |    1. ReadFromUDPAddrPort                                |
-  |    2. First packet from client (or expired)?             |
-  |         -> run "client_accept" hooks (Read/Meta/Verdict) |
-  |         -> Deny: drop datagram                           |
-  |         -> Allow: cache session + metadata               |
-  |    3. Build Packet (Src, Dst, Proto=UDP, Payload, Meta)  |
+  |    2. Build Packet (Src, Dst, Proto=UDP, Payload, Size)  |
   +----------------------------+-----------------------------+
                                |
                                v  emit(ctx, pkt)
@@ -28,22 +24,7 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
 
 - **Multi-worker scaling**: When `workers > 1` on Unix with `WithListenAddr`, each worker binds its own `SO_REUSEPORT` socket to the same address so the kernel hashes flows across worker goroutines.
 - **Reply port**: Implements `module.OutputPorts` exposing `"reply"` (`srv.ReplyOutput()`), which sends `pkt.Payload` back to `pkt.Dst` from the listener socket.
-- **Client admission hooks (`EventClientAccept = "client_accept"`)**: Invoked when a datagram arrives from a previously unseen or expired client address. Granted `ClientAcceptSpec` (`CapRead | CapMeta | CapVerdict`): hooks can inspect client/datagram fields, attach session metadata copied onto emitted packets from that client, or return `Deny` to reject the client.
-- **Lifecycle**: Implements `module.Input`, `module.OutputPorts`, and `io.Closer`.
-
-## Hook Context Fields (`client_accept`)
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `client_addr` | `string` | Client `"ip:port"` |
-| `client_ip` | `string` | Client IP address |
-| `client_port` | `int` | Client UDP port |
-| `local_addr` | `string` | Listener `"ip:port"` |
-| `local_ip` | `string` | Listener IP address |
-| `local_port` | `int` | Listener UDP port |
-| `proto` | `string` | `"udp"` |
-| `payload` | `[]byte` | Initial datagram payload |
-| `size` | `int` | Initial datagram length in bytes |
+- **Lifecycle**: Implements `module.Input`, `module.OutputPorts`, and `io.Closer`. For per-client admission and session metadata, enable pipeline `flows(on_create = ...)` alongside `transform.starlark`.
 
 ## Configuration
 
@@ -53,8 +34,6 @@ Package `udpserver` provides a UDP listener `module.Input` for `darkoob`, plus a
 | `udpserver.WithListenAddr(addr)` | `listen` (string, required) | — | Local UDP bind address (e.g. `"0.0.0.0:9000"`) |
 | `udpserver.WithReadBufferSize(n)` | `read_buffer_size` (int) | `65536` | Per-read datagram buffer size in bytes |
 | `udpserver.WithWorkers(n)` | `workers` (int) | `1` | Number of concurrent UDP reader workers |
-| `udpserver.WithClientTimeout(d)` | `client_timeout` (duration/sec) | `"60s"` | Idle timeout before `client_accept` re-runs for a client |
-| `udpserver.WithHook(udpserver.EventClientAccept, h)` | `hooks = {"client_accept": [...]}` | none | Admission hook(s) for new clients |
 | `udpserver.WithLogger(l)` | — | `slog.Default()` | Structured logger |
 
 ## Usage

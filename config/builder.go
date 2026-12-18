@@ -10,7 +10,7 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/hook"
+	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -97,7 +97,6 @@ func Build(spec *Spec, opts ...BuildOption) (*BuildResult, error) {
 		reg:        bo.registry,
 		ctx:        BuildContext{Logger: logger},
 		reachable:  spec.Reachable(),
-		hookInsts:  make(map[string]hook.Hook),
 		ioInsts:    make(map[string]any),
 		txInsts:    make(map[string]module.Transformer),
 		chainInsts: make(map[string]*engine.Chain),
@@ -119,7 +118,6 @@ type builder struct {
 	reachable ReachableSet
 
 	flows      *flow.Table
-	hookInsts  map[string]hook.Hook
 	ioInsts    map[string]any
 	txInsts    map[string]module.Transformer
 	chainInsts map[string]*engine.Chain
@@ -140,28 +138,9 @@ func (b *builder) cleanup() {
 }
 
 func (b *builder) build() (*BuildResult, error) {
-	// 0. Instantiate named Hooks referenced by the flow table (before flow
-	// table construction), then build the flow table, then instantiate all
-	// remaining reachable named Hooks so they receive ctx.Flows just like
-	// inline hooks do.
-	flowHookNames := make(map[string]bool)
+	// 0. Build the pipeline-wide flow table when enabled so I/O modules receive
+	// ctx.Flows during construction.
 	if b.spec.Flows.IsEnabled() {
-		for _, refs := range b.spec.Flows.Hooks {
-			for _, hr := range refs {
-				if hr.Ref != "" {
-					flowHookNames[hr.Ref] = true
-				}
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(flowHookNames)) {
-			ms := b.spec.Hooks[name]
-			h, err := b.instantiateHook(name, ms)
-			if err != nil {
-				return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
-			}
-			b.hookInsts[name] = h
-		}
-
 		tbl, err := b.buildFlowTable(b.spec.Flows)
 		if err != nil {
 			return nil, fmt.Errorf("flows: %w", err)
@@ -171,18 +150,6 @@ func (b *builder) build() (*BuildResult, error) {
 		b.trackCloser(tbl)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(b.reachable.Hooks)) {
-		if _, done := b.hookInsts[name]; done {
-			continue
-		}
-		ms := b.spec.Hooks[name]
-		h, err := b.instantiateHook(name, ms)
-		if err != nil {
-			return nil, fmt.Errorf("hook %q (%s): %w", name, ms.Type, err)
-		}
-		b.hookInsts[name] = h
-	}
-
 	// 1. Instantiate reachable I/O modules.
 	for _, name := range slices.Sorted(maps.Keys(b.reachable.IO)) {
 		ms := b.spec.IO[name]
@@ -190,11 +157,7 @@ func (b *builder) build() (*BuildResult, error) {
 		if !ok {
 			return nil, fmt.Errorf("io %q: unknown type %q", name, ms.Type)
 		}
-		modCtx, err := b.buildContextWithHooks(name, ms.Hooks)
-		if err != nil {
-			return nil, fmt.Errorf("io %q (%s): %w", name, ms.Type, err)
-		}
-		inst, err := factory(modCtx, name, ms.Config)
+		inst, err := factory(b.ctx, name, ms.Config)
 		if err != nil {
 			return nil, fmt.Errorf("io %q (%s): %w", name, ms.Type, err)
 		}
@@ -272,10 +235,6 @@ func (b *builder) build() (*BuildResult, error) {
 }
 
 func (b *builder) buildFlowTable(fs *FlowSpec) (*flow.Table, error) {
-	flowCtx, err := b.buildContextWithHooks("flows", fs.Hooks)
-	if err != nil {
-		return nil, err
-	}
 	opts := []flow.Option{
 		flow.WithLogger(b.ctx.Logger),
 	}
@@ -308,68 +267,40 @@ func (b *builder) buildFlowTable(fs *FlowSpec) (*flow.Table, error) {
 	if err := parseOpt(fs.ClosingTimeout, flow.WithClosingTimeout); err != nil {
 		return nil, fmt.Errorf("closing_timeout: %w", err)
 	}
-	opts = appendHooks(opts, flowCtx.Hooks, flow.WithHook)
+
+	toScriptOpts := func(name string, sc ScriptSpec) flowstarlark.Options {
+		return flowstarlark.Options{
+			Name:     name,
+			Code:     sc.Code,
+			HasCode:  sc.Code != "",
+			File:     sc.File,
+			Entry:    sc.Entry,
+			MaxSteps: uint64(sc.MaxSteps),
+			Logger:   b.ctx.Logger,
+		}
+	}
+	for i, sc := range fs.OnCreate {
+		fn, err := flowstarlark.OnCreate(toScriptOpts(fmt.Sprintf("flows:on_create[%d]", i), sc))
+		if err != nil {
+			return nil, fmt.Errorf("on_create[%d]: %w", i, err)
+		}
+		opts = append(opts, flow.WithOnCreate(fn))
+	}
+	for i, sc := range fs.OnEstablished {
+		fn, err := flowstarlark.OnEstablished(toScriptOpts(fmt.Sprintf("flows:on_established[%d]", i), sc))
+		if err != nil {
+			return nil, fmt.Errorf("on_established[%d]: %w", i, err)
+		}
+		opts = append(opts, flow.WithOnEstablished(fn))
+	}
+	for i, sc := range fs.OnExpire {
+		fn, err := flowstarlark.OnExpire(toScriptOpts(fmt.Sprintf("flows:on_expire[%d]", i), sc))
+		if err != nil {
+			return nil, fmt.Errorf("on_expire[%d]: %w", i, err)
+		}
+		opts = append(opts, flow.WithOnExpire(fn))
+	}
 	return flow.NewTable(opts...)
-}
-
-func (b *builder) instantiateHook(name string, ms ModuleSpec) (hook.Hook, error) {
-	factory, ok := b.reg.LookupHook(ms.Type)
-	if !ok {
-		return nil, fmt.Errorf("unknown hook type %q", ms.Type)
-	}
-	caps, hasCaps, err := parseHookCaps(ms.Config)
-	if err != nil {
-		return nil, err
-	}
-	cfg := ms.Config
-	if hasCaps {
-		cfg = maps.Clone(ms.Config)
-		delete(cfg, "caps")
-	}
-	h, err := factory(b.ctx, name, cfg)
-	if err != nil {
-		return nil, err
-	}
-	b.trackCloser(h)
-	if hasCaps {
-		h = hook.Restrict(h, caps)
-	}
-	return h, nil
-}
-
-func (b *builder) buildContextWithHooks(ownerName string, hookRefs map[string][]ModuleRef) (BuildContext, error) {
-	ctx := b.ctx
-	if len(hookRefs) == 0 {
-		return ctx, nil
-	}
-	resolved := make(map[string][]hook.Hook, len(hookRefs))
-	for _, event := range slices.Sorted(maps.Keys(hookRefs)) {
-		refs := hookRefs[event]
-		list := make([]hook.Hook, 0, len(refs))
-		for i, hr := range refs {
-			if hr.Ref != "" {
-				h, ok := b.hookInsts[hr.Ref]
-				if !ok {
-					return BuildContext{}, fmt.Errorf("hooks[%q][%d]: unknown hook %q", event, i, hr.Ref)
-				}
-				list = append(list, h)
-				continue
-			}
-			inlineName := fmt.Sprintf("%s-hook-%s-%d", ownerName, event, i)
-			h, err := b.instantiateHook(inlineName, *hr.Inline)
-			if err != nil {
-				return BuildContext{}, fmt.Errorf("hooks[%q][%d] (%s): %w", event, i, hr.Inline.Type, err)
-			}
-			list = append(list, h)
-		}
-		if len(list) > 0 {
-			resolved[event] = list
-		}
-	}
-	if len(resolved) > 0 {
-		ctx.Hooks = resolved
-	}
-	return ctx, nil
 }
 
 func (b *builder) instantiateTransform(name string, ms ModuleSpec) (module.Transformer, error) {
@@ -377,11 +308,7 @@ func (b *builder) instantiateTransform(name string, ms ModuleSpec) (module.Trans
 	if !ok {
 		return nil, fmt.Errorf("unknown transform type %q", ms.Type)
 	}
-	modCtx, err := b.buildContextWithHooks(name, ms.Hooks)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := factory(modCtx, name, ms.Config)
+	tx, err := factory(b.ctx, name, ms.Config)
 	if err != nil {
 		return nil, err
 	}

@@ -15,7 +15,7 @@ Functional verification (FV) lab for **darkoob**—an automated Docker-based net
 - **[`scenarios/darkoob_wireguard_filter_test.go`](scenarios/darkoob_wireguard_filter_test.go)**: End-to-end test (`TestDarkoobWireGuardInlineFilter`) verifying a full `darkoob` Starlark pipeline (`io.tun` with built-in `address`/`up`, `io.wireguard`, inline `transform.filter` dropping ICMP while allowing UDP, `fanout` → `io.pcap`, and `darkoob echo`).
 - **[`scenarios/darkoob_udp_proxy_test.go`](scenarios/darkoob_udp_proxy_test.go)**: End-to-end test (`TestDarkoobUDPProxyAndFilter`) verifying a multi-homed bidirectional UDP proxy (`io.udp_server` + `io.udp_client`) with `transform.filter` (`src_net` and `payload` rules) and broadcast `fanout` → `io.pcap`.
 - **[`scenarios/darkoob_udp_routing_test.go`](scenarios/darkoob_udp_routing_test.go)**: End-to-end test (`TestDarkoobUDPRoutedFanOut`) verifying routed `fanout` (`mode = "route"`) dispatching UDP traffic across backend containers with a `fan_in` reverse chain.
-- **[`scenarios/darkoob_hooks_test.go`](scenarios/darkoob_hooks_test.go)**: End-to-end test (`TestDarkoobStarlarkHooks`) verifying `io.udp_server` `client_accept` admission/metadata hooks paired with `transform.passthrough` `packet` drop/rewrite hooks.
+- **[`scenarios/darkoob_hooks_test.go`](scenarios/darkoob_hooks_test.go)**: End-to-end test (`TestDarkoobStarlarkHooks`) verifying `flows(on_create = ...)` admission/metadata hooks paired with `transform.starlark` packet drop/rewrite transformations.
 
 ## Running Tests
 

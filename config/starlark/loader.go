@@ -3,7 +3,6 @@ package starlark
 import (
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -22,31 +21,7 @@ import (
 const (
 	defaultMaxSteps uint64 = 1_000_000
 	maxAllowedSteps uint64 = 10_000_000
-	maxScriptBytes  int64  = 4 << 20
 )
-
-func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%q is not a regular file", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%q exceeds maximum script size (%d bytes)", path, maxBytes)
-	}
-	return data, nil
-}
 
 // Option configures Starlark script evaluation.
 type Option func(*loadOptions)
@@ -100,7 +75,7 @@ func WithMaxSteps(steps uint64) Option {
 // LoadFile reads and evaluates a Starlark pipeline script from disk, enabling
 // sandboxed load(...) statements relative to the script's directory.
 func LoadFile(path string, opts ...Option) (*config.Spec, error) {
-	data, err := readRegularFileLimited(path, maxScriptBytes)
+	data, err := starutil.ReadScriptFile(path, starutil.MaxScriptBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read starlark config %q: %w", path, err)
 	}
@@ -203,7 +178,7 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 	// Mark in-progress to detect cyclic loads.
 	e.cache[target] = nil
 
-	data, err := readRegularFileLimited(target, maxScriptBytes)
+	data, err := starutil.ReadScriptFile(target, starutil.MaxScriptBytes)
 	if err != nil {
 		e.cache[target] = &loadCacheEntry{err: err}
 		return nil, err
@@ -238,20 +213,11 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter":      starlark.NewBuiltin("transform.filter", e.moduleBuiltin("filter", e.registerTransform)),
-			"echo":        starlark.NewBuiltin("transform.echo", e.moduleBuiltin("echo", e.registerTransform)),
-			"passthrough": starlark.NewBuiltin("transform.passthrough", e.moduleBuiltin("passthrough", e.registerTransform)),
-			"module":      starlark.NewBuiltin("transform.module", e.moduleBuiltin("", e.registerTransform)),
-			"inline":      starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
-		},
-	}
-
-	hookMod := &starlarkstruct.Module{
-		Name: "hook",
-		Members: starlark.StringDict{
-			"starlark": starlark.NewBuiltin("hook.starlark", e.hookBuiltin("starlark")),
-			"module":   starlark.NewBuiltin("hook.module", e.hookBuiltin("")),
-			"inline":   starlark.NewBuiltin("hook.inline", e.builtinInlineHook),
+			"filter":   starlark.NewBuiltin("transform.filter", e.moduleBuiltin("filter", e.registerTransform)),
+			"echo":     starlark.NewBuiltin("transform.echo", e.moduleBuiltin("echo", e.registerTransform)),
+			"starlark": starlark.NewBuiltin("transform.starlark", e.moduleBuiltin("starlark", e.registerTransform)),
+			"module":   starlark.NewBuiltin("transform.module", e.moduleBuiltin("", e.registerTransform)),
+			"inline":   starlark.NewBuiltin("transform.inline", e.builtinInlineTransform),
 		},
 	}
 
@@ -260,7 +226,6 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		"flows":     starlark.NewBuiltin("flows", e.builtinFlows),
 		"io":        ioMod,
 		"transform": txMod,
-		"hook":      hookMod,
 		"rule":      starlark.NewBuiltin("rule", builtinRule),
 		"peer":      starlark.NewBuiltin("peer", builtinRule),
 		"route":     starlark.NewBuiltin("route", builtinRoute),
@@ -309,10 +274,6 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if len(args) > 0 {
 		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
 	}
-	hooks, restKwargs, err := e.extractHooksKwarg(kwargs)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", fn.Name(), err)
-	}
 
 	var (
 		maxFlowsVal       starlark.Value
@@ -321,15 +282,18 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		tcpTimeoutVal     starlark.Value
 		icmpTimeoutVal    starlark.Value
 		closingTimeoutVal starlark.Value
+		onCreateVal       starlark.Value
+		onEstablishedVal  starlark.Value
+		onExpireVal       starlark.Value
 		enabled           = true
 		enabledSet        bool
 	)
-	for _, kv := range restKwargs {
+	for _, kv := range kwargs {
 		if string(kv[0].(starlark.String)) == "enabled" {
 			enabledSet = true
 		}
 	}
-	if err := starlark.UnpackArgs(fn.Name(), nil, restKwargs,
+	if err := starlark.UnpackArgs(fn.Name(), nil, kwargs,
 		"max_flows?", &maxFlowsVal,
 		"default_timeout?", &defaultTimeoutVal,
 		"udp_timeout?", &udpTimeoutVal,
@@ -337,6 +301,9 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"icmp_timeout?", &icmpTimeoutVal,
 		"closing_timeout?", &closingTimeoutVal,
 		"enabled?", &enabled,
+		"on_create?", &onCreateVal,
+		"on_established?", &onEstablishedVal,
+		"on_expire?", &onExpireVal,
 	); err != nil {
 		return nil, err
 	}
@@ -418,13 +385,25 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if err := parseDur("closing_timeout", closingTimeoutVal, &fs.ClosingTimeout); err != nil {
 		return nil, err
 	}
-	if len(hooks) > 0 {
-		if fs.Hooks == nil {
-			fs.Hooks = make(map[string][]config.ModuleRef, len(hooks))
+	appendScripts := func(name string, v starlark.Value, dst *[]config.ScriptSpec) error {
+		if v == nil || v == starlark.None {
+			return nil
 		}
-		for ev, refs := range hooks {
-			fs.Hooks[ev] = append(fs.Hooks[ev], refs...)
+		scripts, err := e.unpackScriptList(v)
+		if err != nil {
+			return fmt.Errorf("flows: %s: %w", name, err)
 		}
+		*dst = append(*dst, scripts...)
+		return nil
+	}
+	if err := appendScripts("on_create", onCreateVal, &fs.OnCreate); err != nil {
+		return nil, err
+	}
+	if err := appendScripts("on_established", onEstablishedVal, &fs.OnEstablished); err != nil {
+		return nil, err
+	}
+	if err := appendScripts("on_expire", onExpireVal, &fs.OnExpire); err != nil {
+		return nil, err
 	}
 	return starlark.None, nil
 }
@@ -446,27 +425,10 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 
 type starlarkBuiltinFn = func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error)
 
-func (e *scriptEnv) unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, map[string][]config.ModuleRef, error) {
-	hooks, cfgKwargs, err := e.extractHooksKwarg(kwargs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
-	}
-	cfg, err := kwargsToMap(cfgKwargs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
-	}
-	return cfg, hooks, nil
-}
-
-func (e *scriptEnv) unpackHookKwargs(fnName, label, typeName string, kwargs []starlark.Tuple) (map[string]any, error) {
+func unpackModuleKwargs(fnName, label string, kwargs []starlark.Tuple) (map[string]any, error) {
 	cfg, err := kwargsToMap(kwargs)
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
-	}
-	if isFileAwareHookType(typeName) {
-		if err := e.resolveFileField(cfg); err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", fnName, label, err)
-		}
 	}
 	return cfg, nil
 }
@@ -488,22 +450,22 @@ func extractModuleHeader(fnName, fixedType string, args starlark.Tuple, kwargs [
 
 func (e *scriptEnv) moduleBuiltin(
 	fixedType string,
-	register func(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error),
+	register func(name, typeName string, cfg map[string]any) (starlark.Value, error),
 ) starlarkBuiltinFn {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		name, typeName, restKwargs, err := extractModuleHeader(fn.Name(), fixedType, args, kwargs)
 		if err != nil {
 			return nil, err
 		}
-		cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), name, restKwargs)
+		cfg, err := unpackModuleKwargs(fn.Name(), name, restKwargs)
 		if err != nil {
 			return nil, err
 		}
-		return register(name, typeName, cfg, hooks)
+		return register(name, typeName, cfg)
 	}
 }
 
-func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) error {
+func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName string, cfg map[string]any) error {
 	if name == "" {
 		return fmt.Errorf("%s name must not be empty", kind)
 	}
@@ -516,13 +478,12 @@ func registerModuleSpec(dst map[string]config.ModuleSpec, kind, name, typeName s
 	dst[name] = config.ModuleSpec{
 		Type:   typeName,
 		Config: cfg,
-		Hooks:  hooks,
 	}
 	return nil
 }
 
-func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error) {
-	if err := registerModuleSpec(e.spec.IO, "io", name, typeName, cfg, hooks); err != nil {
+func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any) (starlark.Value, error) {
+	if err := registerModuleSpec(e.spec.IO, "io", name, typeName, cfg); err != nil {
 		return nil, err
 	}
 	return &endpointHandle{
@@ -531,7 +492,7 @@ func (e *scriptEnv) registerIO(name, typeName string, cfg map[string]any, hooks 
 	}, nil
 }
 
-func isFileAwareHookType(typeName string) bool {
+func isFileAwareTransformType(typeName string) bool {
 	return typeName == "starlark"
 }
 
@@ -626,9 +587,14 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 	if typeName == "" {
 		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
 	}
-	cfg, hooks, err := e.unpackModuleKwargs(fn.Name(), typeName, restKwargs)
+	cfg, err := unpackModuleKwargs(fn.Name(), typeName, restKwargs)
 	if err != nil {
 		return nil, err
+	}
+	if isFileAwareTransformType(typeName) {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("%s(%q): %w", fn.Name(), typeName, err)
+		}
 	}
 	return &moduleRefHandle{
 		kind: "transform",
@@ -636,14 +602,18 @@ func (e *scriptEnv) builtinInlineTransform(_ *starlark.Thread, fn *starlark.Buil
 			Inline: &config.ModuleSpec{
 				Type:   typeName,
 				Config: cfg,
-				Hooks:  hooks,
 			},
 		},
 	}, nil
 }
 
-func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any, hooks map[string][]config.ModuleRef) (starlark.Value, error) {
-	if err := registerModuleSpec(e.spec.Transforms, "transform", name, typeName, cfg, hooks); err != nil {
+func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any) (starlark.Value, error) {
+	if isFileAwareTransformType(typeName) {
+		if err := e.resolveFileField(cfg); err != nil {
+			return nil, fmt.Errorf("transform %q: %w", name, err)
+		}
+	}
+	if err := registerModuleSpec(e.spec.Transforms, "transform", name, typeName, cfg); err != nil {
 		return nil, err
 	}
 	return &moduleRefHandle{
@@ -652,105 +622,69 @@ func (e *scriptEnv) registerTransform(name, typeName string, cfg map[string]any,
 	}, nil
 }
 
-func (e *scriptEnv) hookBuiltin(fixedType string) starlarkBuiltinFn {
-	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		name, typeName, restKwargs, err := extractModuleHeader(fn.Name(), fixedType, args, kwargs)
-		if err != nil {
-			return nil, err
-		}
-		cfg, err := e.unpackHookKwargs(fn.Name(), name, typeName, restKwargs)
-		if err != nil {
-			return nil, err
-		}
-		if err := registerModuleSpec(e.spec.Hooks, "hook", name, typeName, cfg, nil); err != nil {
-			return nil, err
-		}
-		return &moduleRefHandle{
-			kind: "hook",
-			ref:  config.ModuleRef{Ref: name},
-		}, nil
-	}
-}
-
-func (e *scriptEnv) builtinInlineHook(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	vals, restKwargs, err := extractRequiredStringArgs(fn.Name(), args, kwargs, "type")
-	if err != nil {
-		return nil, err
-	}
-	typeName := vals[0]
-	if typeName == "" {
-		return nil, fmt.Errorf("%s: type must not be empty", fn.Name())
-	}
-	cfg, err := e.unpackHookKwargs(fn.Name(), typeName, typeName, restKwargs)
-	if err != nil {
-		return nil, err
-	}
-	return &moduleRefHandle{
-		kind: "hook",
-		ref: config.ModuleRef{
-			Inline: &config.ModuleSpec{
-				Type:   typeName,
-				Config: cfg,
-			},
-		},
-	}, nil
-}
-
-func (e *scriptEnv) extractHooksKwarg(kwargs []starlark.Tuple) (map[string][]config.ModuleRef, []starlark.Tuple, error) {
-	var hooksVal starlark.Value
-	var rest []starlark.Tuple
-	for _, kv := range kwargs {
-		k := string(kv[0].(starlark.String))
-		if k == "hooks" {
-			hooksVal = kv[1]
-			continue
-		}
-		rest = append(rest, kv)
-	}
-	if hooksVal == nil || hooksVal == starlark.None {
-		return nil, rest, nil
-	}
-	d, ok := hooksVal.(*starlark.Dict)
-	if !ok {
-		return nil, nil, fmt.Errorf("hooks must be a dict mapping event names to hook(s), got %s", hooksVal.Type())
-	}
-	if d.Len() == 0 {
-		return nil, rest, nil
-	}
-
-	out := make(map[string][]config.ModuleRef, d.Len())
-	for _, item := range d.Items() {
-		evKey, ok := item[0].(starlark.String)
-		if !ok {
-			return nil, nil, fmt.Errorf("hooks keys must be strings, got %s", item[0].Type())
-		}
-		event := string(evKey)
-		if event == "" {
-			return nil, nil, fmt.Errorf("hooks event name must not be empty")
-		}
-		refs, err := e.unpackHookList(item[1])
-		if err != nil {
-			return nil, nil, fmt.Errorf("hooks[%q]: %w", event, err)
-		}
-		out[event] = refs
-	}
-	return out, rest, nil
-}
-
-func (e *scriptEnv) unpackHookList(v starlark.Value) ([]config.ModuleRef, error) {
-	return unpackSequence(v, true, "hook or list of hooks", func(item starlark.Value) (config.ModuleRef, error) {
-		ref, err := toModuleRef(item, "hook")
-		if err != nil {
-			return config.ModuleRef{}, err
-		}
-		// Raw inline dicts bypass hook.inline, so resolve sandboxed file paths here.
-		if _, isDict := item.(*starlark.Dict); isDict && ref.Inline != nil &&
-			isFileAwareHookType(ref.Inline.Type) {
-			if err := e.resolveFileField(ref.Inline.Config); err != nil {
-				return config.ModuleRef{}, err
+func (e *scriptEnv) unpackScriptList(v starlark.Value) ([]config.ScriptSpec, error) {
+	return unpackSequence(v, true, "script string, dict, or list", func(item starlark.Value) (config.ScriptSpec, error) {
+		switch x := item.(type) {
+		case starlark.String:
+			if string(x) == "" {
+				return config.ScriptSpec{}, fmt.Errorf("script code must not be empty")
 			}
+			return config.ScriptSpec{Code: string(x)}, nil
+		case *starlark.Dict:
+			goVal, err := starlarkToGo(x)
+			if err != nil {
+				return config.ScriptSpec{}, err
+			}
+			m, ok := goVal.(map[string]any)
+			if !ok {
+				return config.ScriptSpec{}, fmt.Errorf("script must be a dict")
+			}
+			var sc config.ScriptSpec
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				val := m[k]
+				if val == nil {
+					continue
+				}
+				switch k {
+				case "code":
+					s, ok := val.(string)
+					if !ok {
+						return config.ScriptSpec{}, fmt.Errorf("code must be a string, got %T", val)
+					}
+					sc.Code = s
+				case "file":
+					s, ok := val.(string)
+					if !ok {
+						return config.ScriptSpec{}, fmt.Errorf("file must be a string, got %T", val)
+					}
+					resolved, err := e.resolveSandboxedPath(s)
+					if err != nil {
+						return config.ScriptSpec{}, err
+					}
+					sc.File = resolved
+				case "entry":
+					s, ok := val.(string)
+					if !ok {
+						return config.ScriptSpec{}, fmt.Errorf("entry must be a string, got %T", val)
+					}
+					sc.Entry = s
+				case "max_steps":
+					n, ok := val.(int)
+					if !ok {
+						return config.ScriptSpec{}, fmt.Errorf("max_steps must be an int, got %T", val)
+					}
+					if n <= 0 {
+						return config.ScriptSpec{}, fmt.Errorf("max_steps must be positive, got %d", n)
+					}
+					sc.MaxSteps = n
+				default:
+					return config.ScriptSpec{}, fmt.Errorf("unknown script key %q", k)
+				}
+			}
+			return sc, nil
+		default:
+			return config.ScriptSpec{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
 		}
-		return ref, nil
 	})
 }
 
@@ -941,7 +875,7 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 	}
 
 	if transformsVal != nil && transformsVal != starlark.None {
-		txs, err := unpackTransformList(transformsVal)
+		txs, err := e.unpackTransformList(transformsVal)
 		if err != nil {
 			return nil, fmt.Errorf("chain %q transforms: %w", name, err)
 		}
@@ -1051,9 +985,19 @@ func unpackEndpointList(v starlark.Value) ([]config.EndpointRef, error) {
 	return unpackSequence(v, true, "endpoint or list of endpoints", toEndpointRef)
 }
 
-func unpackTransformList(v starlark.Value) ([]config.ModuleRef, error) {
+func (e *scriptEnv) unpackTransformList(v starlark.Value) ([]config.ModuleRef, error) {
 	return unpackSequence(v, true, "transform or list of transforms", func(item starlark.Value) (config.ModuleRef, error) {
-		return toModuleRef(item, "transform")
+		ref, err := toModuleRef(item, "transform")
+		if err != nil {
+			return config.ModuleRef{}, err
+		}
+		if _, isDict := item.(*starlark.Dict); isDict && ref.Inline != nil &&
+			isFileAwareTransformType(ref.Inline.Type) {
+			if err := e.resolveFileField(ref.Inline.Config); err != nil {
+				return config.ModuleRef{}, err
+			}
+		}
+		return ref, nil
 	})
 }
 

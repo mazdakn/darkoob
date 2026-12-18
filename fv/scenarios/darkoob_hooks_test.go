@@ -8,12 +8,12 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobStarlarkHooks verifies end-to-end Starlark hook execution across
-// containers:
-//   - io.udp_server "client_accept" hook rejecting a denied client IP and
-//     attaching session metadata ("tier" = "gold") for admitted clients;
-//   - transform.passthrough "packet" hook reading that session metadata,
-//     dropping payloads containing "DROP", and rewriting allowed payloads.
+// TestDarkoobStarlarkHooks verifies end-to-end Starlark flow admission and
+// packet transformation across containers:
+//   - flows(on_create = ...) rejecting a denied client IP and attaching flow
+//     metadata ("tier" = "gold") for admitted flows;
+//   - transform.starlark reading that flow metadata, dropping payloads
+//     containing "DROP", and rewriting allowed payloads.
 func TestDarkoobStarlarkHooks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -47,35 +47,28 @@ func TestDarkoobStarlarkHooks(t *testing.T) {
 	}
 
 	gatewayCfg := `
-admit = hook.starlark("admit", code = """
-def hook(ctx):
-    if ctx.client_ip == "172.30.40.20":
+flows(
+    on_create = """
+def on_create(ev):
+    if ev.src_ip == "172.30.40.20":
         return DENY
-    ctx.set_meta("tier", "gold")
+    ev.set_meta("tier", "gold")
     return ALLOW
-""")
-
-rewrite = hook.starlark("rewrite", code = """
-def hook(ctx):
-    if "DROP" in ctx.payload:
-        return DENY
-    tier = ctx.get_meta("tier", "none")
-    ctx.payload = tier + ":" + ctx.payload
-    return ALLOW
-""")
-
-edge = io.udp_server(
-    "edge",
-    listen = "172.30.40.254:9000",
-    hooks = {"client_accept": [admit]},
+""",
 )
-pt = transform.passthrough(
-    "inspect",
-    hooks = {"packet": [rewrite]},
-)
+
+edge = io.udp_server("edge", listen = "172.30.40.254:9000")
+rewrite = transform.starlark("inspect", code = """
+def transform(pkt):
+    if "DROP" in pkt.payload:
+        return DROP
+    tier = pkt.flow.get_meta("tier", "none") if pkt.flow else "none"
+    pkt.payload = tier + ":" + pkt.payload
+    return CONTINUE
+""")
 up = io.udp_client("up", remote = "172.30.40.30:9001", bidirectional = True)
 
-chain("forward", input = edge, transforms = [pt], output = up)
+chain("forward", input = edge, transforms = [rewrite], output = up)
 chain("reverse", input = up.reply, output = edge.reply)
 `
 	if _, err := gateway.StartDarkoob(ctx, "gateway", gatewayCfg, "udp listener active"); err != nil {
@@ -91,15 +84,15 @@ chain("reverse", input = up.reply, output = edge.reply)
 		t.Fatalf("allowed client reply = %q, want %q", out, "up:gold:hi")
 	}
 
-	// 2. Allowed client sending a payload containing "DROP" is dropped by passthrough hook.
+	// 2. Allowed client sending a payload containing "DROP" is dropped by transform.starlark.
 	droppedOut, _ := clientAllowed.Exec(ctx, []string{"sh", "-c", "printf 'please DROP me' | nc -u -w 1 172.30.40.254 9000"})
 	if droppedOut != "" {
-		t.Fatalf("expected DROP payload to be dropped by passthrough hook, got %q", droppedOut)
+		t.Fatalf("expected DROP payload to be dropped by transform.starlark, got %q", droppedOut)
 	}
 
-	// 3. Denied client is rejected at admission by client_accept hook.
+	// 3. Denied client is rejected at admission by flows on_create hook.
 	deniedOut, _ := clientDenied.Exec(ctx, []string{"sh", "-c", "printf 'hi' | nc -u -w 1 172.30.40.254 9000"})
 	if deniedOut != "" {
-		t.Fatalf("expected denied client to be rejected by client_accept hook, got %q", deniedOut)
+		t.Fatalf("expected denied client to be rejected by flows on_create hook, got %q", deniedOut)
 	}
 }

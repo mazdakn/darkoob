@@ -32,40 +32,28 @@ func TestEndToEndStarlarkBidirectionalFlowPipeline(t *testing.T) {
 	}()
 
 	script := fmt.Sprintf(`
-admit = hook.starlark("admit", code = """
-def hook(ctx):
-    if ctx.payload == "DENY":
-        return DENY
-    ctx.set_meta("tier", "gold")
-    return ALLOW
-""")
-
-tag_fwd = hook.starlark("tag_fwd", code = """
-def hook(ctx):
-    if ctx.flow:
-        tier = ctx.flow.get_meta("tier", "none")
-        ctx.flow.set_meta("req_label", tier + "-" + ctx.flow.direction)
-    return ALLOW
-""")
-
-tag_rev = hook.starlark("tag_rev", code = """
-def hook(ctx):
-    if ctx.flow:
-        label = ctx.flow.get_meta("req_label", "missing")
-        ctx.payload = label + ":" + ctx.flow.state + ":" + ctx.payload
-    return ALLOW
-""")
-
 flows(
     max_flows = 1024,
     udp_timeout = "30s",
-    hooks = {"flow_create": [admit]},
+    on_create = """
+def on_create(ev):
+    if ev.payload == "DENY":
+        return DENY
+    ev.set_meta("tier", "gold")
+    return ALLOW
+""",
 )
 
 edge = io.udp_server("edge", listen = "127.0.0.1:0")
 up   = io.udp_client("up", remote = %q, bidirectional = True)
 
-fwd_pt = transform.passthrough("fwd_pt", hooks = {"packet": [tag_fwd]})
+fwd_tx = transform.starlark("fwd_tx", code = """
+def transform(pkt):
+    if pkt.flow:
+        tier = pkt.flow.get_meta("tier", "none")
+        pkt.flow.set_meta("req_label", tier + "-" + pkt.flow.direction)
+    return CONTINUE
+""")
 rev_fw = transform.filter(
     "rev_fw",
     default_action = "drop",
@@ -73,10 +61,16 @@ rev_fw = transform.filter(
         rule(name = "allow-est-rev", state = "established", direction = "reverse", action = "accept"),
     ],
 )
-rev_pt = transform.passthrough("rev_pt", hooks = {"packet": [tag_rev]})
+rev_tx = transform.starlark("rev_tx", code = """
+def transform(pkt):
+    if pkt.flow:
+        label = pkt.flow.get_meta("req_label", "missing")
+        pkt.payload = label + ":" + pkt.flow.state + ":" + pkt.payload
+    return CONTINUE
+""")
 
-chain("forward", input = edge, transforms = [fwd_pt], output = up)
-chain("reverse", input = up.reply, transforms = [rev_fw, rev_pt], output = edge.reply)
+chain("forward", input = edge, transforms = [fwd_tx], output = up)
+chain("reverse", input = up.reply, transforms = [rev_fw, rev_tx], output = edge.reply)
 `, upstream.LocalAddr().String())
 
 	spec, err := darkoobstarlark.Load("flow_proxy.star", script)

@@ -5,7 +5,7 @@
 ## Architecture
 
 - **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/udpclient` reply port).
-- **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/echo`, `transform/passthrough`).
+- **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/echo`, `transform/starlark`).
 - **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udpclient`, `io/udpserver` reply port, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
@@ -138,15 +138,14 @@ Flags (`darkoob proxy`):
 | `config` | Format-agnostic pipeline Graph IR (`Spec`), static DAG validator, `Registry`, DOT exporter, and `Engine` builder |
 | `config/starlark` | Sandboxed Starlark frontend compiling pipeline scripts into `config.Spec` |
 | `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
-| `flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, lifecycle hooks) |
-| `hook` | Capability-based module hook abstraction (`Capability`, `EventSpec`, `Event`, `Context`, `Hook`, `Runner`) |
-| `hook/starlark` | Sandboxed Starlark hook runtime for any module event context |
-| `module` | Core `Input`, `Transformer`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
+| `flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
+| `flow/starlark` | Sandboxed Starlark lifecycle hooks (`on_create`, `on_established`, `on_expire`) for `flow.Table` |
+| `module` | Core `Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
 | [`transform/filter`](transform/filter/README.md) | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| [`transform/passthrough`](transform/passthrough/README.md) | No-op passthrough transformer supporting per-packet hooks (Starlark or Go) |
+| [`transform/starlark`](transform/starlark/README.md) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](io/pcap/README.md) | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |

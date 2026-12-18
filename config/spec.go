@@ -30,21 +30,30 @@ type Spec struct {
 	Flows      *FlowSpec             `json:"flows,omitempty"`
 	IO         map[string]ModuleSpec `json:"io,omitempty"`
 	Transforms map[string]ModuleSpec `json:"transforms,omitempty"`
-	Hooks      map[string]ModuleSpec `json:"hooks,omitempty"`
 	FanOuts    map[string]FanOutSpec `json:"fanouts,omitempty"`
 	Chains     map[string]ChainSpec  `json:"chains,omitempty"`
 }
 
+// ScriptSpec describes a Starlark lifecycle callback attached to FlowSpec.
+type ScriptSpec struct {
+	Code     string `json:"code,omitempty"`
+	File     string `json:"file,omitempty"`
+	Entry    string `json:"entry,omitempty"`
+	MaxSteps int    `json:"max_steps,omitempty"`
+}
+
 // FlowSpec configures the optional pipeline-wide flow/session table.
 type FlowSpec struct {
-	Enabled        *bool                  `json:"enabled,omitempty"`
-	MaxFlows       int                    `json:"max_flows,omitempty"`
-	DefaultTimeout string                 `json:"default_timeout,omitempty"`
-	UDPTimeout     string                 `json:"udp_timeout,omitempty"`
-	TCPTimeout     string                 `json:"tcp_timeout,omitempty"`
-	ICMPTimeout    string                 `json:"icmp_timeout,omitempty"`
-	ClosingTimeout string                 `json:"closing_timeout,omitempty"`
-	Hooks          map[string][]ModuleRef `json:"hooks,omitempty"`
+	Enabled        *bool        `json:"enabled,omitempty"`
+	MaxFlows       int          `json:"max_flows,omitempty"`
+	DefaultTimeout string       `json:"default_timeout,omitempty"`
+	UDPTimeout     string       `json:"udp_timeout,omitempty"`
+	TCPTimeout     string       `json:"tcp_timeout,omitempty"`
+	ICMPTimeout    string       `json:"icmp_timeout,omitempty"`
+	ClosingTimeout string       `json:"closing_timeout,omitempty"`
+	OnCreate       []ScriptSpec `json:"on_create,omitempty"`
+	OnEstablished  []ScriptSpec `json:"on_established,omitempty"`
+	OnExpire       []ScriptSpec `json:"on_expire,omitempty"`
 }
 
 // IsEnabled reports whether pipeline flow tracking is active (defaults to true
@@ -58,7 +67,6 @@ func NewSpec() *Spec {
 	return &Spec{
 		IO:         make(map[string]ModuleSpec),
 		Transforms: make(map[string]ModuleSpec),
-		Hooks:      make(map[string]ModuleSpec),
 		FanOuts:    make(map[string]FanOutSpec),
 		Chains:     make(map[string]ChainSpec),
 	}
@@ -97,15 +105,14 @@ func NewLogger(level string) (*slog.Logger, error) {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})), nil
 }
 
-// ModuleSpec describes a typed module instance (an I/O module, Transformer, or Hook).
+// ModuleSpec describes a typed module instance (an I/O module or Transformer).
 type ModuleSpec struct {
-	Type   string                 `json:"type"`
-	Config map[string]any         `json:"config,omitempty"`
-	Hooks  map[string][]ModuleRef `json:"hooks,omitempty"`
+	Type   string         `json:"type"`
+	Config map[string]any `json:"config,omitempty"`
 }
 
-// ModuleRef references either a named module (in Spec.Transforms or Spec.Hooks)
-// or an inline ModuleSpec.
+// ModuleRef references either a named transform (in Spec.Transforms) or an
+// inline ModuleSpec.
 type ModuleRef struct {
 	Ref    string
 	Inline *ModuleSpec

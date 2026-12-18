@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/hook"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpserver"
@@ -409,107 +408,42 @@ func (f *fakeCloserInput) Close() error {
 }
 func (f *fakeCloserInput) Write(_ context.Context, _ *packet.Packet) error { return nil }
 
-type noopHook struct{}
-
-func (noopHook) Name() string { return "u" }
-func (noopHook) Run(_ context.Context, _ *hook.Context) (hook.Action, error) {
-	return hook.Allow, nil
-}
-
-func TestHooksValidationReachabilityAndCustomModule(t *testing.T) {
-	// Unknown hook reference fails validation.
+func TestFlowScriptsAndStarlarkTransformValidation(t *testing.T) {
+	// Empty flow script spec fails validation.
 	spec := config.NewSpec()
+	spec.Flows = &config.FlowSpec{
+		OnCreate: []config.ScriptSpec{{}},
+	}
 	spec.IO["srv"] = config.ModuleSpec{
 		Type:   "udp_server",
 		Config: map[string]any{"listen": "127.0.0.1:0"},
-		Hooks:  map[string][]config.ModuleRef{"client_accept": {{Ref: "missing"}}},
 	}
 	spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
-	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "unknown hook") {
-		t.Fatalf("expected unknown hook error, got %v", err)
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "either code or file is required") {
+		t.Fatalf("expected missing code/file error, got %v", err)
 	}
 
-	// Unsupported hook event on udp_server fails build.
-	spec.Hooks["h"] = config.ModuleSpec{
-		Type:   "starlark",
-		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
-	}
-	spec.IO["srv"] = config.ModuleSpec{
-		Type:   "udp_server",
-		Config: map[string]any{"listen": "127.0.0.1:0"},
-		Hooks:  map[string][]config.ModuleRef{"bad_event": {{Ref: "h"}}},
-	}
-	if _, err := config.Build(spec); err == nil || !strings.Contains(err.Error(), "unsupported hook event") {
-		t.Fatalf("expected unsupported hook event error, got %v", err)
+	// Both code and file fails validation.
+	spec.Flows.OnCreate = []config.ScriptSpec{{Code: "def on_create(ev): return ALLOW", File: "a.star"}}
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("expected code+file conflict error, got %v", err)
 	}
 
-	// Hooks on a module without hook support fail build cleanly.
-	spec2 := config.NewSpec()
-	spec2.Hooks["h"] = config.ModuleSpec{
+	// Valid transform.starlark and flow on_create build cleanly.
+	spec.Flows.OnCreate = []config.ScriptSpec{{Code: "def on_create(ev): return ALLOW"}}
+	spec.Transforms["tx"] = config.ModuleSpec{
 		Type:   "starlark",
-		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
+		Config: map[string]any{"code": "def transform(pkt): return CONTINUE"},
 	}
-	spec2.IO["srv"] = config.ModuleSpec{
-		Type:   "udp_server",
-		Config: map[string]any{"listen": "127.0.0.1:0"},
-	}
-	spec2.Transforms["ec"] = config.ModuleSpec{
-		Type:  "echo",
-		Hooks: map[string][]config.ModuleRef{"any": {{Ref: "h"}}},
-	}
-	spec2.Chains["c"] = config.ChainSpec{
+	spec.Chains["c"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "srv"}},
-		Transforms: []config.ModuleRef{{Ref: "ec"}},
+		Transforms: []config.ModuleRef{{Ref: "tx"}},
 	}
-	if _, err := config.Build(spec2); err == nil || !strings.Contains(err.Error(), "does not support hooks") {
-		t.Fatalf("expected does not support hooks error, got %v", err)
-	}
-
-	// Custom module receives resolved hooks via BuildContext.Hooks and unused
-	// hooks are skipped by Reachable().
-	reg := config.DefaultRegistry()
-	var unusedBuilt atomic.Bool
-	if err := reg.RegisterHook("unused_test", func(_ config.BuildContext, _ string, _ map[string]any) (hook.Hook, error) {
-		unusedBuilt.Store(true)
-		return noopHook{}, nil
-	}); err != nil {
-		t.Fatalf("RegisterHook: %v", err)
-	}
-	var gotCustomHooks int
-	if err := reg.RegisterIO("custom_in", func(ctx config.BuildContext, _ string, _ map[string]any) (any, error) {
-		gotCustomHooks = len(ctx.Hooks["on_custom"])
-		return &fakeCloserInput{}, nil
-	}); err != nil {
-		t.Fatalf("RegisterIO: %v", err)
-	}
-
-	spec3 := config.NewSpec()
-	spec3.Hooks["used"] = config.ModuleSpec{
-		Type:   "starlark",
-		Config: map[string]any{"code": "def hook(ctx): return ALLOW"},
-	}
-	spec3.Hooks["unused"] = config.ModuleSpec{Type: "unused_test"}
-	spec3.IO["in"] = config.ModuleSpec{
-		Type: "custom_in",
-		Hooks: map[string][]config.ModuleRef{
-			"on_custom": {
-				{Ref: "used"},
-				{Inline: &config.ModuleSpec{Type: "starlark", Config: map[string]any{"code": "def hook(ctx): return ALLOW"}}},
-			},
-		},
-	}
-	spec3.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "in"}}}
-	res, err := config.Build(spec3, config.WithRegistry(reg))
+	res, err := config.Build(spec)
 	if err != nil {
-		t.Fatalf("Build custom: %v", err)
+		t.Fatalf("Build: %v", err)
 	}
 	_ = res.Close()
-	if gotCustomHooks != 2 {
-		t.Fatalf("gotCustomHooks = %d; want 2", gotCustomHooks)
-	}
-	if unusedBuilt.Load() {
-		t.Fatal("unreachable hook should not have been instantiated")
-	}
 }
 
 func TestBuildPCAPAndAFPacketValidation(t *testing.T) {
@@ -763,24 +697,6 @@ func TestBuildFileValidation(t *testing.T) {
 			})
 		}
 	})
-
-	t.Run("file rejects unsupported hooks", func(t *testing.T) {
-		spec := config.NewSpec()
-		spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
-		spec.IO["sink"] = config.ModuleSpec{
-			Type: "file",
-			Hooks: map[string][]config.ModuleRef{
-				"write": {{Inline: &config.ModuleSpec{Type: "starlark", Config: map[string]any{"code": "def hook(ctx): pass"}}}},
-			},
-		}
-		spec.Chains["c"] = config.ChainSpec{
-			From: []config.EndpointRef{{Module: "srv"}},
-			To:   &config.EndpointRef{Module: "sink"},
-		}
-		if _, err := config.Build(spec); err == nil || !strings.Contains(err.Error(), "does not support hooks") {
-			t.Fatalf("expected unsupported hooks error, got %v", err)
-		}
-	})
 }
 
 func TestValidateRejectsDuplicateInputBindingsAndInvalidRouteMatch(t *testing.T) {
@@ -827,17 +743,18 @@ func TestValidateRejectsDuplicateInputBindingsAndInvalidRouteMatch(t *testing.T)
 	}
 }
 
-type orderCloserHook struct {
+type orderCloserIO struct {
 	name   string
 	closed *[]string
 }
 
-func (h *orderCloserHook) Name() string { return h.name }
-func (h *orderCloserHook) Run(_ context.Context, _ *hook.Context) (hook.Action, error) {
-	return hook.Allow, nil
+func (o *orderCloserIO) Name() string { return o.name }
+func (o *orderCloserIO) Run(ctx context.Context, _ module.EmitFunc) error {
+	<-ctx.Done()
+	return nil
 }
-func (h *orderCloserHook) Close() error {
-	*h.closed = append(*h.closed, h.name)
+func (o *orderCloserIO) Close() error {
+	*o.closed = append(*o.closed, o.name)
 	return nil
 }
 
@@ -858,10 +775,10 @@ func (tx *orderCloserTx) Close() error {
 func TestBuildResultClosesInLIFOOrder(t *testing.T) {
 	var order []string
 	reg := config.DefaultRegistry()
-	if err := reg.RegisterHook("order_hook", func(_ config.BuildContext, name string, _ map[string]any) (hook.Hook, error) {
-		return &orderCloserHook{name: name, closed: &order}, nil
+	if err := reg.RegisterIO("order_io", func(_ config.BuildContext, name string, _ map[string]any) (any, error) {
+		return &orderCloserIO{name: name, closed: &order}, nil
 	}); err != nil {
-		t.Fatalf("RegisterHook: %v", err)
+		t.Fatalf("RegisterIO: %v", err)
 	}
 	if err := reg.RegisterTransform("order_tx", func(_ config.BuildContext, name string, _ map[string]any) (module.Transformer, error) {
 		return &orderCloserTx{name: name, closed: &order}, nil
@@ -870,12 +787,8 @@ func TestBuildResultClosesInLIFOOrder(t *testing.T) {
 	}
 
 	spec := config.NewSpec()
-	spec.Hooks["h1"] = config.ModuleSpec{Type: "order_hook"}
-	spec.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
-	spec.Transforms["tx1"] = config.ModuleSpec{
-		Type:  "order_tx",
-		Hooks: map[string][]config.ModuleRef{"packet": {{Ref: "h1"}}},
-	}
+	spec.IO["srv"] = config.ModuleSpec{Type: "order_io"}
+	spec.Transforms["tx1"] = config.ModuleSpec{Type: "order_tx"}
 	spec.Chains["c"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "srv"}},
 		Transforms: []config.ModuleRef{{Ref: "tx1"}},
@@ -888,8 +801,8 @@ func TestBuildResultClosesInLIFOOrder(t *testing.T) {
 	if err := res.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if len(order) != 2 || order[0] != "tx1" || order[1] != "h1" {
-		t.Fatalf("close order = %v; want [tx1 h1] (LIFO)", order)
+	if len(order) != 2 || order[0] != "tx1" || order[1] != "srv" {
+		t.Fatalf("close order = %v; want [tx1 srv] (LIFO)", order)
 	}
 }
 
@@ -905,15 +818,24 @@ func TestDurationParsingRejectsNaNInfAndOverflow(t *testing.T) {
 	for _, val := range badDurations {
 		spec := config.NewSpec()
 		spec.IO["srv"] = config.ModuleSpec{
-			Type: "udp_server",
+			Type:   "udp_server",
+			Config: map[string]any{"listen": "127.0.0.1:0"},
+		}
+		spec.IO["up"] = config.ModuleSpec{
+			Type: "udp_client",
 			Config: map[string]any{
-				"listen":         "127.0.0.1:0",
-				"client_timeout": val,
+				"remote":          "127.0.0.1:9999",
+				"bidirectional":   true,
+				"session_timeout": val,
 			},
 		}
-		spec.Chains["c"] = config.ChainSpec{From: []config.EndpointRef{{Module: "srv"}}}
+		outRef := config.EndpointRef{Module: "up"}
+		spec.Chains["c"] = config.ChainSpec{
+			From: []config.EndpointRef{{Module: "srv"}},
+			To:   &outRef,
+		}
 		if _, err := config.Build(spec); err == nil {
-			t.Errorf("expected Build error for client_timeout=%v", val)
+			t.Errorf("expected Build error for session_timeout=%v", val)
 		}
 	}
 }
@@ -941,21 +863,20 @@ func TestConfigValidationAndBuilderPolish(t *testing.T) {
 		t.Fatalf("FormatDOT should omit unreachable nodes, got:\n%s", dot)
 	}
 
-	// Named hook used by transform receives non-nil ctx.Flows when Flows is enabled,
+	// Custom transform receives non-nil ctx.Flows when Flows is enabled,
 	// and broader integer types work in link_type and proto matchers.
 	reg := config.DefaultRegistry()
 	var sawFlows atomic.Bool
-	if err := reg.RegisterHook("check_flows_hook", func(ctx config.BuildContext, _ string, _ map[string]any) (hook.Hook, error) {
+	if err := reg.RegisterTransform("check_flows_tx", func(ctx config.BuildContext, name string, _ map[string]any) (module.Transformer, error) {
 		sawFlows.Store(ctx.Flows != nil)
-		return noopHook{}, nil
+		return module.TransformFunc(name, nil), nil
 	}); err != nil {
-		t.Fatalf("RegisterHook: %v", err)
+		t.Fatalf("RegisterTransform: %v", err)
 	}
 
 	spec3 := config.NewSpec()
 	spec3.Engine.DefaultBufferSize = 64
 	spec3.Flows = &config.FlowSpec{}
-	spec3.Hooks["named_h"] = config.ModuleSpec{Type: "check_flows_hook"}
 	spec3.IO["srv"] = config.ModuleSpec{Type: "udp_server", Config: map[string]any{"listen": "127.0.0.1:0"}}
 	spec3.IO["cap"] = config.ModuleSpec{
 		Type: "pcap",
@@ -972,17 +893,14 @@ func TestConfigValidationAndBuilderPolish(t *testing.T) {
 			},
 		},
 	}
-	spec3.Transforms["pt"] = config.ModuleSpec{
-		Type:  "passthrough",
-		Hooks: map[string][]config.ModuleRef{"packet": {{Ref: "named_h"}}},
-	}
+	spec3.Transforms["check"] = config.ModuleSpec{Type: "check_flows_tx"}
 	foRef := config.EndpointRef{Module: "tee"}
 	spec3.FanOuts["tee"] = config.FanOutSpec{
 		Branches: []config.EndpointRef{{Module: "cap"}},
 	}
 	spec3.Chains["c"] = config.ChainSpec{
 		From:       []config.EndpointRef{{Module: "srv"}},
-		Transforms: []config.ModuleRef{{Ref: "flt"}, {Ref: "pt"}},
+		Transforms: []config.ModuleRef{{Ref: "flt"}, {Ref: "check"}},
 		To:         &foRef,
 	}
 	res, err := config.Build(spec3, config.WithRegistry(reg))
@@ -991,6 +909,6 @@ func TestConfigValidationAndBuilderPolish(t *testing.T) {
 	}
 	defer func() { _ = res.Close() }()
 	if !sawFlows.Load() {
-		t.Fatal("expected named non-flow hook to receive non-nil ctx.Flows")
+		t.Fatal("expected transform to receive non-nil ctx.Flows")
 	}
 }

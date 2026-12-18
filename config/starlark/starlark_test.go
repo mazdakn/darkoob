@@ -263,72 +263,60 @@ bad = c.reply
 	})
 }
 
-func TestUDPServerStarlarkHooksEndToEnd(t *testing.T) {
+func TestFlowsOnCreateAndStarlarkTransformEndToEnd(t *testing.T) {
 	dir := t.TempDir()
-	starHookPath := filepath.Join(dir, "accept.star")
-	gateHookPath := filepath.Join(dir, "gate.star")
+	acceptPath := filepath.Join(dir, "accept.star")
+	gatePath := filepath.Join(dir, "gate.star")
 	pipelinePath := filepath.Join(dir, "pipeline.star")
 
-	// Starlark hook 1: requires payload starting with "HELLO" and attaches client_tier="gold".
-	starHookSrc := `
-def hook(ctx):
-    if ctx.event != "client_accept" or ctx.module != "edge":
+	// Flow on_create 1: requires payload starting with "HELLO" and attaches client_tier="gold".
+	acceptSrc := `
+def on_create(ev):
+    if not ev.payload.startswith("HELLO"):
         return DENY
-    if not ctx.payload.startswith("HELLO"):
-        return DENY
-    ctx.set_meta("client_tier", "gold")
+    ev.set_meta("client_tier", "gold")
     return ALLOW
 `
-	if err := os.WriteFile(starHookPath, []byte(starHookSrc), 0o600); err != nil {
+	if err := os.WriteFile(acceptPath, []byte(acceptSrc), 0o600); err != nil {
 		t.Fatalf("write accept.star: %v", err)
 	}
 
-	// Starlark hook 2: denies if payload == "HELLO!", otherwise sets meta "gate_ok"="1".
-	gateHookSrc := `
-def hook(ctx):
-    if ctx.payload == "HELLO!":
+	// Flow on_create 2: denies if payload == "HELLO!", otherwise sets meta "gate_ok"="1".
+	gateSrc := `
+def on_create(ev):
+    if ev.payload == "HELLO!":
         return DENY
-    ctx.set_meta("gate_ok", "1")
+    ev.set_meta("gate_ok", "1")
     return ALLOW
 `
-	if err := os.WriteFile(gateHookPath, []byte(gateHookSrc), 0o600); err != nil {
+	if err := os.WriteFile(gatePath, []byte(gateSrc), 0o600); err != nil {
 		t.Fatalf("write gate.star: %v", err)
 	}
 
 	pipelineSrc := `
-auth = hook.starlark("auth", file = "accept.star", max_steps = 50000)
-gate = hook.starlark("gate", file = "gate.star")
-
-edge = io.udp_server(
-    "edge",
-    listen = "127.0.0.1:0",
-    client_timeout = "30s",
-    hooks = {
-        "client_accept": [
-            auth,
-            gate,
-            hook.inline("starlark", code = """
-def hook(ctx):
-    ctx.set_meta("inline", "yes")
+flows(
+    udp_timeout = "30s",
+    on_create = [
+        {"file": "accept.star", "max_steps": 50000},
+        {"file": "gate.star"},
+        """
+def on_create(ev):
+    ev.set_meta("inline", "yes")
     return ALLOW
-"""),
-        ],
-    },
+""",
+    ],
 )
 
-fmt = transform.passthrough(
-    "fmt",
-    hooks = {
-        "packet": hook.inline("starlark", code = """
-def hook(ctx):
-    tier = ctx.get_meta("client_tier", "none")
-    g = ctx.get_meta("gate_ok", "0")
-    inl = ctx.get_meta("inline", "no")
-    ctx.payload = str(tier) + ":" + str(g) + ":" + str(inl) + ":" + ctx.payload
-    return ALLOW
-"""),
-    },
-)
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+
+fmt = transform.starlark("fmt", code = """
+def transform(pkt):
+    tier = pkt.flow.get_meta("client_tier", "none") if pkt.flow else "none"
+    g = pkt.flow.get_meta("gate_ok", "0") if pkt.flow else "0"
+    inl = pkt.flow.get_meta("inline", "no") if pkt.flow else "no"
+    pkt.payload = str(tier) + ":" + str(g) + ":" + str(inl) + ":" + pkt.payload
+    return CONTINUE
+""")
 ec = transform.echo("ec")
 chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 `
@@ -358,7 +346,7 @@ chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 
 	srv := res.IO["edge"].(*udpserver.Server)
 
-	// Client 1: rejected by Starlark hook (doesn't start with HELLO).
+	// Client 1: rejected by flow on_create 1 (doesn't start with HELLO).
 	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	defer func() { _ = c1.Close() }()
 	_, _ = c1.WriteToUDPAddrPort([]byte("BAD"), srv.Addr())
@@ -403,63 +391,56 @@ chain("hooked_echo", input = edge, transforms = [fmt, ec], output = edge.reply)
 		t.Fatalf("c2 unexpectedly received reply %q", buf[:n])
 	}
 
-	// Path traversal in hook.starlark / hook.inline must be rejected.
-	badPath := filepath.Join(dir, "bad_hook.star")
+	// Path traversal in flows on_create file must be rejected.
+	badPath := filepath.Join(dir, "bad_flow.star")
 	badSrc := `
-h = hook.starlark("bad", file = "../escape.star")
-edge = io.udp_server("edge", listen = "127.0.0.1:0", hooks = {"client_accept": h})
+flows(on_create = {"file": "../escape.star"})
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = edge, output = edge.reply)
 `
 	if err := os.WriteFile(badPath, []byte(badSrc), 0o600); err != nil {
-		t.Fatalf("write bad_hook.star: %v", err)
+		t.Fatalf("write bad_flow.star: %v", err)
 	}
 	if _, err := darkoobstarlark.LoadFile(badPath); err == nil || !strings.Contains(err.Error(), "escapes config directory") {
 		t.Fatalf("expected path escape error, got %v", err)
 	}
 }
 
-func TestPassthroughStarlarkHooksEndToEnd(t *testing.T) {
+func TestStarlarkTransformFilesEndToEnd(t *testing.T) {
 	dir := t.TempDir()
-	starHookPath := filepath.Join(dir, "pkt.star")
-	suffixHookPath := filepath.Join(dir, "suffix.star")
+	starPath := filepath.Join(dir, "pkt.star")
+	suffixPath := filepath.Join(dir, "suffix.star")
 	pipelinePath := filepath.Join(dir, "pipeline.star")
 
-	starHookSrc := `
-def hook(ctx):
-    if ctx.payload.startswith("DROP"):
-        return DENY
-    ctx.payload = "star:" + ctx.payload
-    src, dst = ctx.src, ctx.dst
-    ctx.src = dst
-    ctx.dst = src
-    return ALLOW
+	starSrc := `
+def transform(pkt):
+    if pkt.payload.startswith("DROP"):
+        return DROP
+    pkt.payload = "star:" + pkt.payload
+    src, dst = pkt.src, pkt.dst
+    pkt.src = dst
+    pkt.dst = src
+    return CONTINUE
 `
-	suffixHookSrc := `
-def hook(ctx):
-    ctx.payload = ctx.payload + "!"
-    return ALLOW
+	suffixSrc := `
+def transform(pkt):
+    pkt.payload = pkt.payload + "!"
+    return CONTINUE
 `
-	if err := os.WriteFile(starHookPath, []byte(starHookSrc), 0o600); err != nil {
+	if err := os.WriteFile(starPath, []byte(starSrc), 0o600); err != nil {
 		t.Fatalf("write pkt.star: %v", err)
 	}
-	if err := os.WriteFile(suffixHookPath, []byte(suffixHookSrc), 0o600); err != nil {
+	if err := os.WriteFile(suffixPath, []byte(suffixSrc), 0o600); err != nil {
 		t.Fatalf("write suffix.star: %v", err)
 	}
 
 	pipelineSrc := `
 edge = io.udp_server("edge", listen = "127.0.0.1:0", workers = 4)
 
-star_pkt = hook.starlark("star_pkt", file = "pkt.star")
-suffix_pkt = hook.starlark("suffix_pkt", file = "suffix.star")
+star_pkt = transform.starlark("star_pkt", file = "pkt.star")
+suffix_pkt = transform.starlark("suffix_pkt", file = "suffix.star")
 
-pt = transform.passthrough(
-    "bridge",
-    hooks = {
-        "packet": [star_pkt, suffix_pkt],
-    },
-)
-
-chain("hooked_passthrough", input = edge, transforms = [pt], output = edge.reply)
+chain("star_pipeline", input = edge, transforms = [star_pkt, suffix_pkt], output = edge.reply)
 `
 	if err := os.WriteFile(pipelinePath, []byte(pipelineSrc), 0o600); err != nil {
 		t.Fatalf("write pipeline.star: %v", err)
@@ -503,91 +484,6 @@ chain("hooked_passthrough", input = edge, transforms = [pt], output = edge.reply
 	}
 	if string(buf[:n]) != "star:ping!" {
 		t.Fatalf("reply = %q; want star:ping!", buf[:n])
-	}
-}
-
-func TestStarlarkHookCapsAttenuationAndValidation(t *testing.T) {
-	// Unknown capability name must be rejected statically by Validate.
-	badCaps := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
-h = hook.starlark("bad", code = "def hook(ctx): return ALLOW", caps = ["bogus"])
-pt = transform.passthrough("pt", hooks = {"packet": h})
-chain("c", input = edge, transforms = [pt], output = edge.reply)
-`
-	if _, err := darkoobstarlark.Load("bad_caps.star", badCaps); err == nil || !strings.Contains(err.Error(), "unknown capability") {
-		t.Fatalf("expected unknown capability validation error, got %v", err)
-	}
-
-	// A hook restricted to caps=["read"] on passthrough's "packet" event
-	// cannot mutate payload even though the event itself grants CapAll.
-	script := `
-edge = io.udp_server("edge", listen = "127.0.0.1:0")
-audit = hook.starlark(
-    "audit",
-    caps = ["read"],
-    code = """
-def hook(ctx):
-    if ctx.payload == "MUTATE":
-        ctx.payload = "hacked"
-    return ALLOW
-""",
-)
-swap = hook.starlark(
-    "swap",
-    caps = ["read", "write"],
-    code = """
-def hook(ctx):
-    src, dst = ctx.src, ctx.dst
-    ctx.src = dst
-    ctx.dst = src
-    return ALLOW
-""",
-)
-pt = transform.passthrough("pt", hooks = {"packet": [audit, swap]})
-chain("c", input = edge, transforms = [pt], output = edge.reply)
-`
-	spec, err := darkoobstarlark.Load("caps.star", script)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	res, err := config.Build(spec)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if err := res.Engine.Start(context.Background()); err != nil {
-		_ = res.Close()
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
-
-	srv := res.IO["edge"].(*udpserver.Server)
-	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatalf("ListenUDP client: %v", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	// "MUTATE" triggers audit's unauthorized write -> errored/dropped.
-	_, _ = client.WriteToUDPAddrPort([]byte("MUTATE"), srv.Addr())
-	// "ok" passes read-only audit + read/write swap -> echoed back.
-	_, _ = client.WriteToUDPAddrPort([]byte("ok"), srv.Addr())
-
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 64)
-	n, _, err := client.ReadFromUDPAddrPort(buf)
-	if err != nil {
-		t.Fatalf("client read: %v", err)
-	}
-	if string(buf[:n]) != "ok" {
-		t.Fatalf("reply = %q; want ok", buf[:n])
-	}
-	stats := res.Engine.Stats().Chains["c"]
-	if stats.Errors != 1 || stats.PacketsOut != 1 {
-		t.Fatalf("unexpected stats: %+v", stats)
 	}
 }
 
@@ -752,14 +648,14 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 		t.Fatalf("symlink dangling: %v", err)
 	}
 
-	t.Run("hook.module enforces sandboxed file paths", func(t *testing.T) {
+	t.Run("transform.module enforces sandboxed file paths", func(t *testing.T) {
 		for _, script := range []string{
-			`h = hook.module("h", "starlark", file = "../escape.star")`,
-			`h = hook.module("h", "starlark", file = "/etc/passwd")`,
-			`h = hook.module("h", "starlark", file = "evil_link.star")`,
+			`tx = transform.module("tx", "starlark", file = "../escape.star")`,
+			`tx = transform.module("tx", "starlark", file = "/etc/passwd")`,
+			`tx = transform.module("tx", "starlark", file = "evil_link.star")`,
 		} {
 			p := filepath.Join(cfgDir, "mod_bad.star")
-			full := script + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\", hooks = {\"client_accept\": h})\nchain(\"c\", input = edge)\n"
+			full := script + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\")\nchain(\"c\", input = edge, transforms = [tx])\n"
 			if err := os.WriteFile(p, []byte(full), 0o600); err != nil {
 				t.Fatalf("write mod_bad.star: %v", err)
 			}
@@ -769,19 +665,27 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 		}
 	})
 
-	t.Run("Load without WithLoadDir rejects file paths across all hook forms", func(t *testing.T) {
+	t.Run("Load without WithLoadDir rejects file paths across all script forms", func(t *testing.T) {
 		cases := []string{
-			`h = hook.starlark("h", file = "/etc/passwd")`,
-			`h = hook.module("h", "starlark", file = "/etc/passwd")`,
-			`h = hook.inline("starlark", file = "/etc/passwd")`,
-			`h = {"type": "starlark", "file": "/etc/passwd"}`,
-			`h = {"type": "starlark", "config": {"file": "relative.star"}}`,
+			`tx = transform.starlark("tx", file = "/etc/passwd")`,
+			`tx = transform.module("tx", "starlark", file = "/etc/passwd")`,
+			`tx = transform.inline("starlark", file = "/etc/passwd")`,
+			`tx = {"type": "starlark", "file": "/etc/passwd"}`,
+			`tx = {"type": "starlark", "config": {"file": "relative.star"}}`,
 		}
 		for _, decl := range cases {
-			src := decl + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\", hooks = {\"client_accept\": h})\nchain(\"c\", input = edge)\n"
+			src := decl + "\nedge = io.udp_server(\"edge\", listen = \"127.0.0.1:0\")\nchain(\"c\", input = edge, transforms = [tx])\n"
 			if _, err := darkoobstarlark.Load("inline.star", src); err == nil {
 				t.Errorf("expected error without loadDir for %s, got nil", decl)
 			}
+		}
+		flowSrc := `
+flows(on_create = {"file": "/etc/passwd"})
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = edge)
+`
+		if _, err := darkoobstarlark.Load("inline_flow.star", flowSrc); err == nil {
+			t.Errorf("expected error without loadDir for flows on_create file")
 		}
 	})
 
@@ -799,28 +703,32 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 				src:  `load("evil_dir/secret.star", "hook")`,
 			},
 			{
-				name: "hook file symlink escape",
-				src:  `h = hook.starlark("h", file = "evil_link.star")`,
+				name: "transform file symlink escape",
+				src:  `tx = transform.starlark("tx", file = "evil_link.star")`,
 			},
 			{
-				name: "hook dir symlink escape existing",
-				src:  `h = hook.starlark("h", file = "evil_dir/secret.star")`,
+				name: "transform dir symlink escape existing",
+				src:  `tx = transform.starlark("tx", file = "evil_dir/secret.star")`,
 			},
 			{
-				name: "hook dir symlink escape missing child",
-				src:  `h = hook.starlark("h", file = "evil_dir/new_child.star")`,
+				name: "transform dir symlink escape missing child",
+				src:  `tx = transform.starlark("tx", file = "evil_dir/new_child.star")`,
 			},
 			{
-				name: "hook dangling symlink",
-				src:  `h = hook.starlark("h", file = "dangling.star")`,
+				name: "transform dangling symlink",
+				src:  `tx = transform.starlark("tx", file = "dangling.star")`,
 			},
 			{
-				name: "hook empty file path",
-				src:  `h = hook.starlark("h", file = "")`,
+				name: "transform empty file path",
+				src:  `tx = transform.starlark("tx", file = "")`,
 			},
 			{
-				name: "hook dot directory path",
-				src:  `h = hook.starlark("h", file = ".")`,
+				name: "transform dot directory path",
+				src:  `tx = transform.starlark("tx", file = ".")`,
+			},
+			{
+				name: "flow on_create symlink escape",
+				src:  `flows(on_create = {"file": "evil_link.star"})`,
 			},
 		}
 		for _, tc := range cases {
@@ -840,9 +748,9 @@ func TestStarlarkSandboxHardening(t *testing.T) {
 	t.Run("symlink strictly inside config dir is allowed", func(t *testing.T) {
 		p := filepath.Join(cfgDir, "sym_ok.star")
 		src := `
-h = hook.module("h", "starlark", file = "alias_hook.star")
-edge = io.udp_server("edge", listen = "127.0.0.1:0", hooks = {"client_accept": h})
-chain("c", input = edge)
+tx = transform.module("tx", "starlark", file = "alias_hook.star")
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = edge, transforms = [tx])
 `
 		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
 			t.Fatalf("write sym_ok.star: %v", err)
@@ -851,7 +759,7 @@ chain("c", input = edge)
 		if err != nil {
 			t.Fatalf("expected internal symlink to succeed, got %v", err)
 		}
-		gotFile, _ := spec.Hooks["h"].Config["file"].(string)
+		gotFile, _ := spec.Transforms["tx"].Config["file"].(string)
 		realInside, err := filepath.EvalSymlinks(insideHelper)
 		if err != nil {
 			t.Fatalf("EvalSymlinks: %v", err)
@@ -892,17 +800,15 @@ chain("c", input = srv)
 
 func TestStarlarkFlowsConfig(t *testing.T) {
 	script := `
-admit = hook.starlark("admit", code = """
-def hook(ctx):
-    ctx.set_meta("tier", "gold")
-    return ALLOW
-""")
-
 flows(
     max_flows = 2048,
     udp_timeout = "45s",
     tcp_timeout = 300,
-    hooks = {"flow_create": [admit]},
+    on_create = """
+def on_create(ev):
+    ev.set_meta("tier", "gold")
+    return ALLOW
+""",
 )
 
 srv = io.udp_server("edge", listen = "127.0.0.1:0")

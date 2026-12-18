@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mazdakn/darkoob/hook"
+	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -29,37 +29,76 @@ const (
 	maxReapInterval = 10 * time.Second
 )
 
-// Hook event names fired by Table.
-const (
-	// EventFlowCreate fires on the first packet of a new flow before inserting
-	// it into the table. Returning hook.Deny drops the packet without creating
-	// the flow. Any metadata written via SetMeta is stored on the new Flow.
-	EventFlowCreate = "flow_create"
+// CreateEvent carries attributes of the first packet of a prospective flow
+// passed to CreateHook callbacks before inserting the flow into the Table.
+type CreateEvent struct {
+	ID      ID
+	Tuple   Tuple
+	Payload []byte
+	Size    int
+	meta    map[string]any
+}
 
-	// EventFlowEstablished fires once when a flow transitions from StateNew to
-	// StateEstablished upon seeing the first reverse-direction packet.
-	EventFlowEstablished = "flow_established"
+// GetMeta returns a deep-cloned copy of the initial metadata value under key.
+func (e *CreateEvent) GetMeta(key string) (any, bool) {
+	if e == nil || e.meta == nil {
+		return nil, false
+	}
+	v, ok := e.meta[key]
+	if !ok {
+		return nil, false
+	}
+	return clone.Value(v), true
+}
 
-	// EventFlowExpire fires when a flow is reaped due to idle timeout or closed
-	// during Table shutdown.
-	EventFlowExpire = "flow_expire"
-)
+// SetMeta stores a deep-cloned initial metadata value that will be attached to
+// the newly created Flow if admitted.
+func (e *CreateEvent) SetMeta(key string, val any) {
+	if e == nil || key == "" {
+		return
+	}
+	if e.meta == nil {
+		e.meta = make(map[string]any)
+	}
+	e.meta[key] = clone.Value(val)
+}
 
-// EventSpec declarations for Table's hookable lifecycle events.
-var (
-	FlowCreateSpec = hook.EventSpec{
-		Name:         EventFlowCreate,
-		Capabilities: hook.CapRead | hook.CapMeta | hook.CapVerdict,
+// DelMeta removes key from the prospective flow's initial metadata.
+func (e *CreateEvent) DelMeta(key string) {
+	if e == nil {
+		return
 	}
-	FlowEstablishedSpec = hook.EventSpec{
-		Name:         EventFlowEstablished,
-		Capabilities: hook.CapRead | hook.CapMeta,
+	delete(e.meta, key)
+}
+
+// Meta returns a deep-cloned snapshot of the prospective flow's initial
+// metadata (or nil when empty).
+func (e *CreateEvent) Meta() map[string]any {
+	if e == nil || len(e.meta) == 0 {
+		return nil
 	}
-	FlowExpireSpec = hook.EventSpec{
-		Name:         EventFlowExpire,
-		Capabilities: hook.CapRead,
-	}
-)
+	return clone.Map(e.meta)
+}
+
+// ExpireEvent carries lifecycle details passed to ExpireHook callbacks after a
+// flow is evicted from the Table.
+type ExpireEvent struct {
+	Flow      *Flow
+	PrevState State
+	Duration  time.Duration
+}
+
+// CreateHook evaluates a prospective flow before insertion. Returning
+// (false, nil) rejects the flow and drops the packet without inserting it.
+type CreateHook func(ctx context.Context, ev *CreateEvent) (allow bool, err error)
+
+// EstablishedHook runs once when a flow transitions from StateNew to
+// StateEstablished upon seeing the first reverse-direction packet.
+type EstablishedHook func(ctx context.Context, f *Flow) error
+
+// ExpireHook runs when a flow is reaped due to idle timeout, explicitly
+// removed, or closed during Table shutdown.
+type ExpireHook func(ctx context.Context, ev ExpireEvent) error
 
 // Option configures a flow Table.
 type Option func(*tableConfig) error
@@ -73,7 +112,9 @@ type tableConfig struct {
 	icmpTimeout    time.Duration
 	closingTimeout time.Duration
 	reapInterval   time.Duration
-	hooks          []hook.Registration
+	onCreate       []CreateHook
+	onEstablished  []EstablishedHook
+	onExpire       []ExpireHook
 	logger         *slog.Logger
 }
 
@@ -168,17 +209,38 @@ func WithReapInterval(d time.Duration) Option {
 	}
 }
 
-// WithHook registers a hook.Hook for a Table lifecycle event.
-// Supported events: EventFlowCreate, EventFlowEstablished, EventFlowExpire.
-func WithHook(event string, h hook.Hook) Option {
+// WithOnCreate registers a CreateHook invoked on the first packet of a new flow
+// before inserting it into the Table.
+func WithOnCreate(fn CreateHook) Option {
 	return func(c *tableConfig) error {
-		if event == "" {
-			return fmt.Errorf("flow hook event must not be empty")
+		if fn == nil {
+			return fmt.Errorf("flow on_create hook must not be nil")
 		}
-		if h == nil {
-			return fmt.Errorf("flow hook for event %q must not be nil", event)
+		c.onCreate = append(c.onCreate, fn)
+		return nil
+	}
+}
+
+// WithOnEstablished registers an EstablishedHook invoked once when a flow
+// transitions from StateNew to StateEstablished.
+func WithOnEstablished(fn EstablishedHook) Option {
+	return func(c *tableConfig) error {
+		if fn == nil {
+			return fmt.Errorf("flow on_established hook must not be nil")
 		}
-		c.hooks = append(c.hooks, hook.Registration{Event: event, Hook: h})
+		c.onEstablished = append(c.onEstablished, fn)
+		return nil
+	}
+}
+
+// WithOnExpire registers an ExpireHook invoked when a flow is reaped, removed,
+// or closed during Table shutdown.
+func WithOnExpire(fn ExpireHook) Option {
+	return func(c *tableConfig) error {
+		if fn == nil {
+			return fmt.Errorf("flow on_expire hook must not be nil")
+		}
+		c.onExpire = append(c.onExpire, fn)
 		return nil
 	}
 }
@@ -213,7 +275,9 @@ type Table struct {
 	icmpTimeout    time.Duration
 	closingTimeout time.Duration
 	reapInterval   time.Duration
-	hooks          *hook.Runner
+	onCreate       []CreateHook
+	onEstablished  []EstablishedHook
+	onExpire       []ExpireHook
 	logger         *slog.Logger
 
 	seed   maphash.Seed
@@ -253,14 +317,6 @@ func NewTable(opts ...Option) (*Table, error) {
 		}
 	}
 
-	runner, err := hook.NewRunnerWith(
-		[]hook.EventSpec{FlowCreateSpec, FlowEstablishedSpec, FlowExpireSpec},
-		cfg.hooks,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("flow table %q: %w", cfg.name, err)
-	}
-
 	reapInterval := cfg.reapInterval
 	if reapInterval == 0 {
 		minTO := min(cfg.defaultTimeout, cfg.udpTimeout, cfg.tcpTimeout, cfg.icmpTimeout, cfg.closingTimeout)
@@ -276,7 +332,9 @@ func NewTable(opts ...Option) (*Table, error) {
 		icmpTimeout:    cfg.icmpTimeout,
 		closingTimeout: cfg.closingTimeout,
 		reapInterval:   reapInterval,
-		hooks:          runner,
+		onCreate:       cfg.onCreate,
+		onEstablished:  cfg.onEstablished,
+		onExpire:       cfg.onExpire,
 		logger:         cfg.logger,
 		seed:           maphash.MakeSeed(),
 	}
@@ -381,7 +439,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 
 	id := ID(t.nextID.Add(1))
 	var initialMeta map[string]any
-	if t.hooks.Has(EventFlowCreate) {
+	if len(t.onCreate) > 0 {
 		allowed, meta, err := t.runCreateHooks(ctx, id, norm, packetBytes, payload)
 		if err != nil {
 			return nil, DirForward, false, err
@@ -425,7 +483,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 
 func (t *Table) touchExisting(ctx context.Context, f *Flow, dir Direction, packetBytes int, now time.Time) {
 	becameEst := f.recordPacket(dir, packetBytes, now)
-	if becameEst && t.hooks.Has(EventFlowEstablished) {
+	if becameEst && len(t.onEstablished) > 0 {
 		t.runEstablishedHooks(ctx, f)
 	}
 }
@@ -542,13 +600,12 @@ func (t *Table) IsClosed() bool {
 	return t != nil && t.closed.Load()
 }
 
-// Close expires all remaining active flows (firing flow_expire hooks) and
-// closes any closable hooks attached to the table. Safe to call multiple times.
+// Close expires all remaining active flows (firing on_expire hooks).
+// Safe to call multiple times.
 func (t *Table) Close() error {
 	if t == nil {
 		return nil
 	}
-	var err error
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
 		now := time.Now()
@@ -566,9 +623,8 @@ func (t *Table) Close() error {
 		for _, f := range remaining {
 			t.expireFlow(context.Background(), f, now)
 		}
-		err = t.hooks.Close()
 	})
-	return err
+	return nil
 }
 
 func (t *Table) reserveSlot() bool {
@@ -625,7 +681,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 	t.active.Add(-1)
 	t.expired.Add(1)
 
-	if t.hooks.Has(EventFlowExpire) {
+	if len(t.onExpire) > 0 {
 		t.runExpireHooks(ctx, f, prevState, now)
 	}
 	return true
@@ -660,82 +716,54 @@ func (t *Table) unlockTwoShards(a, b uint64) {
 }
 
 func (t *Table) runCreateHooks(ctx context.Context, id ID, orig Tuple, packetBytes int, payload []byte) (bool, map[string]any, error) {
-	ev, err := t.hooks.NewEvent(EventFlowCreate, t.name)
-	if err != nil {
-		return false, nil, err
+	ev := &CreateEvent{
+		ID:      id,
+		Tuple:   orig,
+		Payload: payload,
+		Size:    packetBytes,
 	}
-	ev.WithField("flow_id", uint64(id)).
-		WithField("proto", orig.Proto.String()).
-		WithField("src", orig.Src.String()).
-		WithField("src_ip", orig.Src.Addr().String()).
-		WithField("src_port", int(orig.Src.Port())).
-		WithField("dst", orig.Dst.String()).
-		WithField("dst_ip", orig.Dst.Addr().String()).
-		WithField("dst_port", int(orig.Dst.Port())).
-		WithField("payload", payload).
-		WithField("size", packetBytes)
-
-	act, err := t.hooks.Run(ctx, ev)
-	if err != nil {
-		return false, nil, err
-	}
-	if act == hook.Deny {
-		return false, nil, nil
+	for _, fn := range t.onCreate {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return false, nil, err
+			}
+		}
+		allow, err := fn(ctx, ev)
+		if err != nil {
+			return false, nil, err
+		}
+		if !allow {
+			return false, nil, nil
+		}
 	}
 	return true, ev.Meta(), nil
 }
 
 func (t *Table) runEstablishedHooks(ctx context.Context, f *Flow) {
-	ev, err := t.hooks.NewEvent(EventFlowEstablished, t.name)
-	if err != nil {
-		t.logger.Error("flow established hook init error", "module", t.name, "flow_id", f.id, "err", err)
-		return
+	for _, fn := range t.onEstablished {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		if err := fn(ctx, f); err != nil {
+			t.logger.Error("flow on_established hook error", "module", t.name, "flow_id", f.id, "err", err)
+			return
+		}
 	}
-	ev.WithField("flow_id", uint64(f.id)).
-		WithField("proto", f.origTuple.Proto.String()).
-		WithField("src", f.origTuple.Src.String()).
-		WithField("src_ip", f.origTuple.Src.Addr().String()).
-		WithField("src_port", int(f.origTuple.Src.Port())).
-		WithField("dst", f.origTuple.Dst.String()).
-		WithField("dst_ip", f.origTuple.Dst.Addr().String()).
-		WithField("dst_port", int(f.origTuple.Dst.Port())).
-		WithField("state", StateEstablished.String()).
-		WithMeta(f.Meta())
-
-	if _, err := t.hooks.Run(ctx, ev); err != nil {
-		t.logger.Error("flow established hook error", "module", t.name, "flow_id", f.id, "err", err)
-		return
-	}
-	set, del := ev.MetaDelta()
-	f.ApplyMetaDelta(set, del)
 }
 
 func (t *Table) runExpireHooks(ctx context.Context, f *Flow, prevState State, now time.Time) {
-	ev, err := t.hooks.NewEvent(EventFlowExpire, t.name)
-	if err != nil {
-		t.logger.Error("flow expire hook init error", "module", t.name, "flow_id", f.id, "err", err)
-		return
-	}
-	ev.WithField("flow_id", uint64(f.id)).
-		WithField("proto", f.origTuple.Proto.String()).
-		WithField("src", f.origTuple.Src.String()).
-		WithField("src_ip", f.origTuple.Src.Addr().String()).
-		WithField("src_port", int(f.origTuple.Src.Port())).
-		WithField("dst", f.origTuple.Dst.String()).
-		WithField("dst_ip", f.origTuple.Dst.Addr().String()).
-		WithField("dst_port", int(f.origTuple.Dst.Port())).
-		WithField("state", prevState.String()).
-		WithField("fwd_packets", f.FwdPackets()).
-		WithField("fwd_bytes", f.FwdBytes()).
-		WithField("rev_packets", f.RevPackets()).
-		WithField("rev_bytes", f.RevBytes()).
-		WithField("duration_ms", now.Sub(f.createdAt).Milliseconds()).
-		WithMeta(f.Meta())
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := t.hooks.Run(ctx, ev); err != nil {
-		t.logger.Error("flow expire hook error", "module", t.name, "flow_id", f.id, "err", err)
+	ev := ExpireEvent{
+		Flow:      f,
+		PrevState: prevState,
+		Duration:  now.Sub(f.createdAt),
+	}
+	for _, fn := range t.onExpire {
+		if err := fn(ctx, ev); err != nil {
+			t.logger.Error("flow on_expire hook error", "module", t.name, "flow_id", f.id, "err", err)
+			return
+		}
 	}
 }
