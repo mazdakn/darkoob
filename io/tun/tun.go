@@ -90,9 +90,12 @@ type Device struct {
 }
 
 var (
-	_ module.Input       = (*Device)(nil)
-	_ module.OutputPorts = (*Device)(nil)
-	_ io.Closer          = (*Device)(nil)
+	_ module.Input          = (*Device)(nil)
+	_ module.OutputPorts    = (*Device)(nil)
+	_ module.StatusReporter = (*Device)(nil)
+	_ io.Closer             = (*Device)(nil)
+	_ module.Output         = replyOutput{}
+	_ io.Closer             = replyOutput{}
 )
 
 // New opens and configures a Linux TUN interface (or adopts an injected test
@@ -224,7 +227,7 @@ func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
 // ReplyOutput returns a module.Output that writes raw L3 IP packets back into
 // the TUN interface.
 func (d *Device) ReplyOutput() module.Output {
-	return &replyOutput{dev: d}
+	return replyOutput{dev: d}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the TUN device.
@@ -251,11 +254,15 @@ type replyOutput struct {
 	dev *Device
 }
 
-func (r *replyOutput) Name() string {
+func (r replyOutput) Name() string {
 	return r.dev.name + "-reply"
 }
 
-func (r *replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+func (r replyOutput) Close() error {
+	return r.dev.Close()
+}
+
+func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err

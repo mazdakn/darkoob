@@ -67,6 +67,8 @@ type Engine struct {
 	run      *runState
 }
 
+var _ io.Closer = (*Engine)(nil)
+
 // New creates a new Engine with the supplied configuration.
 func New(cfg Config) *Engine {
 	if cfg.Logger == nil {
@@ -250,7 +252,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	bindings := slices.Clone(e.bindings)
 	fanIns := slices.Clone(e.fanIns)
 
-	fanOutLayers, closers, err := inspectGraph(chains, bindings, fanIns)
+	fanOutLayers, closers, err := inspectGraph(chains, bindings, fanIns, false)
 	if err != nil {
 		e.mu.Unlock()
 		return err
@@ -419,6 +421,38 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 }
 
+// Close stops the Engine (if running) and closes every registered io.Closer
+// module in the pipeline graph along with the attached flow Table. Safe to
+// call multiple times, whether or not Start/Run was ever called.
+func (e *Engine) Close() error {
+	if e == nil {
+		return nil
+	}
+	if err := e.Stop(context.Background()); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	chains := maps.Clone(e.chains)
+	bindings := slices.Clone(e.bindings)
+	fanIns := slices.Clone(e.fanIns)
+	e.mu.Unlock()
+
+	_, closers, _ := inspectGraph(chains, bindings, fanIns, true)
+	var firstErr error
+	for _, c := range closers {
+		if err := c.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if e.flows != nil {
+		if err := e.flows.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // Stats returns a snapshot of counters for every registered Chain and FanOut.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
@@ -432,7 +466,7 @@ func (e *Engine) Stats() Stats {
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
 	}
-	fanOutLayers, _, _ := inspectGraph(chains, nil, nil)
+	fanOutLayers, _, _ := inspectGraph(chains, nil, nil, true)
 	for _, layer := range fanOutLayers {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
@@ -495,7 +529,7 @@ func (e *Engine) handleError(stage string, err error) {
 // inspectGraph walks the registered pipeline DAG once to detect cycles, group
 // reachable FanOuts by maximum depth (shallowest first for safe ordered
 // teardown), and collect a deduplicated list of io.Closer modules.
-func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding) ([][]*FanOut, []io.Closer, error) {
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
 	seenCloser := make(map[any]bool)
@@ -534,6 +568,9 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 		comparable := reflect.TypeOf(out).Comparable()
 		if comparable {
 			if visiting[out] {
+				if ignoreCycles {
+					return nil
+				}
 				return fmt.Errorf("cycle detected in engine graph at %q", out.Name())
 			}
 			visiting[out] = true

@@ -64,9 +64,12 @@ type Server struct {
 }
 
 var (
-	_ module.Input       = (*Server)(nil)
-	_ module.OutputPorts = (*Server)(nil)
-	_ io.Closer          = (*Server)(nil)
+	_ module.Input          = (*Server)(nil)
+	_ module.OutputPorts    = (*Server)(nil)
+	_ module.StatusReporter = (*Server)(nil)
+	_ io.Closer             = (*Server)(nil)
+	_ module.Output         = replyOutput{}
+	_ io.Closer             = replyOutput{}
 )
 
 // New binds a UDP listener and returns a ready-to-run Server.
@@ -218,7 +221,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 // writes each packet's Payload to pkt.Dst, enabling bidirectional UDP proxies
 // via a reverse Chain.
 func (s *Server) ReplyOutput() module.Output {
-	return &replyOutput{server: s}
+	return replyOutput{server: s}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the server.
@@ -249,11 +252,15 @@ type replyOutput struct {
 	server *Server
 }
 
-func (r *replyOutput) Name() string {
+func (r replyOutput) Name() string {
 	return r.server.name + "-reply"
 }
 
-func (r *replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+func (r replyOutput) Close() error {
+	return r.server.Close()
+}
+
+func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("udpserver %q reply: nil packet", r.server.name)
 	}

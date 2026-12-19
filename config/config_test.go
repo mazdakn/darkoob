@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/wireguard"
+	"github.com/mazdakn/darkoob/net/packet"
 )
 
 func TestLoadBidirectionalProxyFilterAndBroadcastTap(t *testing.T) {
@@ -340,6 +344,32 @@ chain("ingress", input = wg.reply, output = out)
 	}
 	if err := res.Engine.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+
+	// Verify port-only WireGuard tunnel was closed by Engine.Stop without
+	// requiring a separate res.Close() call.
+	wg := res.IO["wg"].(*wireguard.Tunnel)
+	rawIPv4 := make([]byte, 20)
+	rawIPv4[0] = 0x45
+	rawIPv4[3] = 20
+	if err := wg.Write(context.Background(), &packet.Packet{Payload: rawIPv4}); err == nil {
+		t.Fatal("expected Write on stopped port-only wireguard tunnel to fail")
+	}
+
+	// Verify value-type ReplyInput adapters compare equal and are rejected on duplicate Bind.
+	cli, err := udpclient.New(udpclient.Config{Name: "c", RemoteAddr: "127.0.0.1:9000", Bidirectional: true})
+	if err != nil {
+		t.Fatalf("udpclient.New: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+	eng := engine.New(engine.Config{})
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "rev"})
+	_ = eng.AddChain(ch)
+	if err := eng.Bind(cli.ReplyInput(), "rev"); err != nil {
+		t.Fatalf("first Bind(ReplyInput): %v", err)
+	}
+	if err := eng.Bind(cli.ReplyInput(), "rev"); err == nil {
+		t.Fatal("expected duplicate Bind(cli.ReplyInput()) to fail")
 	}
 }
 

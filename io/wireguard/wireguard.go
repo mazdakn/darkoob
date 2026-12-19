@@ -178,9 +178,12 @@ type Tunnel struct {
 }
 
 var (
-	_ module.Output     = (*Tunnel)(nil)
-	_ module.InputPorts = (*Tunnel)(nil)
-	_ io.Closer         = (*Tunnel)(nil)
+	_ module.Output         = (*Tunnel)(nil)
+	_ module.InputPorts     = (*Tunnel)(nil)
+	_ module.StatusReporter = (*Tunnel)(nil)
+	_ io.Closer             = (*Tunnel)(nil)
+	_ module.Input          = replyInput{}
+	_ io.Closer             = replyInput{}
 )
 
 // New starts a userspace wireguard-go device backed by an in-memory virtual
@@ -312,7 +315,7 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 // ReplyInput returns a module.Input that emits decrypted inbound L3 packets
 // received from WireGuard peers.
 func (t *Tunnel) ReplyInput() module.Input {
-	return &replyInput{tunnel: t}
+	return replyInput{tunnel: t}
 }
 
 // InputPort resolves a named secondary Input endpoint on the Tunnel.
@@ -348,11 +351,15 @@ type replyInput struct {
 	tunnel *Tunnel
 }
 
-func (r *replyInput) Name() string {
+func (r replyInput) Name() string {
 	return r.tunnel.name + "-replies"
 }
 
-func (r *replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
+func (r replyInput) Close() error {
+	return r.tunnel.Close()
+}
+
+func (r replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("wireguard %q: emit function must not be nil", r.tunnel.name)
 	}

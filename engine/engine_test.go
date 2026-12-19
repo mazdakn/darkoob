@@ -777,3 +777,38 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 		t.Fatalf("Dropped = %d; want 3 (all 3 branches)", stats.Dropped)
 	}
 }
+
+func TestEngineCloseWithoutStartClosesModulesAndFlows(t *testing.T) {
+	in := &sliceInput{name: "in"}
+	out := &captureOutput{name: "out"}
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: out})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	eng := engine.New(engine.Config{Flows: tbl})
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind(in, "c"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if out.closed.Load() != 1 {
+		t.Fatalf("out.closed = %d; want 1", out.closed.Load())
+	}
+	if !tbl.IsClosed() {
+		t.Fatal("expected flow table to be closed by Engine.Close")
+	}
+	// Idempotent second Close.
+	if err := eng.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}

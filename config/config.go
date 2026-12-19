@@ -77,27 +77,21 @@ type LoadConfig struct {
 // Result holds the built Engine along with its instantiated reachable I/O
 // modules, optional flow Table, and structured logger.
 type Result struct {
-	Engine  *engine.Engine
-	Flows   *flow.Table
-	IO      map[string]any
-	Logger  *slog.Logger
-	Chains  int
-	closers []io.Closer
+	Engine *engine.Engine
+	Flows  *flow.Table
+	IO     map[string]any
+	Logger *slog.Logger
+	Chains int
 }
 
-// Close closes every instantiated module implementing io.Closer in LIFO order.
-// Call this if you abandon a Result without running Engine.Run/Start+Stop.
+// Close stops the Engine (if running) and closes every wired module and the
+// flow table. Safe to call multiple times, whether or not Engine.Run/Start was
+// called.
 func (r *Result) Close() error {
-	if r == nil {
+	if r == nil || r.Engine == nil {
 		return nil
 	}
-	var firstErr error
-	for i := len(r.closers) - 1; i >= 0; i-- {
-		if err := r.closers[i].Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return r.Engine.Close()
 }
 
 // LoadFile reads, evaluates, validates, and builds a Starlark pipeline script
@@ -704,12 +698,11 @@ func (b *buildState) run() (*Result, error) {
 	}
 
 	return &Result{
-		Engine:  eng,
-		Flows:   b.flows,
-		IO:      b.ioInsts,
-		Logger:  b.logger,
-		Chains:  len(reach.chains),
-		closers: b.closers,
+		Engine: eng,
+		Flows:  b.flows,
+		IO:     b.ioInsts,
+		Logger: b.logger,
+		Chains: len(reach.chains),
 	}, nil
 }
 

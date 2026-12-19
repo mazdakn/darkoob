@@ -127,9 +127,12 @@ type Client struct {
 }
 
 var (
-	_ module.Output     = (*Client)(nil)
-	_ module.InputPorts = (*Client)(nil)
-	_ io.Closer         = (*Client)(nil)
+	_ module.Output         = (*Client)(nil)
+	_ module.InputPorts     = (*Client)(nil)
+	_ module.StatusReporter = (*Client)(nil)
+	_ io.Closer             = (*Client)(nil)
+	_ module.Input          = replyInput{}
+	_ io.Closer             = replyInput{}
 )
 
 // New creates a UDP Client Output module.
@@ -278,7 +281,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 // ReplyInput returns a module.Input that emits upstream reply datagrams in
 // bidirectional mode. It also runs idle-session reaping while active.
 func (c *Client) ReplyInput() module.Input {
-	return &replyInput{client: c}
+	return replyInput{client: c}
 }
 
 // InputPort resolves a named secondary Input endpoint on the client.
@@ -543,13 +546,17 @@ type replyInput struct {
 	client *Client
 }
 
-func (r *replyInput) Name() string {
+func (r replyInput) Name() string {
 	return r.client.name + "-replies"
 }
 
-func (r *replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
+func (r replyInput) Close() error {
+	return r.client.Close()
+}
+
+func (r replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
 	if !r.client.bidirectional {
-		return fmt.Errorf("udpclient %q: ReplyInput requires WithBidirectional(true)", r.client.name)
+		return fmt.Errorf("udpclient %q: ReplyInput requires Bidirectional: true", r.client.name)
 	}
 	if emit == nil {
 		return fmt.Errorf("udpclient %q: emit function must not be nil", r.client.name)
