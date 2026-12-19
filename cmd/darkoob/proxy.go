@@ -9,7 +9,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
@@ -133,40 +132,29 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	}
 	defer func() { _ = cli.Close() }()
 
-	eng := engine.New(engine.Config{Logger: logger})
-	fwd, err := engine.NewChain(engine.ChainConfig{
-		Name:         "forward",
-		Transformers: []module.Transformer{flt},
-		Output:       cli,
-	})
-	if err != nil {
-		return err
+	chains := []chainSpec{
+		{
+			name:         "forward",
+			input:        srv,
+			transformers: []module.Transformer{flt},
+			output:       cli,
+		},
 	}
-	if err := eng.AddChain(fwd); err != nil {
-		return err
-	}
-	if err := eng.Bind(srv, "forward"); err != nil {
-		return err
-	}
-
 	if cfg.bidirectional {
-		rev, err := engine.NewChain(engine.ChainConfig{
-			Name:   "reverse",
-			Output: srv.ReplyOutput(),
-		})
-		if err != nil {
-			return err
-		}
-		if err := eng.AddChain(rev); err != nil {
-			return err
-		}
 		replyIn, err := cli.InputPort("reply")
 		if err != nil {
 			return err
 		}
-		if err := eng.Bind(replyIn, "reverse"); err != nil {
-			return err
-		}
+		chains = append(chains, chainSpec{
+			name:   "reverse",
+			input:  replyIn,
+			output: srv.ReplyOutput(),
+		})
+	}
+
+	eng, err := buildEngine(logger, chains...)
+	if err != nil {
+		return err
 	}
 
 	logger.Info("darkoob proxy started",

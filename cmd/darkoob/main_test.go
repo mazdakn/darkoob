@@ -292,6 +292,9 @@ chain("c", input = srv)
 	badInvocations := [][]string{
 		{"run", "-c", cfgPath, cfgPath},
 		{"run", cfgPath, "extra"},
+		{"validate"},
+		{"validate", "-c", cfgPath, cfgPath},
+		{"validate", cfgPath, "extra"},
 		{"echo", "extra"},
 		{"cat", "extra"},
 		{"version", "extra"},
@@ -306,5 +309,73 @@ chain("c", input = srv)
 		if err := c.Execute(); err == nil {
 			t.Errorf("expected error for args %v", argv)
 		}
+	}
+}
+
+func TestValidateCmd(t *testing.T) {
+	dir := t.TempDir()
+	okPath := filepath.Join(dir, "ok.star")
+	badPath := filepath.Join(dir, "bad.star")
+	neverCreated := filepath.Join(dir, "should-not-exist.pcap")
+
+	if err := os.WriteFile(okPath, []byte(`
+srv = io.udp_server("edge", listen = var("listen", "127.0.0.1:0"))
+out = io.pcap("dump", path = var("out"))
+chain("c", input = srv, output = out)
+`), 0o600); err != nil {
+		t.Fatalf("write ok.star: %v", err)
+	}
+	if err := os.WriteFile(badPath, []byte(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, output = srv)
+`), 0o600); err != nil {
+		t.Fatalf("write bad.star: %v", err)
+	}
+
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"validate", okPath, "--var", "out=" + neverCreated})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("validate ok.star: %v", err)
+	}
+	if !strings.Contains(out.String(), okPath+": ok") {
+		t.Fatalf("unexpected validate output: %q", out.String())
+	}
+	if _, err := os.Stat(neverCreated); !os.IsNotExist(err) {
+		t.Fatalf("validate must not create %q", neverCreated)
+	}
+
+	badCmd := newRootCmd()
+	badCmd.SetErr(&bytes.Buffer{})
+	badCmd.SetArgs([]string{"validate", "-c", badPath})
+	if err := badCmd.Execute(); err == nil {
+		t.Fatal("expected validate to fail on invalid pipeline")
+	}
+}
+
+func TestCatBindFailurePreservesExistingOutputFile(t *testing.T) {
+	existing := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(existing, []byte("preserve-me"), 0o600); err != nil {
+		t.Fatalf("write existing: %v", err)
+	}
+
+	cmd := newRootCmd()
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{
+		"cat",
+		"--listen", "invalid-listen-addr",
+		"--output", existing,
+		"--log-level", "error",
+	})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected cat with invalid --listen to fail")
+	}
+	got, err := os.ReadFile(existing)
+	if err != nil {
+		t.Fatalf("read existing: %v", err)
+	}
+	if string(got) != "preserve-me" {
+		t.Fatalf("existing file was modified on bind failure: got %q", got)
 	}
 }

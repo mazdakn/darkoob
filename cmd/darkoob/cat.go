@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/udpserver"
 )
@@ -55,18 +54,17 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 		return err
 	}
 
-	fw, err := file.New(file.Config{
+	fileCfg := file.Config{
 		Name:       "file-out",
 		Path:       cfg.output,
 		Append:     cfg.appendMode,
 		Delimiter:  []byte(cfg.delimiter),
 		Sync:       cfg.sync,
 		MaxPackets: cfg.maxPackets,
-	})
-	if err != nil {
+	}
+	if err := fileCfg.Validate(); err != nil {
 		return err
 	}
-	defer func() { _ = fw.Close() }()
 
 	srv, err := udpserver.New(udpserver.Config{
 		Name:       "udp-in",
@@ -78,18 +76,18 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 	}
 	defer func() { _ = srv.Close() }()
 
-	eng := engine.New(engine.Config{Logger: logger})
-	ch, err := engine.NewChain(engine.ChainConfig{
-		Name:   "cat",
-		Output: fw,
-	})
+	fw, err := file.New(fileCfg)
 	if err != nil {
 		return err
 	}
-	if err := eng.AddChain(ch); err != nil {
-		return err
-	}
-	if err := eng.Bind(srv, "cat"); err != nil {
+	defer func() { _ = fw.Close() }()
+
+	eng, err := buildEngine(logger, chainSpec{
+		name:   "cat",
+		input:  srv,
+		output: fw,
+	})
+	if err != nil {
 		return err
 	}
 

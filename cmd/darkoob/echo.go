@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -59,19 +58,13 @@ func runEcho(ctx context.Context, cfg echoConfig) error {
 		Prefix: []byte(cfg.prefix),
 	})
 
-	eng := engine.New(engine.Config{Logger: logger})
-	ch, err := engine.NewChain(engine.ChainConfig{
-		Name:         "echo",
-		Transformers: []module.Transformer{tx},
-		Output:       srv.ReplyOutput(),
+	eng, err := buildEngine(logger, chainSpec{
+		name:         "echo",
+		input:        srv,
+		transformers: []module.Transformer{tx},
+		output:       srv.ReplyOutput(),
 	})
 	if err != nil {
-		return err
-	}
-	if err := eng.AddChain(ch); err != nil {
-		return err
-	}
-	if err := eng.Bind(srv, "echo"); err != nil {
 		return err
 	}
 

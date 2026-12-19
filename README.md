@@ -110,14 +110,15 @@ make build
 
 Commands:
 - `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`)
+- `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob cat` — listen for UDP packets and write payloads to stdout or a file (`--listen`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
-- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel
+- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel (`--socket`)
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
 
-Flags (`darkoob run`):
+Flags (`darkoob run`, `darkoob validate`):
 - `-c, --config` — path to a Starlark pipeline configuration script (or pass as positional arg)
 - `--var` — config script variable in `key=value` form (repeatable)
 
