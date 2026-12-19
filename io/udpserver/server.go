@@ -133,20 +133,21 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	// Clear any prior read deadline so Run can be restarted cleanly after a
-	// previous context cancellation without spinning on timeout errors.
-	for _, c := range s.conns {
-		_ = c.SetReadDeadline(time.Time{})
-	}
-
-	// Wake ReadFromUDPAddrPort immediately upon ctx cancellation without
-	// closing sockets yet so ReplyOutput can still flush in-flight packets.
-	stopWake := context.AfterFunc(runCtx, func() {
-		now := time.Now()
-		for _, c := range s.conns {
-			_ = c.SetReadDeadline(now)
-		}
-	})
+	// Clear any prior read deadline and wake ReadFromUDPAddrPort immediately
+	// upon cancellation without closing sockets yet so ReplyOutput can flush.
+	stopWake := netutil.WakeOnCancel(runCtx,
+		func() {
+			for _, c := range s.conns {
+				_ = c.SetReadDeadline(time.Time{})
+			}
+		},
+		func() {
+			now := time.Now()
+			for _, c := range s.conns {
+				_ = c.SetReadDeadline(now)
+			}
+		},
+	)
 	defer stopWake()
 
 	if s.workers <= 1 {
@@ -187,6 +188,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			}
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
+				_ = conn.SetReadDeadline(time.Time{})
 				continue
 			}
 			if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ECONNRESET) {

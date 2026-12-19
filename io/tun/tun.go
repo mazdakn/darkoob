@@ -183,11 +183,7 @@ func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
 		return fmt.Errorf("tun %q: emit function must not be nil", d.name)
 	}
 
-	d.dev.resetDeadline()
-
-	stopWake := context.AfterFunc(ctx, func() {
-		d.dev.wake()
-	})
+	stopWake := netutil.WakeOnCancel(ctx, d.dev.resetDeadline, d.dev.wake)
 	defer stopWake()
 
 	buf := make([]byte, max(d.mtu+64, readBufferSize))
@@ -202,6 +198,7 @@ func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
 				return nil
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
+				d.dev.resetDeadline()
 				continue
 			}
 			return fmt.Errorf("tun %q read: %w", d.name, err)

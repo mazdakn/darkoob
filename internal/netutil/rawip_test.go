@@ -2,8 +2,10 @@ package netutil_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -337,4 +339,59 @@ func TestValidateHostPort(t *testing.T) {
 				tc.addr, tc.allowEmptyHost, tc.allowZeroPort, err, tc.wantErr)
 		}
 	}
+}
+
+func TestWakeOnCancelWaitsForInFlightWakeAndIsIdempotent(t *testing.T) {
+	// Case 1: cleanup before cancel prevents wake and is safe to call twice.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	var resets, wakes atomic.Int32
+	stop1 := netutil.WakeOnCancel(ctx1, func() { resets.Add(1) }, func() { wakes.Add(1) })
+	if resets.Load() != 1 {
+		t.Fatalf("resets = %d; want 1", resets.Load())
+	}
+	stop1()
+	stop1() // idempotent
+	cancel1()
+	time.Sleep(10 * time.Millisecond)
+	if wakes.Load() != 0 {
+		t.Fatalf("wake ran %d times after stop", wakes.Load())
+	}
+
+	// Case 2: cleanup blocks until an in-flight wake callback finishes.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	wakeStarted := make(chan struct{})
+	releaseWake := make(chan struct{})
+	var wakeFinished atomic.Bool
+
+	stop2 := netutil.WakeOnCancel(ctx2, nil, func() {
+		close(wakeStarted)
+		<-releaseWake
+		wakeFinished.Store(true)
+	})
+	cancel2()
+	<-wakeStarted
+
+	stopDone := make(chan struct{})
+	go func() {
+		stop2()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("stop returned while wake callback was still running")
+	case <-time.After(15 * time.Millisecond):
+	}
+
+	close(releaseWake)
+	select {
+	case <-stopDone:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not return after wake completed")
+	}
+	if !wakeFinished.Load() {
+		t.Fatal("wakeFinished should be true once stop returns")
+	}
+	stop2() // idempotent after cancel too
 }

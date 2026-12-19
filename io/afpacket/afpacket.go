@@ -153,11 +153,7 @@ func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
 		return fmt.Errorf("afpacket %q: emit function must not be nil", c.name)
 	}
 
-	c.src.resetDeadline()
-
-	stopWake := context.AfterFunc(ctx, func() {
-		c.src.wake()
-	})
+	stopWake := netutil.WakeOnCancel(ctx, c.src.resetDeadline, c.src.wake)
 	defer stopWake()
 
 	buf := make([]byte, c.snapLen)
@@ -174,6 +170,7 @@ func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
 				return nil
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
+				c.src.resetDeadline()
 				continue
 			}
 			return fmt.Errorf("afpacket %q read: %w", c.name, err)

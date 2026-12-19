@@ -4,17 +4,45 @@ package netutil
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
+
+// WakeOnCancel clears any prior read deadline via reset, then schedules wake to
+// run when ctx is canceled. The returned cleanup function is idempotent and
+// blocks until any in-flight wake call has completed, preventing a delayed
+// wakeup from racing with a subsequent Run restart.
+func WakeOnCancel(ctx context.Context, reset, wake func()) func() {
+	if reset != nil {
+		reset()
+	}
+	if ctx == nil || wake == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		wake()
+	})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if !stop() {
+				<-done
+			}
+		})
+	}
+}
 
 // NormalizeAddrPort unmaps IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
 // so address comparisons and map keys remain canonical.
