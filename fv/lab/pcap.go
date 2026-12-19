@@ -58,7 +58,7 @@ func WithSaveOnFailure(dir string) CaptureOption {
 type PacketCapture struct {
 	node          *Node
 	containerPath string
-	proc          managedProcess
+	daemon        *Daemon
 }
 
 // StartCapture copies darkoob into the Node, runs a Starlark afpacket -> [filter] -> pcap
@@ -92,45 +92,43 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 		return nil, fmt.Errorf("build darkoob capture config on %s: %w", n.Name, err)
 	}
 
-	cmdStr := fmt.Sprintf("%s run -c %s", darkoobPath, configPath)
-	if out, err := n.startDaemon(ctx, daemonSpec{
+	d, err := n.startDaemon(ctx, daemonConfig{
+		label:        "darkoob capture",
 		configPath:   configPath,
 		configBody:   starlarkCfg,
 		privateCfg:   true,
-		cmdStr:       cmdStr,
+		cmd:          []string{darkoobPath, "run", "-c", configPath},
 		logPath:      logPath,
 		pidPath:      pidPath,
 		readyPattern: "afpacket capture active",
-	}); err != nil {
-		return nil, fmt.Errorf("start darkoob capture (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
+		stopSignal:   "INT",
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	cap := &PacketCapture{
 		node:          n,
 		containerPath: pcapPath,
-		proc:          n.newManagedProcess("darkoob capture", pidPath, "INT", "0.02"),
+		daemon:        d,
 	}
 
-	n.onCleanup(func(cleanupCtx context.Context) {
-		_ = cap.Stop(cleanupCtx)
-
-		if cfg.saveOnFailure && n.t != nil && n.t.Failed() {
-			testName := "capture"
-			if n.t != nil {
-				testName = n.t.Name()
+	if cfg.saveOnFailure {
+		n.onCleanup(func(cleanupCtx context.Context) {
+			_ = cap.Stop(cleanupCtx)
+			if n.t == nil || !n.t.Failed() {
+				return
 			}
 			fileName := fmt.Sprintf("%s-%s-%s-%d.pcap",
-				sanitizeName(testName), sanitizeName(n.Name), sanitizeName(cfg.iface), id)
+				sanitizeName(n.t.Name()), sanitizeName(n.Name), sanitizeName(cfg.iface), id)
 			destPath := filepath.Join(cfg.saveDir, fileName)
 			if err := cap.SaveToFile(cleanupCtx, destPath); err != nil {
-				if n.t != nil {
-					n.t.Logf("warning: failed to save pcap for %s: %v", n.Name, err)
-				}
-			} else if n.t != nil {
+				n.t.Logf("warning: failed to save pcap for %s: %v", n.Name, err)
+			} else {
 				n.t.Logf("saved packet capture to %s", destPath)
 			}
-		}
-	})
+		})
+	}
 
 	return cap, nil
 }
@@ -228,7 +226,7 @@ func parseFilterPort(s string) (int, error) {
 
 // Stop gracefully stops the darkoob capture process inside the Node and waits for it to flush.
 func (c *PacketCapture) Stop(ctx context.Context) error {
-	return c.proc.stop(ctx)
+	return c.daemon.Stop(ctx)
 }
 
 // Packets reads the captured .pcap bytes from the container and decodes them natively
@@ -353,9 +351,4 @@ func (c *PacketCapture) SaveToFile(ctx context.Context, hostPath string) error {
 		return fmt.Errorf("write pcap file %s: %w", hostPath, err)
 	}
 	return nil
-}
-
-func sanitizeName(s string) string {
-	r := strings.NewReplacer("/", "-", " ", "-", "_", "-", ":", "-")
-	return strings.ToLower(r.Replace(s))
 }

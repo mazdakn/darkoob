@@ -61,7 +61,7 @@ type SuricataEVEEvent struct {
 type Suricata struct {
 	node   *Node
 	logDir string
-	proc   managedProcess
+	daemon *Daemon
 }
 
 // installSuricata installs the suricata package inside an Alpine-based Node if it is not already present.
@@ -118,38 +118,35 @@ func (n *Node) StartSuricata(ctx context.Context, opts ...SuricataOption) (*Suri
 		args = append(args, "-i", iface)
 	}
 
-	cmdStr := strings.Join(args, " ")
-	if out, err := n.startDaemon(ctx, daemonSpec{
-		mkdirs:     []string{logDir, "/etc/suricata/rules", "/var/run/suricata"},
-		cleanPaths: []string{pidFile, logDir + "/fast.log", logDir + "/eve.json", logFile},
-		configPath: rulesFile,
-		configBody: rulesContent,
-		cmdStr:     cmdStr,
-		selfDaemon: true,
-		logPath:    logFile,
-		pidPath:    pidFile,
-		readyCheck: fmt.Sprintf("grep -qi 'engine started' %s 2>/dev/null", logFile),
-		pollSleep:  "0.05",
-	}); err != nil {
-		return nil, fmt.Errorf("start suricata (%s) on %s: %w (output: %s)", cmdStr, n.Name, err, out)
+	d, err := n.startDaemon(ctx, daemonConfig{
+		label:        "suricata",
+		mkdirs:       []string{logDir, "/etc/suricata/rules", "/var/run/suricata"},
+		cleanPaths:   []string{logDir + "/fast.log", logDir + "/eve.json"},
+		configPath:   rulesFile,
+		configBody:   rulesContent,
+		cmd:          args,
+		selfDaemon:   true,
+		logPath:      logFile,
+		pidPath:      pidFile,
+		readyPattern: "engine started",
+		readyFold:    true,
+		stopSignal:   "TERM",
+		pollSleep:    "0.05",
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	s := &Suricata{
+	return &Suricata{
 		node:   n,
 		logDir: logDir,
-		proc:   n.newManagedProcess("suricata", pidFile, "TERM", "0.05"),
-	}
-
-	n.onCleanup(func(cleanupCtx context.Context) {
-		_ = s.Stop(cleanupCtx)
-	})
-
-	return s, nil
+		daemon: d,
+	}, nil
 }
 
 // Stop gracefully stops the Suricata daemon inside the Node and waits for it to flush logs.
 func (s *Suricata) Stop(ctx context.Context) error {
-	return s.proc.stop(ctx)
+	return s.daemon.Stop(ctx)
 }
 
 // FastLog stops Suricata (if still running) to flush buffered output and returns the contents of fast.log.
@@ -158,7 +155,7 @@ func (s *Suricata) FastLog(ctx context.Context) (string, error) {
 		return "", err
 	}
 	fastLogPath := s.logDir + "/fast.log"
-	out, err := s.node.Exec(ctx, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", fastLogPath)})
+	out, err := s.node.Exec(ctx, []string{"sh", "-c", `cat -- "$1" 2>/dev/null || true`, "_", fastLogPath})
 	if err != nil {
 		return "", fmt.Errorf("read %s on %s: %w", fastLogPath, s.node.Name, err)
 	}
@@ -171,7 +168,7 @@ func (s *Suricata) eveEvents(ctx context.Context) ([]SuricataEVEEvent, error) {
 		return nil, err
 	}
 	evePath := s.logDir + "/eve.json"
-	raw, err := s.node.Exec(ctx, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", evePath)})
+	raw, err := s.node.Exec(ctx, []string{"sh", "-c", `cat -- "$1" 2>/dev/null || true`, "_", evePath})
 	if err != nil {
 		return nil, fmt.Errorf("read %s on %s: %w", evePath, s.node.Name, err)
 	}

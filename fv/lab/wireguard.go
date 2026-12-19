@@ -83,22 +83,20 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 	logPath := fmt.Sprintf("/tmp/%s.log", safeIface)
 	pidPath := fmt.Sprintf("/tmp/%s.pid", safeIface)
 
-	if out, err := n.startDaemon(ctx, daemonSpec{
+	if _, err := n.startDaemon(ctx, daemonConfig{
+		label:        fmt.Sprintf("darkoob wireguard (%s)", iface),
 		configPath:   configPath,
 		configBody:   starlarkCfg,
 		privateCfg:   true,
 		removeConfig: true,
-		cmdStr:       fmt.Sprintf("%s run -c %s", darkoobPath, configPath),
+		cmd:          []string{darkoobPath, "run", "-c", configPath},
 		logPath:      logPath,
 		pidPath:      pidPath,
 		readyPattern: "wireguard tunnel active",
+		stopSignal:   "INT",
 	}); err != nil {
-		return fmt.Errorf("start darkoob wireguard (%s) on %s: %w (output: %s)", iface, n.Name, err, out)
+		return err
 	}
-
-	n.onCleanup(func(cleanupCtx context.Context) {
-		_ = n.stopPIDFile(cleanupCtx, pidPath, "INT", 50, "0.02")
-	})
 
 	return nil
 }

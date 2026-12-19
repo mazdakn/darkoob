@@ -5,6 +5,8 @@ Functional verification (FV) lab for **darkoob**—an automated Docker-based net
 ## Architecture
 
 - **[`lab/lab.go`](lab/lab.go)**: Declarative test topology builder (`Lab`, `Network`, `Node`) with automatic `t.Cleanup()` lifecycle management, static IPAM subnet allocation, multi-homed gateway support, sysctl configuration (`net.ipv4.ip_forward=1`), and command execution helpers.
+- **[`lab/daemon.go`](lab/daemon.go)**: Unified `Daemon` lifecycle handle and argv-safe process start/readiness/stop scripts shared by all background lab services.
+- **[`lab/agent.go`](lab/agent.go)**: Once-per-process Linux binary builder and cache for copying `darkoob` into lab containers.
 - **[`lab/darkoob.go`](lab/darkoob.go)**: Helpers for launching and managing `darkoob run` Starlark pipelines (`StartDarkoob`) and `darkoob echo` servers (`StartDarkoobEcho`) inside lab nodes.
 - **[`lab/pcap.go`](lab/pcap.go)**: Packet capture powered by `darkoob` itself (`io/afpacket` -> `transform/filter` -> `io/pcap` via Starlark config) with zero dependency on `tcpdump` or `libpcap`, decoded on the host via [`github.com/gopacket/gopacket`](https://github.com/gopacket/gopacket) into typed `[]gopacket.Packet` layers (`layers.IPv4`, `layers.UDP`, `layers.ICMPv4`).
 - **[`lab/wireguard.go`](lab/wireguard.go)**: Pure-Go userspace WireGuard tunnel setup powered by `darkoob` itself (`io/tun` ↔ `io/wireguard` via Starlark config) and `darkoob wg status` (`SetupWireGuard`, `WireGuardStatus`), eliminating any dependency on kernel WireGuard or `wireguard-tools` (`wg`).

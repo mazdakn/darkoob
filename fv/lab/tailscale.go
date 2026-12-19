@@ -39,7 +39,7 @@ type Headscale struct {
 	serverAddr string
 	port       int
 	configPath string
-	proc       managedProcess
+	daemon     *Daemon
 }
 
 // InstallHeadscale installs the headscale package inside an Alpine-based Node if not already present.
@@ -77,33 +77,36 @@ func (n *Node) StartHeadscale(ctx context.Context, opts ...HeadscaleOption) (*He
 
 	configYAML := buildHeadscaleConfig(cfg.serverAddr, socketPath)
 
-	if out, err := n.startDaemon(ctx, daemonSpec{
-		mkdirs:     []string{"/etc/headscale", "/var/lib/headscale", "/var/run/headscale", "/var/log"},
-		cleanPaths: []string{pidFile, socketPath, logFile, "/var/lib/headscale/db.sqlite*"},
-		configPath: configPath,
-		configBody: configYAML,
-		cmdStr:     fmt.Sprintf("headscale -c %s serve", configPath),
-		logPath:    logFile,
-		pidPath:    pidFile,
-		readyCheck: fmt.Sprintf("[ -S %s ] && headscale -c %s users list >/dev/null 2>&1", socketPath, configPath),
-		pollSleep:  "0.05",
-	}); err != nil {
-		return nil, fmt.Errorf("start headscale on %s: %w (output: %s)", n.Name, err, out)
+	d, err := n.startDaemon(ctx, daemonConfig{
+		label:  "headscale",
+		mkdirs: []string{"/etc/headscale", "/var/lib/headscale", "/var/run/headscale", "/var/log"},
+		cleanPaths: []string{
+			socketPath,
+			"/var/lib/headscale/db.sqlite",
+			"/var/lib/headscale/db.sqlite-wal",
+			"/var/lib/headscale/db.sqlite-shm",
+		},
+		configPath:  configPath,
+		configBody:  configYAML,
+		cmd:         []string{"headscale", "-c", configPath, "serve"},
+		logPath:     logFile,
+		pidPath:     pidFile,
+		readySocket: socketPath,
+		readyCmd:    []string{"headscale", "-c", configPath, "users", "list"},
+		stopSignal:  "TERM",
+		pollSleep:   "0.05",
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	hs := &Headscale{
+	return &Headscale{
 		node:       n,
 		serverAddr: cfg.serverAddr,
 		port:       DefaultHeadscalePort,
 		configPath: configPath,
-		proc:       n.newManagedProcess("headscale", pidFile, "TERM", "0.05"),
-	}
-
-	n.onCleanup(func(cleanupCtx context.Context) {
-		_ = hs.Stop(cleanupCtx)
-	})
-
-	return hs, nil
+		daemon:     d,
+	}, nil
 }
 
 // URL returns the coordination server base URL used by Tailscale clients (--login-server).
@@ -176,7 +179,7 @@ func (h *Headscale) CreateAuthKey(ctx context.Context, username string) (string,
 
 // Stop gracefully terminates the Headscale server inside the Node.
 func (h *Headscale) Stop(ctx context.Context) error {
-	return h.proc.stop(ctx)
+	return h.daemon.Stop(ctx)
 }
 
 func defaultNodeIP(n *Node) string {
@@ -317,7 +320,7 @@ type Tailscale struct {
 	node       *Node
 	socketPath string
 	IPv4Addr   string
-	proc       managedProcess
+	daemon     *Daemon
 }
 
 // InstallTailscale installs the tailscale package inside an Alpine-based Node if not already present.
@@ -354,27 +357,32 @@ func (n *Node) StartTailscale(ctx context.Context, opts ...TailscaleOption) (*Ta
 	pidFile := "/var/run/tailscaled.pid"
 	logFile := "/var/log/tailscaled.log"
 
-	if out, err := n.startDaemon(ctx, daemonSpec{
+	d, err := n.startDaemon(ctx, daemonConfig{
+		label:      "tailscaled",
 		mkdirs:     []string{stateDir, "/var/run/tailscale", "/var/log"},
-		cleanPaths: []string{pidFile, socketPath, logFile},
-		cmdStr:     fmt.Sprintf("tailscaled --statedir=%s --socket=%s --tun=%s --port=%d", stateDir, socketPath, cfg.iface, cfg.port),
-		logPath:    logFile,
-		pidPath:    pidFile,
-		readyCheck: fmt.Sprintf("[ -S %s ]", socketPath),
-		pollSleep:  "0.05",
-	}); err != nil {
-		return nil, fmt.Errorf("start tailscaled on %s: %w (output: %s)", n.Name, err, out)
+		cleanPaths: []string{socketPath},
+		cmd: []string{
+			"tailscaled",
+			"--statedir=" + stateDir,
+			"--socket=" + socketPath,
+			"--tun=" + cfg.iface,
+			fmt.Sprintf("--port=%d", cfg.port),
+		},
+		logPath:     logFile,
+		pidPath:     pidFile,
+		readySocket: socketPath,
+		stopSignal:  "TERM",
+		pollSleep:   "0.05",
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	ts := &Tailscale{
 		node:       n,
 		socketPath: socketPath,
-		proc:       n.newManagedProcess("tailscaled", pidFile, "TERM", "0.05"),
+		daemon:     d,
 	}
-
-	n.onCleanup(func(cleanupCtx context.Context) {
-		_ = ts.Stop(cleanupCtx)
-	})
 
 	if cfg.loginServer != "" || cfg.authKey != "" {
 		if err := ts.upWithConfig(ctx, cfg); err != nil {
@@ -497,5 +505,5 @@ func (t *Tailscale) Ping(ctx context.Context, target string, count int) (string,
 
 // Stop gracefully terminates the tailscaled daemon inside the Node.
 func (t *Tailscale) Stop(ctx context.Context) error {
-	return t.proc.stop(ctx)
+	return t.daemon.Stop(ctx)
 }
