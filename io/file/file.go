@@ -40,6 +40,21 @@ type Config struct {
 	MaxPackets int
 }
 
+// Validate checks c for invalid field values without opening or creating files.
+func (c Config) Validate() error {
+	name := c.Name
+	if name == "" {
+		name = "file"
+	}
+	if c.MaxPackets < 0 {
+		return fmt.Errorf("file max_packets must be non-negative, got %d", c.MaxPackets)
+	}
+	if c.Path != "" && c.Writer != nil {
+		return fmt.Errorf("file %q: specify either Path or Writer, not both", name)
+	}
+	return nil
+}
+
 type syncer interface {
 	Sync() error
 }
@@ -72,14 +87,11 @@ var (
 // New creates a file Writer. When neither Path nor Writer is provided,
 // output defaults to os.Stdout ("-").
 func New(cfg Config) (*Writer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "file"
-	}
-	if cfg.MaxPackets < 0 {
-		return nil, fmt.Errorf("file max_packets must be non-negative, got %d", cfg.MaxPackets)
-	}
-	if cfg.Path != "" && cfg.Writer != nil {
-		return nil, fmt.Errorf("file %q: specify either Path or Writer, not both", cfg.Name)
 	}
 
 	var (

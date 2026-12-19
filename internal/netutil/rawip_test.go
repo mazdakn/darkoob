@@ -309,3 +309,32 @@ func TestIPv4ChecksumOddTrailingByte(t *testing.T) {
 		t.Fatalf("IPv4Checksum(%x) = %#04x; want %#04x", odd, got, want)
 	}
 }
+
+func TestValidateHostPort(t *testing.T) {
+	cases := []struct {
+		addr           string
+		allowEmptyHost bool
+		allowZeroPort  bool
+		wantErr        bool
+	}{
+		{"127.0.0.1:0", true, true, false},
+		{":0", true, true, false},
+		{"[::1]:9000", true, true, false},
+		{"localhost:domain", false, false, false},
+		{"127.0.0.1:9000", false, false, false},
+		{":9000", false, false, true},
+		{"127.0.0.1:0", false, false, true},
+		{"127.0.0.1:65536", true, true, true},
+		{"127.0.0.1:-1", true, true, true},
+		{"127.0.0.1:999999999999999999999", true, true, true},
+		{"127.0.0.1:", true, true, true},
+		{"not-an-addr", true, true, true},
+	}
+	for _, tc := range cases {
+		err := netutil.ValidateHostPort(tc.addr, tc.allowEmptyHost, tc.allowZeroPort)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ValidateHostPort(%q, %v, %v) err = %v; wantErr=%v",
+				tc.addr, tc.allowEmptyHost, tc.allowZeroPort, err, tc.wantErr)
+		}
+	}
+}

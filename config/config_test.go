@@ -364,13 +364,232 @@ chain("c2", input = srv)
 			wantErr: "already bound",
 		},
 		{
-			name: "cycle in chains",
+			name: "disabled chain referenced by chain output",
 			script: `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
-c1 = chain("c1", input = srv)
-c2 = chain("c2", output = c1)
+up  = io.udp_client("up", remote = "127.0.0.1:9000")
+off = chain("off", output = up, enabled = False)
+chain("main", input = srv, output = off)
 `,
-			wantErr: "", // c2 is unreachable/no-cycle; test actual cycle below
+			wantErr: "references disabled chain",
+		},
+		{
+			name: "disabled chain referenced by fanout branch",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+up  = io.udp_client("up", remote = "127.0.0.1:9000")
+off = chain("off", output = up, enabled = False)
+fo  = fanout("fo", branches = [up, off])
+chain("main", input = srv, output = fo)
+`,
+			wantErr: "references disabled chain",
+		},
+		{
+			name: "output-only io module used as chain input",
+			script: `
+up = io.udp_client("up", remote = "127.0.0.1:9000")
+chain("c", input = up)
+`,
+			wantErr: "is not an Input",
+		},
+		{
+			name: "input-only io module used as chain output",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, output = srv)
+`,
+			wantErr: "is not an Output",
+		},
+		{
+			name: "input-only io module used in fanout branch",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+fo  = fanout("fo", branches = [srv])
+chain("c", input = srv, output = fo)
+`,
+			wantErr: "is not an Output",
+		},
+		{
+			name: "non-bidirectional udp_client reply port rejected",
+			script: `
+up = io.udp_client("up", remote = "127.0.0.1:9000", bidirectional = False)
+chain("c", input = up.reply)
+`,
+			wantErr: "does not expose named input ports",
+		},
+		{
+			name: "unknown output port rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, output = srv.bogus)
+`,
+			wantErr: "has no output port",
+		},
+		{
+			name: "output-only port used as input rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv.reply)
+`,
+			wantErr: "does not expose named input ports",
+		},
+		{
+			name: "invalid udp_server listen address",
+			script: `
+srv = io.udp_server("edge", listen = "not-an-address")
+chain("c", input = srv)
+`,
+			wantErr: "invalid address",
+		},
+		{
+			name: "invalid udp_client remote port zero",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+up  = io.udp_client("up", remote = "127.0.0.1:0")
+chain("c", input = srv, output = up)
+`,
+			wantErr: "out of range",
+		},
+		{
+			name: "invalid udp_client remote empty host",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+up  = io.udp_client("up", remote = ":9000")
+chain("c", input = srv, output = up)
+`,
+			wantErr: "host must not be empty",
+		},
+		{
+			name: "invalid tun mtu below minimum",
+			script: `
+t = io.tun("t0", mtu = 32)
+chain("c", input = t)
+`,
+			wantErr: "tun mtu must be in",
+		},
+		{
+			name: "invalid tun non-ipv4 address",
+			script: `
+t = io.tun("t0", address = "fd00::1/64")
+chain("c", input = t)
+`,
+			wantErr: "only IPv4 CIDRs are supported",
+		},
+		{
+			name: "invalid wireguard private_key",
+			script: `
+wg = io.wireguard("wg", private_key = "not-a-valid-key")
+chain("c", input = wg.reply)
+`,
+			wantErr: "invalid 32-byte WireGuard key",
+		},
+		{
+			name: "invalid wireguard peer endpoint hostname",
+			script: `
+p = peer(
+    public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+    endpoint = "example.com:51820",
+)
+`,
+			wantErr: "invalid ip:port",
+		},
+		{
+			name: "invalid wireguard peer allowed_ips",
+			script: `
+p = peer(
+    public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+    allowed_ips = ["not-a-cidr"],
+)
+`,
+			wantErr: "allowed_ips[0]",
+		},
+		{
+			name: "invalid wireguard peer keepalive overflow",
+			script: `
+p = peer(
+    public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+    persistent_keepalive = 70000,
+)
+`,
+			wantErr: "out of range",
+		},
+		{
+			name: "invalid wireguard uapi interface",
+			script: `
+wg = io.wireguard(
+    "wg",
+    private_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    uapi = "../escape",
+)
+chain("c", input = wg.reply)
+`,
+			wantErr: "uapi interface",
+		},
+		{
+			name: "duplicate filter rule names rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+flt = transform.filter("f", rules = [
+    rule(name = "dup", action = "accept"),
+    rule(name = "dup", action = "drop"),
+])
+chain("c", input = srv, transforms = [flt])
+`,
+			wantErr: "already exists",
+		},
+		{
+			name: "transform.starlark empty code rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.starlark("tx", code = "")
+chain("c", input = srv, transforms = [tx])
+`,
+			wantErr: "code must not be empty",
+		},
+		{
+			name: "transform.starlark missing entry rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.starlark("tx", code = "def other(pkt): return CONTINUE")
+chain("c", input = srv, transforms = [tx])
+`,
+			wantErr: "not defined",
+		},
+		{
+			name: "transform.starlark max_steps above limit rejected statically",
+			script: `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.starlark("tx", code = "def transform(pkt): return CONTINUE", max_steps = 10000001)
+chain("c", input = srv, transforms = [tx])
+`,
+			wantErr: "max_steps must be in",
+		},
+		{
+			name: "flows hook missing entry rejected statically",
+			script: `
+flows(on_create = "def wrong(ev): return ALLOW")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`,
+			wantErr: "not defined",
+		},
+		{
+			name: "flows hook max_steps above limit rejected statically",
+			script: `
+flows(on_create = {"code": "def on_create(ev): return ALLOW", "max_steps": 10000001})
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`,
+			wantErr: "max_steps must be in",
+		},
+		{
+			name: "flows hook empty dict code rejected statically",
+			script: `
+flows(on_create = {"code": ""})
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`,
+			wantErr: "code must not be empty",
 		},
 		{
 			name: "unknown kwarg caught eagerly",
@@ -474,5 +693,45 @@ srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv)
 `, config.LoadConfig{MaxSteps: 10_000_001}); err == nil {
 		t.Fatal("expected error for MaxSteps exceeding upper limit")
+	}
+
+	// Missing script file inside config dir is rejected statically by ValidateFile.
+	missingRef := filepath.Join(cfgDir, "missing_ref.star")
+	_ = os.WriteFile(missingRef, []byte(`
+tx = transform.starlark("tx", file = "does_not_exist.star")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, transforms = [tx])
+`), 0o600)
+	if err := config.ValidateFile(missingRef, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error for missing transform.starlark file during ValidateFile")
+	}
+
+	// Positional code + keyword file conflict is rejected statically.
+	conflictRef := filepath.Join(cfgDir, "conflict.star")
+	_ = os.WriteFile(conflictRef, []byte(`
+tx = transform.starlark("tx", "def transform(pkt): return CONTINUE", file = "real.star")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, transforms = [tx])
+`), 0o600)
+	if err := config.ValidateFile(conflictRef, config.LoadConfig{}); err == nil || !strings.Contains(err.Error(), "either code or file") {
+		t.Fatalf("expected code/file conflict error, got: %v", err)
+	}
+
+	// Positional code, None defaults, empty routes with broadcast branches,
+	// route(name=None), and hasattr(chain, "port") == False all succeed.
+	if err := config.Validate("ergonomics.star", `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+up  = io.udp_client("up", remote = "127.0.0.1:9000", bidirectional = True)
+tx  = transform.starlark("tx", "def transform(pkt): return CONTINUE")
+fo1 = fanout("fo1", branches = [up], routes = [], buffer_size = None)
+fo2 = fanout("fo2", routes = [route(up, name = None, proto = "udp")], buffer_size = None)
+c   = chain("main", input = srv, transforms = [tx], output = fo1, buffer_size = None)
+if hasattr(c, "port") or getattr(c, "port", None) != None:
+    fail("non-io endpoint should not report port attribute")
+if not hasattr(srv, "port"):
+    fail("io endpoint should report port attribute")
+chain("rev", input = up.reply, output = srv.reply)
+`, config.LoadConfig{}); err != nil {
+		t.Fatalf("expected ergonomic script to validate, got: %v", err)
 	}
 }

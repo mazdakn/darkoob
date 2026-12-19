@@ -34,6 +34,32 @@ type Config struct {
 	Rules         []*Rule
 }
 
+// Validate checks c's default action and rules (non-nil, valid action, unique
+// non-empty names).
+func (c Config) Validate() error {
+	if c.DefaultAction != Undecided {
+		if err := c.DefaultAction.Validate(); err != nil {
+			return fmt.Errorf("invalid default action: %w", err)
+		}
+	}
+	seen := make(map[string]struct{}, len(c.Rules))
+	for _, r := range c.Rules {
+		if r == nil {
+			return fmt.Errorf("rule must not be nil")
+		}
+		if err := r.action.Validate(); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+		if r.name != "" {
+			if _, dup := seen[r.name]; dup {
+				return fmt.Errorf("rule %q already exists", r.name)
+			}
+			seen[r.name] = struct{}{}
+		}
+	}
+	return nil
+}
+
 // Filter evaluates packets against an ordered list of firewall-style Rules and
 // implements module.Transformer.
 type Filter struct {
@@ -49,13 +75,14 @@ var _ module.Transformer = (*Filter)(nil)
 // New creates a Filter with the given configuration. Zero values default to
 // name "filter" and a default action of Accept for unmatched packets.
 func New(cfg Config) (*Filter, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "filter"
 	}
 	if cfg.DefaultAction == Undecided {
 		cfg.DefaultAction = Accept
-	} else if err := cfg.DefaultAction.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid default action: %w", err)
 	}
 	f := &Filter{
 		name:          cfg.Name,

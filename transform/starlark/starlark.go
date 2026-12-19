@@ -32,6 +32,16 @@ type Config struct {
 	Logger   *slog.Logger
 }
 
+// Validate checks c and compiles the configured Starlark script in memory
+// without side effects.
+func (c Config) Validate() error {
+	if c.Logger == nil {
+		c.Logger = slog.New(slog.DiscardHandler)
+	}
+	_, err := New(c)
+	return err
+}
+
 type actionValue module.Action
 
 var _ starlark.Value = actionValue(0)

@@ -42,6 +42,31 @@ type Config struct {
 	dev tunDevice
 }
 
+// Validate checks c for invalid field values without opening a TUN device.
+func (c Config) Validate() error {
+	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
+		return fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
+	}
+	if _, err := parseAddress(c.Address); err != nil {
+		return err
+	}
+	return nil
+}
+
+func parseAddress(raw string) (netip.Prefix, error) {
+	if raw == "" {
+		return netip.Prefix{}, nil
+	}
+	p, err := netip.ParsePrefix(raw)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("tun address %q: %w", raw, err)
+	}
+	if !p.Addr().Is4() {
+		return netip.Prefix{}, fmt.Errorf("tun address %q: only IPv4 CIDRs are supported", raw)
+	}
+	return p, nil
+}
+
 type tunDevice interface {
 	readPacket(buf []byte) (int, error)
 	writePacket(buf []byte) error
@@ -73,6 +98,9 @@ var (
 // New opens and configures a Linux TUN interface (or adopts an injected test
 // device) and returns a ready-to-run Device.
 func New(cfg Config) (*Device, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "tun"
 	}
@@ -81,19 +109,10 @@ func New(cfg Config) (*Device, error) {
 	}
 	if cfg.MTU == 0 {
 		cfg.MTU = defaultMTU
-	} else if cfg.MTU < minMTU || cfg.MTU > maxMTU {
-		return nil, fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, cfg.MTU)
 	}
-	var addr netip.Prefix
-	if cfg.Address != "" {
-		p, err := netip.ParsePrefix(cfg.Address)
-		if err != nil {
-			return nil, fmt.Errorf("tun address %q: %w", cfg.Address, err)
-		}
-		if !p.Addr().Is4() {
-			return nil, fmt.Errorf("tun address %q: only IPv4 CIDRs are supported", cfg.Address)
-		}
-		addr = p
+	addr, err := parseAddress(cfg.Address)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()

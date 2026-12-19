@@ -177,8 +177,16 @@ type scriptEnv struct {
 	chainDefs  map[string]*chainDef
 }
 
+type ioCaps struct {
+	isInput     bool
+	isOutput    bool
+	inputPorts  []string
+	outputPorts []string
+}
+
 type ioDef struct {
 	name  string
+	caps  ioCaps
 	build func(*buildState) (any, error)
 }
 
@@ -456,6 +464,64 @@ func (e *scriptEnv) reachable() reachableSet {
 	return r
 }
 
+func (e *scriptEnv) validateInputEndpoint(ep *endpointHandle) error {
+	if ep.kind != kindIO {
+		return fmt.Errorf("must be an io module")
+	}
+	def, ok := e.ioDefs[ep.module]
+	if !ok {
+		return fmt.Errorf("unknown io module %q", ep.module)
+	}
+	if ep.port != "" {
+		if len(def.caps.inputPorts) == 0 {
+			return fmt.Errorf("io module %q does not expose named input ports", ep.module)
+		}
+		if !slices.Contains(def.caps.inputPorts, ep.port) {
+			return fmt.Errorf("io module %q has no input port %q", ep.module, ep.port)
+		}
+		return nil
+	}
+	if !def.caps.isInput {
+		return fmt.Errorf("io module %q is not an Input", ep.module)
+	}
+	return nil
+}
+
+func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
+	if ep == nil {
+		return nil
+	}
+	switch ep.kind {
+	case kindChain:
+		if target, ok := e.chainDefs[ep.module]; ok && !target.enabled {
+			return fmt.Errorf("references disabled chain %q", ep.module)
+		}
+		return nil
+	case kindFanOut:
+		return nil
+	case kindIO:
+		def, ok := e.ioDefs[ep.module]
+		if !ok {
+			return fmt.Errorf("unknown output target %q", ep.module)
+		}
+		if ep.port != "" {
+			if len(def.caps.outputPorts) == 0 {
+				return fmt.Errorf("io module %q does not expose named output ports", ep.module)
+			}
+			if !slices.Contains(def.caps.outputPorts, ep.port) {
+				return fmt.Errorf("io module %q has no output port %q", ep.module, ep.port)
+			}
+			return nil
+		}
+		if !def.caps.isOutput {
+			return fmt.Errorf("io module %q is not an Output", ep.module)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported output kind %q", ep.kind)
+	}
+}
+
 func (e *scriptEnv) validate() error {
 	boundChains := 0
 	boundInputs := make(map[string]string)
@@ -466,8 +532,8 @@ func (e *scriptEnv) validate() error {
 			continue
 		}
 		for i, from := range ch.from {
-			if from.kind != kindIO {
-				return fmt.Errorf("chain %q: input[%d] %q must be an io module", name, i, from.String())
+			if err := e.validateInputEndpoint(from); err != nil {
+				return fmt.Errorf("chain %q: input[%d] %q: %w", name, i, from.String(), err)
 			}
 			key := from.String()
 			if prev, exists := boundInputs[key]; exists {
@@ -478,118 +544,39 @@ func (e *scriptEnv) validate() error {
 			}
 			boundInputs[key] = name
 		}
-		if ch.to != nil && ch.to.kind == kindChain {
-			if target, ok := e.chainDefs[ch.to.module]; ok && !target.enabled {
-				return fmt.Errorf("chain %q: output references disabled chain %q", name, ch.to.module)
-			}
-		}
 		if len(ch.from) > 0 {
 			boundChains++
 		}
 	}
 
-	reach := e.reachable()
-	for _, name := range slices.Sorted(maps.Keys(reach.fanOuts)) {
-		fo := e.fanOutDefs[name]
-		checkTarget := func(label string, ep *endpointHandle) error {
-			if ep != nil && ep.kind == kindChain {
-				if target, ok := e.chainDefs[ep.module]; ok && !target.enabled {
-					return fmt.Errorf("fanout %q %s: references disabled chain %q", name, label, ep.module)
-				}
-			}
-			return nil
-		}
-		for i, br := range fo.branches {
-			if err := checkTarget(fmt.Sprintf("branch[%d]", i), br); err != nil {
-				return err
-			}
-		}
-		for i, rt := range fo.routes {
-			if err := checkTarget(fmt.Sprintf("route[%d]", i), rt.target); err != nil {
-				return err
-			}
-		}
-		if err := checkTarget("default", fo.defaultTo); err != nil {
-			return err
-		}
-	}
-
-	if err := e.detectCycles(reach); err != nil {
-		return err
-	}
-
 	if boundChains == 0 {
 		return fmt.Errorf("pipeline has no enabled chains with bound inputs")
 	}
-	return nil
-}
 
-func (e *scriptEnv) detectCycles(reach reachableSet) error {
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]int, len(reach.chains)+len(reach.fanOuts))
-
-	downstream := func(node string) []string {
-		var eps []*endpointHandle
-		if ch, ok := e.chainDefs[node]; ok && ch.enabled {
-			if ch.to != nil {
-				eps = append(eps, ch.to)
-			}
-		} else if fo, ok := e.fanOutDefs[node]; ok {
-			eps = append(eps, fo.branches...)
-			for _, r := range fo.routes {
-				eps = append(eps, r.target)
-			}
-			if fo.defaultTo != nil {
-				eps = append(eps, fo.defaultTo)
+	reach := e.reachable()
+	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
+		ch := e.chainDefs[name]
+		if ch.to != nil {
+			if err := e.validateOutputEndpoint(ch.to); err != nil {
+				return fmt.Errorf("chain %q: output %q: %w", name, ch.to.String(), err)
 			}
 		}
-		var out []string
-		seen := make(map[string]bool, len(eps))
-		for _, ep := range eps {
-			if (ep.kind == kindChain || ep.kind == kindFanOut) && !seen[ep.module] {
-				seen[ep.module] = true
-				out = append(out, ep.module)
+	}
+	for _, name := range slices.Sorted(maps.Keys(reach.fanOuts)) {
+		fo := e.fanOutDefs[name]
+		for i, br := range fo.branches {
+			if err := e.validateOutputEndpoint(br); err != nil {
+				return fmt.Errorf("fanout %q branch[%d] %q: %w", name, i, br.String(), err)
 			}
 		}
-		return out
-	}
-
-	var dfs func(node string, path []string) error
-	dfs = func(node string, path []string) error {
-		state[node] = visiting
-		path = append(path, node)
-		for _, next := range downstream(node) {
-			switch state[next] {
-			case visiting:
-				cycle := append(slices.Clone(path), next)
-				return fmt.Errorf("cycle detected in pipeline graph: %s", strings.Join(cycle, " -> "))
-			case unvisited:
-				if err := dfs(next, path); err != nil {
-					return err
-				}
+		for i, rt := range fo.routes {
+			if err := e.validateOutputEndpoint(rt.target); err != nil {
+				return fmt.Errorf("fanout %q route[%d] %q: %w", name, i, rt.target.String(), err)
 			}
 		}
-		state[node] = visited
-		return nil
-	}
-
-	nodes := make([]string, 0, len(reach.chains)+len(reach.fanOuts))
-	for name := range reach.chains {
-		nodes = append(nodes, name)
-	}
-	for name := range reach.fanOuts {
-		nodes = append(nodes, name)
-	}
-	slices.Sort(nodes)
-
-	for _, n := range nodes {
-		if state[n] == unvisited {
-			if err := dfs(n, nil); err != nil {
-				return err
+		if fo.defaultTo != nil {
+			if err := e.validateOutputEndpoint(fo.defaultTo); err != nil {
+				return fmt.Errorf("fanout %q default %q: %w", name, fo.defaultTo.String(), err)
 			}
 		}
 	}

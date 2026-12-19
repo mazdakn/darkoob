@@ -69,7 +69,7 @@ func (e *endpointHandle) Attr(name string) (starlark.Value, error) {
 	}
 	if name == "port" {
 		if e.kind != kindIO {
-			return nil, fmt.Errorf("%s %q does not support named ports", e.kind, e.module)
+			return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s %q does not support named ports", e.kind, e.module))
 		}
 		if e.port != "" {
 			return starlark.String(e.port), nil

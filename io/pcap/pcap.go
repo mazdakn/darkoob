@@ -69,6 +69,24 @@ type Config struct {
 	MaxPackets int
 }
 
+// Validate checks c for invalid field values without creating files.
+func (c Config) Validate() error {
+	name := c.Name
+	if name == "" {
+		name = "pcap"
+	}
+	if c.MaxPackets < 0 {
+		return fmt.Errorf("pcap max_packets must be non-negative, got %d", c.MaxPackets)
+	}
+	if c.Path != "" && c.Writer != nil {
+		return fmt.Errorf("pcap %q: cannot specify both path and custom writer", name)
+	}
+	if c.Path == "" && c.Writer == nil {
+		return fmt.Errorf("pcap %q: requires Path or Writer", name)
+	}
+	return nil
+}
+
 type syncer interface {
 	Sync() error
 }
@@ -101,6 +119,9 @@ var (
 // New creates a pcap Writer, opens the target file when Path is used, and
 // immediately writes the 24-byte libpcap global header.
 func New(cfg Config) (*Writer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "pcap"
 	}
@@ -109,15 +130,6 @@ func New(cfg Config) (*Writer, error) {
 	}
 	if cfg.LinkType == 0 {
 		cfg.LinkType = LinkTypeRaw
-	}
-	if cfg.MaxPackets < 0 {
-		return nil, fmt.Errorf("pcap max_packets must be non-negative, got %d", cfg.MaxPackets)
-	}
-	if cfg.Path != "" && cfg.Writer != nil {
-		return nil, fmt.Errorf("pcap %q: cannot specify both path and custom writer", cfg.Name)
-	}
-	if cfg.Path == "" && cfg.Writer == nil {
-		return nil, fmt.Errorf("pcap %q: requires Path or Writer", cfg.Name)
 	}
 
 	var (

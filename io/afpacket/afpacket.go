@@ -47,6 +47,17 @@ type Config struct {
 	src packetSource
 }
 
+// Validate checks c for invalid field values without opening sockets.
+func (c Config) Validate() error {
+	if c.SnapLen < 0 {
+		return fmt.Errorf("afpacket snaplen must be positive, got %d", c.SnapLen)
+	}
+	if c.MaxPackets < 0 {
+		return fmt.Errorf("afpacket max_packets must be non-negative, got %d", c.MaxPackets)
+	}
+	return nil
+}
+
 type packetSource interface {
 	readPacket(buf []byte) (capLen int, origLen uint32, ifIndex int, err error)
 	resetDeadline()
@@ -76,20 +87,17 @@ var (
 // New opens and binds a Linux AF_PACKET SOCK_DGRAM socket (or adopts an
 // injected test source) and returns a ready-to-run Capture input.
 func New(cfg Config) (*Capture, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "afpacket"
 	}
 	if cfg.Interface == "" {
 		cfg.Interface = defaultInterface
 	}
-	if cfg.SnapLen < 0 {
-		return nil, fmt.Errorf("afpacket snaplen must be positive, got %d", cfg.SnapLen)
-	}
 	if cfg.SnapLen == 0 {
 		cfg.SnapLen = defaultSnapLen
-	}
-	if cfg.MaxPackets < 0 {
-		return nil, fmt.Errorf("afpacket max_packets must be non-negative, got %d", cfg.MaxPackets)
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()

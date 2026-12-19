@@ -49,6 +49,32 @@ type Config struct {
 	Logger          *slog.Logger
 }
 
+// Validate checks c for invalid field values without resolving DNS or opening
+// sockets.
+func (c Config) Validate() error {
+	if c.RemoteAddr == "" && !c.UsePacketDst {
+		return fmt.Errorf("udpclient requires RemoteAddr or UsePacketDst")
+	}
+	if c.RemoteAddr != "" {
+		if err := netutil.ValidateHostPort(c.RemoteAddr, false, false); err != nil {
+			return fmt.Errorf("udpclient remote: %w", err)
+		}
+	}
+	if c.SessionTimeout < 0 {
+		return fmt.Errorf("session timeout must be positive, got %v", c.SessionTimeout)
+	}
+	if c.MaxSessions < UnlimitedSessions {
+		return fmt.Errorf("max sessions must be >= %d, got %d", UnlimitedSessions, c.MaxSessions)
+	}
+	if c.ReadBufferSize < 0 {
+		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
+	}
+	if c.ReplyBufferSize < 0 {
+		return fmt.Errorf("reply buffer size must be positive, got %d", c.ReplyBufferSize)
+	}
+	return nil
+}
+
 type udpSession struct {
 	clientAddr     netip.AddrPort
 	expectedRemote netip.AddrPort
@@ -108,32 +134,24 @@ var (
 
 // New creates a UDP Client Output module.
 func New(cfg Config) (*Client, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "udp-client"
-	}
-	if cfg.SessionTimeout < 0 {
-		return nil, fmt.Errorf("session timeout must be positive, got %v", cfg.SessionTimeout)
 	}
 	if cfg.SessionTimeout == 0 {
 		cfg.SessionTimeout = defaultSessionTimeout
 	}
 	maxSessions := cfg.MaxSessions
-	switch {
-	case maxSessions == 0:
+	switch maxSessions {
+	case 0:
 		maxSessions = defaultMaxSessions
-	case maxSessions == UnlimitedSessions:
+	case UnlimitedSessions:
 		maxSessions = 0
-	case maxSessions < UnlimitedSessions:
-		return nil, fmt.Errorf("max sessions must be >= %d, got %d", UnlimitedSessions, cfg.MaxSessions)
-	}
-	if cfg.ReadBufferSize < 0 {
-		return nil, fmt.Errorf("read buffer size must be positive, got %d", cfg.ReadBufferSize)
 	}
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
-	}
-	if cfg.ReplyBufferSize < 0 {
-		return nil, fmt.Errorf("reply buffer size must be positive, got %d", cfg.ReplyBufferSize)
 	}
 	if cfg.ReplyBufferSize == 0 {
 		cfg.ReplyBufferSize = defaultReplyBufferSize
@@ -149,8 +167,9 @@ func New(cfg Config) (*Client, error) {
 			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.RemoteAddr, err)
 		}
 		remoteAP = netutil.NormalizeAddrPort(addr.AddrPort())
-	} else if !cfg.UsePacketDst {
-		return nil, fmt.Errorf("udpclient requires RemoteAddr or UsePacketDst")
+		if !remoteAP.IsValid() || remoteAP.Port() == 0 {
+			return nil, fmt.Errorf("resolve remote addr %q: invalid destination %v", cfg.RemoteAddr, remoteAP)
+		}
 	}
 
 	c := &Client{

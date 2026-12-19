@@ -5,8 +5,11 @@ package netutil
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/mazdakn/darkoob/net/packet"
@@ -17,6 +20,33 @@ import (
 // so address comparisons and map keys remain canonical.
 func NormalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+// ValidateHostPort performs purely syntactic validation of a host:port address
+// without DNS lookups or opening sockets.
+func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid address %q: %w", addr, err)
+	}
+	if !allowEmptyHost && host == "" {
+		return fmt.Errorf("invalid address %q: host must not be empty", addr)
+	}
+	if portStr == "" {
+		return fmt.Errorf("invalid address %q: port must not be empty", addr)
+	}
+	if n, err := strconv.ParseInt(portStr, 10, 64); err == nil {
+		minPort := int64(1)
+		if allowZeroPort {
+			minPort = 0
+		}
+		if n < minPort || n > 65535 {
+			return fmt.Errorf("invalid address %q: port %d out of range [%d, 65535]", addr, n, minPort)
+		}
+	} else if errors.Is(err, strconv.ErrRange) {
+		return fmt.Errorf("invalid address %q: port %q out of range", addr, portStr)
+	}
+	return nil
 }
 
 // LinkTypeRaw is the libpcap LINKTYPE/DLT value for Raw IP (IPv4/IPv6 without

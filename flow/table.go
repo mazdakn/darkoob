@@ -121,6 +121,44 @@ type TableConfig struct {
 	Logger         *slog.Logger
 }
 
+// Validate checks c for invalid limits, timeouts, or nil hooks.
+func (c TableConfig) Validate() error {
+	if c.MaxFlows < UnlimitedFlows {
+		return fmt.Errorf("flow max_flows must be >= %d, got %d", UnlimitedFlows, c.MaxFlows)
+	}
+	for _, tc := range []struct {
+		name string
+		val  time.Duration
+	}{
+		{"default_timeout", c.DefaultTimeout},
+		{"udp_timeout", c.UDPTimeout},
+		{"tcp_timeout", c.TCPTimeout},
+		{"icmp_timeout", c.ICMPTimeout},
+		{"closing_timeout", c.ClosingTimeout},
+		{"reap_interval", c.ReapInterval},
+	} {
+		if tc.val < 0 {
+			return fmt.Errorf("flow %s must be positive, got %v", tc.name, tc.val)
+		}
+	}
+	for _, fn := range c.OnCreate {
+		if fn == nil {
+			return fmt.Errorf("flow on_create hook must not be nil")
+		}
+	}
+	for _, fn := range c.OnEstablished {
+		if fn == nil {
+			return fmt.Errorf("flow on_established hook must not be nil")
+		}
+	}
+	for _, fn := range c.OnExpire {
+		if fn == nil {
+			return fmt.Errorf("flow on_expire hook must not be nil")
+		}
+	}
+	return nil
+}
+
 type tupleEntry struct {
 	flow *Flow
 	dir  Direction
@@ -164,52 +202,31 @@ var _ io.Closer = (*Table)(nil)
 
 // NewTable constructs a flow Table with the supplied configuration.
 func NewTable(cfg TableConfig) (*Table, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "flows"
 	}
 	maxFlows := cfg.MaxFlows
-	switch {
-	case maxFlows == 0:
+	switch maxFlows {
+	case 0:
 		maxFlows = defaultMaxFlows
-	case maxFlows == UnlimitedFlows:
+	case UnlimitedFlows:
 		maxFlows = 0
-	case maxFlows < UnlimitedFlows:
-		return nil, fmt.Errorf("flow max_flows must be >= %d, got %d", UnlimitedFlows, cfg.MaxFlows)
 	}
 	for _, tc := range []struct {
-		name string
-		val  *time.Duration
-		def  time.Duration
+		val *time.Duration
+		def time.Duration
 	}{
-		{"default_timeout", &cfg.DefaultTimeout, defaultTimeout},
-		{"udp_timeout", &cfg.UDPTimeout, defaultUDPTimeout},
-		{"tcp_timeout", &cfg.TCPTimeout, defaultTCPTimeout},
-		{"icmp_timeout", &cfg.ICMPTimeout, defaultICMPTimeout},
-		{"closing_timeout", &cfg.ClosingTimeout, defaultClosingTimeout},
+		{&cfg.DefaultTimeout, defaultTimeout},
+		{&cfg.UDPTimeout, defaultUDPTimeout},
+		{&cfg.TCPTimeout, defaultTCPTimeout},
+		{&cfg.ICMPTimeout, defaultICMPTimeout},
+		{&cfg.ClosingTimeout, defaultClosingTimeout},
 	} {
-		if *tc.val < 0 {
-			return nil, fmt.Errorf("flow %s must be positive, got %v", tc.name, *tc.val)
-		}
 		if *tc.val == 0 {
 			*tc.val = tc.def
-		}
-	}
-	if cfg.ReapInterval < 0 {
-		return nil, fmt.Errorf("flow reap_interval must be positive, got %v", cfg.ReapInterval)
-	}
-	for _, fn := range cfg.OnCreate {
-		if fn == nil {
-			return nil, fmt.Errorf("flow on_create hook must not be nil")
-		}
-	}
-	for _, fn := range cfg.OnEstablished {
-		if fn == nil {
-			return nil, fmt.Errorf("flow on_established hook must not be nil")
-		}
-	}
-	for _, fn := range cfg.OnExpire {
-		if fn == nil {
-			return nil, fmt.Errorf("flow on_expire hook must not be nil")
 		}
 	}
 	if cfg.Logger == nil {

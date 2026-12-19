@@ -100,10 +100,11 @@ func CompileScript(cfg ScriptConfig) (*Script, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	if cfg.HasCode && cfg.File != "" {
+	hasCode := cfg.HasCode || cfg.Code != ""
+	if hasCode && cfg.File != "" {
 		return nil, fmt.Errorf("starlark %q: specify either code or file, not both", cfg.Name)
 	}
-	if !cfg.HasCode && cfg.File == "" {
+	if !hasCode && cfg.File == "" {
 		return nil, fmt.Errorf("starlark %q: either code or file is required", cfg.Name)
 	}
 

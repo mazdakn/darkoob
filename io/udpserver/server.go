@@ -32,6 +32,23 @@ type Config struct {
 	Logger         *slog.Logger
 }
 
+// Validate checks c for invalid field values without opening sockets.
+func (c Config) Validate() error {
+	if c.ListenAddr == "" {
+		return fmt.Errorf("udpserver requires ListenAddr")
+	}
+	if err := netutil.ValidateHostPort(c.ListenAddr, true, true); err != nil {
+		return fmt.Errorf("udpserver listen: %w", err)
+	}
+	if c.ReadBufferSize < 0 {
+		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
+	}
+	if c.Workers < 0 {
+		return fmt.Errorf("workers must be positive, got %d", c.Workers)
+	}
+	return nil
+}
+
 // Server is a UDP Input I/O module that reads datagrams and emits darkoob
 // Packets. It also exposes ReplyOutput for sending reverse-chain packets back
 // to clients from the same bound UDP socket(s).
@@ -54,20 +71,14 @@ var (
 
 // New binds a UDP listener and returns a ready-to-run Server.
 func New(cfg Config) (*Server, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "udp-server"
 	}
-	if cfg.ListenAddr == "" {
-		return nil, fmt.Errorf("udpserver requires ListenAddr")
-	}
-	if cfg.ReadBufferSize < 0 {
-		return nil, fmt.Errorf("read buffer size must be positive, got %d", cfg.ReadBufferSize)
-	}
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
-	}
-	if cfg.Workers < 0 {
-		return nil, fmt.Errorf("workers must be positive, got %d", cfg.Workers)
 	}
 	if cfg.Workers == 0 {
 		cfg.Workers = 1

@@ -36,6 +36,8 @@ import (
 
 const (
 	defaultMTU                = device.DefaultMTU
+	minMTU                    = 68
+	maxMTU                    = 65535
 	defaultOutboundBufferSize = 256
 	defaultReplyBufferSize    = 256
 )
@@ -47,6 +49,32 @@ type PeerConfig struct {
 	Endpoint            string
 	AllowedIPs          []string
 	PersistentKeepalive int
+}
+
+// Validate checks p for invalid keys, endpoint, CIDRs, or keepalive interval.
+func (p PeerConfig) Validate() error {
+	if _, err := keyToHex(p.PublicKey, false); err != nil {
+		return fmt.Errorf("public_key: %w", err)
+	}
+	if p.PresharedKey != "" {
+		if _, err := keyToHex(p.PresharedKey, true); err != nil {
+			return fmt.Errorf("preshared_key: %w", err)
+		}
+	}
+	if p.Endpoint != "" {
+		if _, err := validateEndpoint(p.Endpoint); err != nil {
+			return fmt.Errorf("endpoint: %w", err)
+		}
+	}
+	for j, cidr := range p.AllowedIPs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("allowed_ips[%d] %q: %w", j, cidr, err)
+		}
+	}
+	if p.PersistentKeepalive < 0 || p.PersistentKeepalive > 65535 {
+		return fmt.Errorf("persistent_keepalive %d out of range [0, 65535]", p.PersistentKeepalive)
+	}
+	return nil
 }
 
 // LogValue redacts PresharedKey when PeerConfig is logged via slog.
@@ -75,6 +103,44 @@ type Config struct {
 	OutboundBufferSize int
 	ReplyBufferSize    int
 	Logger             *slog.Logger
+}
+
+// Validate checks c and all configured peers without opening sockets or UAPI
+// listeners.
+func (c Config) Validate() error {
+	name := c.Name
+	if name == "" {
+		name = "wireguard"
+	}
+	if strings.TrimSpace(c.PrivateKey) == "" {
+		return fmt.Errorf("wireguard %q: missing required private_key", name)
+	}
+	if _, err := keyToHex(c.PrivateKey, false); err != nil {
+		return fmt.Errorf("wireguard %q: private_key: %w", name, err)
+	}
+	if c.ListenPort < 0 || c.ListenPort > 65535 {
+		return fmt.Errorf("wireguard listen_port %d out of range [0, 65535]", c.ListenPort)
+	}
+	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
+		return fmt.Errorf("wireguard mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
+	}
+	if c.UAPI != "" {
+		if err := validateUAPIInterface(c.UAPI); err != nil {
+			return fmt.Errorf("wireguard uapi interface: %w", err)
+		}
+	}
+	if c.OutboundBufferSize < 0 {
+		return fmt.Errorf("wireguard outbound_buffer_size must be positive, got %d", c.OutboundBufferSize)
+	}
+	if c.ReplyBufferSize < 0 {
+		return fmt.Errorf("wireguard reply_buffer_size must be positive, got %d", c.ReplyBufferSize)
+	}
+	for i, peer := range c.Peers {
+		if err := peer.Validate(); err != nil {
+			return fmt.Errorf("wireguard %q: peers[%d] %w", name, i, err)
+		}
+	}
+	return nil
 }
 
 // LogValue redacts PrivateKey when Config is logged via slog.
@@ -120,34 +186,17 @@ var (
 // New starts a userspace wireguard-go device backed by an in-memory virtual
 // TUN, applies the peer configuration, and brings the tunnel up.
 func New(cfg Config) (*Tunnel, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = "wireguard"
-	}
-	if strings.TrimSpace(cfg.PrivateKey) == "" {
-		return nil, fmt.Errorf("wireguard %q: missing required private_key", cfg.Name)
-	}
-	if cfg.ListenPort < 0 || cfg.ListenPort > 65535 {
-		return nil, fmt.Errorf("wireguard listen_port %d out of range [0, 65535]", cfg.ListenPort)
-	}
-	if cfg.MTU < 0 {
-		return nil, fmt.Errorf("wireguard mtu must be positive, got %d", cfg.MTU)
 	}
 	if cfg.MTU == 0 {
 		cfg.MTU = defaultMTU
 	}
-	if cfg.UAPI != "" {
-		if err := validateUAPIInterface(cfg.UAPI); err != nil {
-			return nil, fmt.Errorf("wireguard uapi interface: %w", err)
-		}
-	}
-	if cfg.OutboundBufferSize < 0 {
-		return nil, fmt.Errorf("wireguard outbound_buffer_size must be positive, got %d", cfg.OutboundBufferSize)
-	}
 	if cfg.OutboundBufferSize == 0 {
 		cfg.OutboundBufferSize = defaultOutboundBufferSize
-	}
-	if cfg.ReplyBufferSize < 0 {
-		return nil, fmt.Errorf("wireguard reply_buffer_size must be positive, got %d", cfg.ReplyBufferSize)
 	}
 	if cfg.ReplyBufferSize == 0 {
 		cfg.ReplyBufferSize = defaultReplyBufferSize
