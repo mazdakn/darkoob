@@ -13,7 +13,6 @@ import (
 	"go.starlark.net/starlark"
 
 	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
-	"github.com/mazdakn/darkoob/internal/conv"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -224,75 +223,71 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 	if p.frozen {
 		return fmt.Errorf("cannot modify frozen packet")
 	}
-	goVal, err := starutil.ToGo(val, nil)
-	if err != nil {
-		return fmt.Errorf("packet.%s: %w", name, err)
-	}
 
 	switch name {
 	case "src":
-		if err := setAddrPort(&p.pkt.Src, name, goVal); err != nil {
+		if err := setAddrPort(&p.pkt.Src, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "src_ip":
-		if err := setIP(&p.pkt.Src, name, goVal); err != nil {
+		if err := setIP(&p.pkt.Src, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "src_port":
-		if err := setPort(&p.pkt.Src, name, goVal); err != nil {
+		if err := setPort(&p.pkt.Src, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "dst":
-		if err := setAddrPort(&p.pkt.Dst, name, goVal); err != nil {
+		if err := setAddrPort(&p.pkt.Dst, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "dst_ip":
-		if err := setIP(&p.pkt.Dst, name, goVal); err != nil {
+		if err := setIP(&p.pkt.Dst, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "dst_port":
-		if err := setPort(&p.pkt.Dst, name, goVal); err != nil {
+		if err := setPort(&p.pkt.Dst, name, val); err != nil {
 			return err
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "proto":
-		pr, err := parseProto(name, goVal)
+		pr, err := parseProto(name, val)
 		if err != nil {
 			return err
 		}
 		p.pkt.Proto = pr
 		p.pkt.InvalidateCaptureRaw()
 	case "payload":
-		raw, err := toBytes(name, goVal)
+		raw, err := toBytes(name, val)
 		if err != nil {
 			return err
 		}
 		p.pkt.SetPayload(raw)
 	case "size":
-		n, err := conv.ToUint32(goVal)
+		n, err := starutil.UnpackUint32("packet."+name, val)
 		if err != nil {
-			return fmt.Errorf("packet.%s: %w", name, err)
+			return err
 		}
 		p.pkt.Size = n
 	case "ingress_iface":
-		s, err := toString(name, goVal)
+		s, err := toString(name, val)
 		if err != nil {
 			return err
 		}
 		p.pkt.IngressIface = s
 	case "egress_iface":
-		s, err := toString(name, goVal)
+		s, err := toString(name, val)
 		if err != nil {
 			return err
 		}
 		p.pkt.EgressIface = s
 	case "name":
-		s, err := toString(name, goVal)
+		s, err := toString(name, val)
 		if err != nil {
 			return err
 		}
@@ -317,29 +312,29 @@ func addrString(addr netip.Addr) string {
 	return addr.String()
 }
 
-func toString(field string, val any) (string, error) {
-	s, ok := val.(string)
+func toString(field string, val starlark.Value) (string, error) {
+	s, ok := val.(starlark.String)
 	if !ok {
-		return "", fmt.Errorf("packet.%s: expected string, got %T", field, val)
+		return "", fmt.Errorf("packet.%s: expected string, got %s", field, val.Type())
 	}
-	return s, nil
+	return string(s), nil
 }
 
-func toBytes(field string, val any) ([]byte, error) {
+func toBytes(field string, val starlark.Value) ([]byte, error) {
 	switch v := val.(type) {
-	case nil:
+	case starlark.NoneType:
 		return nil, nil
-	case string:
+	case starlark.String:
 		if len(v) == 0 {
 			return nil, nil
 		}
 		return []byte(v), nil
 	default:
-		return nil, fmt.Errorf("packet.%s: expected string, got %T", field, val)
+		return nil, fmt.Errorf("packet.%s: expected string, got %s", field, val.Type())
 	}
 }
 
-func setAddrPort(dst *netip.AddrPort, field string, val any) error {
+func setAddrPort(dst *netip.AddrPort, field string, val starlark.Value) error {
 	s, err := toString(field, val)
 	if err != nil {
 		return err
@@ -356,7 +351,7 @@ func setAddrPort(dst *netip.AddrPort, field string, val any) error {
 	return nil
 }
 
-func setIP(dst *netip.AddrPort, field string, val any) error {
+func setIP(dst *netip.AddrPort, field string, val starlark.Value) error {
 	s, err := toString(field, val)
 	if err != nil {
 		return err
@@ -373,26 +368,26 @@ func setIP(dst *netip.AddrPort, field string, val any) error {
 	return nil
 }
 
-func setPort(dst *netip.AddrPort, field string, val any) error {
-	port, err := conv.ToUint16(val)
+func setPort(dst *netip.AddrPort, field string, val starlark.Value) error {
+	port, err := starutil.UnpackUint16("packet."+field, val)
 	if err != nil {
-		return fmt.Errorf("packet.%s: %w", field, err)
+		return err
 	}
 	*dst = netip.AddrPortFrom(dst.Addr(), port)
 	return nil
 }
 
-func parseProto(field string, val any) (proto.Proto, error) {
-	if s, ok := val.(string); ok {
-		pr, err := proto.Parse(s)
+func parseProto(field string, val starlark.Value) (proto.Proto, error) {
+	if s, ok := val.(starlark.String); ok {
+		pr, err := proto.Parse(string(s))
 		if err != nil {
 			return 0, fmt.Errorf("packet.%s: %w", field, err)
 		}
 		return pr, nil
 	}
-	n, err := conv.ToInt64(val)
+	n, err := starutil.UnpackInt64("packet."+field, val)
 	if err != nil {
-		return 0, fmt.Errorf("packet.%s: %w", field, err)
+		return 0, err
 	}
 	if n < 0 || n > math.MaxUint8 {
 		return 0, fmt.Errorf("packet.%s: value %d out of range [0, 255]", field, n)

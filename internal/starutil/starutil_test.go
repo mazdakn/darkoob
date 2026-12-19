@@ -114,3 +114,32 @@ func TestToGoRejectsCyclesDepthAndDAGExplosion(t *testing.T) {
 		t.Fatalf("expected nesting depth error, got %v", err)
 	}
 }
+
+func TestUnpackInts(t *testing.T) {
+	if got, err := starutil.UnpackInt("x", starlark.MakeInt(42)); err != nil || got != 42 {
+		t.Fatalf("UnpackInt(42) = (%d, %v)", got, err)
+	}
+	if _, err := starutil.UnpackInt("x", starlark.String("42")); err == nil {
+		t.Fatal("expected error for non-int")
+	}
+	bigVal := starlark.MakeUint64(1 << 63) // overflows int64
+	if _, err := starutil.UnpackInt64("x", bigVal); err == nil {
+		t.Fatal("expected overflow error for 1<<63")
+	}
+	if got, err := starutil.UnpackUint16("port", starlark.MakeInt(65535)); err != nil || got != 65535 {
+		t.Fatalf("UnpackUint16(65535) = (%d, %v)", got, err)
+	}
+	for _, bad := range []starlark.Value{starlark.MakeInt(-1), starlark.MakeInt(65536), starlark.Float(80)} {
+		if _, err := starutil.UnpackUint16("port", bad); err == nil {
+			t.Errorf("expected error for UnpackUint16(%v)", bad)
+		}
+	}
+	if got, err := starutil.UnpackUint32("size", starlark.MakeInt64(1<<32-1)); err != nil || got != 1<<32-1 {
+		t.Fatalf("UnpackUint32(max) = (%d, %v)", got, err)
+	}
+	for _, bad := range []starlark.Value{starlark.MakeInt(-1), starlark.MakeInt64(1 << 32)} {
+		if _, err := starutil.UnpackUint32("size", bad); err == nil {
+			t.Errorf("expected error for UnpackUint32(%v)", bad)
+		}
+	}
+}

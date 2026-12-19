@@ -198,4 +198,18 @@ def transform(pkt):
 	if _, _, err := badRet.Process(context.Background(), p); err == nil || !strings.Contains(err.Error(), "invalid return type") {
 		t.Fatalf("expected invalid return type error, got %v", err)
 	}
+
+	// Assigning a non-scalar/unconvertible value to a read-only attribute fails
+	// with "is not writable" before attempting any value conversion.
+	badAttr, err := starlarktx.New(starlarktx.Config{Code: `
+def transform(pkt):
+    pkt.bogus = [1, 2, 3]
+    return CONTINUE
+`})
+	if err != nil {
+		t.Fatalf("New badAttr: %v", err)
+	}
+	if _, _, err := badAttr.Process(context.Background(), p); err == nil || !strings.Contains(err.Error(), "is not writable") {
+		t.Fatalf("expected not writable error, got %v", err)
+	}
 }

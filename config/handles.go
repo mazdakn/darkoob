@@ -12,6 +12,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -259,15 +260,7 @@ func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
 }
 
 func unpackInt(name string, v starlark.Value) (int, error) {
-	iv, ok := v.(starlark.Int)
-	if !ok {
-		return 0, fmt.Errorf("%s must be an int, got %s", name, v.Type())
-	}
-	n, ok := iv.Int64()
-	if !ok || n < math.MinInt || n > math.MaxInt {
-		return 0, fmt.Errorf("%s integer overflow: %s", name, iv.String())
-	}
-	return int(n), nil
+	return starutil.UnpackInt(name, v)
 }
 
 func unpackStringList(v starlark.Value) ([]string, error) {
@@ -282,14 +275,7 @@ func unpackStringList(v starlark.Value) ([]string, error) {
 
 func unpackPortList(v starlark.Value) ([]uint16, error) {
 	return unpackSequence(v, true, "port or list of ports", func(item starlark.Value) (uint16, error) {
-		n, err := unpackInt("port", item)
-		if err != nil {
-			return 0, err
-		}
-		if n < 0 || n > math.MaxUint16 {
-			return 0, fmt.Errorf("port %d out of range [0, 65535]", n)
-		}
-		return uint16(n), nil
+		return starutil.UnpackUint16("port", item)
 	})
 }
 
