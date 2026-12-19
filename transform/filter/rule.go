@@ -10,7 +10,6 @@ import (
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/net/set"
 )
 
 type Action int
@@ -61,29 +60,29 @@ func ParseAction(s string) (Action, error) {
 // endpointFilter holds the inline match conditions for a single packet
 // endpoint (source or destination) and polarity (positive or negated).
 type endpointFilter struct {
-	ips     *set.IPSet
-	ports   *set.PortSet
-	ipPorts *set.IPPortSet
-	ifaces  *set.IfaceSet
+	ips     *ipSet
+	ports   portSet
+	ipPorts *ipPortSet
+	ifaces  ifaceSet
 }
 
 func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) bool {
 	if f == nil {
 		return true
 	}
-	if f.ips != nil && f.ips.Match(ap.Addr()) == negate {
+	if f.ips != nil && f.ips.match(ap.Addr()) == negate {
 		return false
 	}
 	if f.ports != nil {
-		matched := ap != (netip.AddrPort{}) && f.ports.Match(ap.Port())
+		matched := ap != (netip.AddrPort{}) && f.ports.match(ap.Port())
 		if matched == negate {
 			return false
 		}
 	}
-	if f.ipPorts != nil && f.ipPorts.Match(ap) == negate {
+	if f.ipPorts != nil && f.ipPorts.match(ap) == negate {
 		return false
 	}
-	if f.ifaces != nil && f.ifaces.Match(iface) == negate {
+	if f.ifaces != nil && f.ifaces.match(iface) == negate {
 		return false
 	}
 	return true
@@ -124,57 +123,20 @@ func buildEndpoint(ports []uint16, nets, addrPorts, ifaces []string) (*endpointF
 	if len(ports) == 0 && len(nets) == 0 && len(addrPorts) == 0 && len(ifaces) == 0 {
 		return nil, nil
 	}
-	ef := &endpointFilter{}
-	if len(ports) > 0 {
-		ps := set.NewPortSet()
-		for _, p := range ports {
-			if err := ps.Add(p); err != nil {
-				return nil, err
-			}
-		}
-		ef.ports = ps
+	var err error
+	ef := &endpointFilter{
+		ports: newPortSet(ports),
 	}
-	if len(nets) > 0 {
-		ips := set.NewIPSet()
-		for _, cidr := range nets {
-			if err := ips.Add(cidr); err != nil {
-				return nil, err
-			}
-		}
-		ef.ips = ips
+	if ef.ips, err = newIPSet(nets); err != nil {
+		return nil, err
 	}
-	if len(addrPorts) > 0 {
-		apSet := set.NewIPPortSet()
-		for _, ap := range addrPorts {
-			if err := apSet.Add(ap); err != nil {
-				return nil, err
-			}
-		}
-		ef.ipPorts = apSet
+	if ef.ipPorts, err = newIPPortSet(addrPorts); err != nil {
+		return nil, err
 	}
-	if len(ifaces) > 0 {
-		ifSet := set.NewIfaceSet()
-		for _, iface := range ifaces {
-			if err := ifSet.Add(iface); err != nil {
-				return nil, err
-			}
-		}
-		ef.ifaces = ifSet
+	if ef.ifaces, err = newIfaceSet(ifaces); err != nil {
+		return nil, err
 	}
 	return ef, nil
-}
-
-func buildProtoSet(protos []proto.Proto) (*set.ProtoSet, error) {
-	if len(protos) == 0 {
-		return nil, nil
-	}
-	ps := set.NewProtoSet()
-	for _, p := range protos {
-		if err := ps.Add(p); err != nil {
-			return nil, fmt.Errorf("invalid protocol %v", p)
-		}
-	}
-	return ps, nil
 }
 
 func buildStateMask(states []flow.State) (uint8, error) {
@@ -221,13 +183,9 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 		r.payload = re
 	}
 
+	r.protos = newProtoSet(cfg.Protos)
+	r.notProtos = newProtoSet(cfg.NotProtos)
 	var err error
-	if r.protos, err = buildProtoSet(cfg.Protos); err != nil {
-		return nil, err
-	}
-	if r.notProtos, err = buildProtoSet(cfg.NotProtos); err != nil {
-		return nil, err
-	}
 	if r.src, err = buildEndpoint(cfg.SrcPorts, cfg.SrcNets, cfg.SrcAddrPorts, cfg.SrcIfaces); err != nil {
 		return nil, err
 	}
@@ -262,8 +220,8 @@ type Rule struct {
 	order  uint64
 	action Action
 
-	protos    *set.ProtoSet
-	notProtos *set.ProtoSet
+	protos    *protoSet
+	notProtos *protoSet
 	src       *endpointFilter
 	notSrc    *endpointFilter
 	dst       *endpointFilter
@@ -295,10 +253,10 @@ func (r *Rule) Match(pkt *packet.Packet) bool {
 }
 
 func (r *Rule) match(pkt *packet.Packet) bool {
-	if r.protos != nil && !r.protos.Match(pkt.Proto) {
+	if r.protos != nil && !r.protos.match(pkt.Proto) {
 		return false
 	}
-	if r.notProtos != nil && r.notProtos.Match(pkt.Proto) {
+	if r.notProtos != nil && r.notProtos.match(pkt.Proto) {
 		return false
 	}
 	if !r.src.match(pkt.Src, pkt.IngressIface, false) {

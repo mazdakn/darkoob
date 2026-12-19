@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/net/port"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
@@ -41,28 +40,17 @@ func mustParseProto(t *testing.T, raw string) proto.Proto {
 	return p
 }
 
-func mustParsePort(t *testing.T, raw string) port.Port {
-	t.Helper()
-	p, err := port.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse port %q: %v", raw, err)
-	}
-	return p
-}
-
 func TestPolicyAcrossPublicPackages(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
 	udp := mustParseProto(t, "udp")
-	httpPort := mustParsePort(t, "http")
-	https := mustParsePort(t, "https")
 
 	allowAdminWeb, err := filter.NewRule(filter.RuleConfig{
 		Name:      "allow-admin-web",
 		SrcNets:   []string{"10.0.0.0/8"},
 		SrcIfaces: []string{"mgmt0"},
-		DstPorts:  []uint16{httpPort.Resolve(), https.Resolve()},
+		DstPorts:  []uint16{80, 443},
 		Protos:    []proto.Proto{tcp},
 		Action:    accept,
 	})
@@ -98,7 +86,7 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 	request := &packet.Packet{
 		Name:         "admin-request",
 		Src:          netip.MustParseAddrPort("10.1.2.3:42424"),
-		Dst:          netip.AddrPortFrom(netip.MustParseAddr("172.16.0.10"), https.Resolve()),
+		Dst:          netip.MustParseAddrPort("172.16.0.10:443"),
 		IngressIface: "mgmt0",
 		Proto:        tcp,
 	}
@@ -159,12 +147,11 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
-	appPort := mustParsePort(t, "8080")
 
 	dropApp, err := filter.NewRule(filter.RuleConfig{
 		Name:     "drop-app",
 		Order:    20,
-		DstPorts: []uint16{appPort.Resolve()},
+		DstPorts: []uint16{8080},
 		Protos:   []proto.Proto{tcp},
 		Action:   drop,
 	})
@@ -176,7 +163,7 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 		Name:     "allow-trusted-app",
 		Order:    10,
 		SrcNets:  []string{"192.0.2.0/24"},
-		DstPorts: []uint16{appPort.Resolve()},
+		DstPorts: []uint16{8080},
 		Protos:   []proto.Proto{tcp},
 		Action:   accept,
 	})
@@ -193,7 +180,7 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 
 	trustedPkt := &packet.Packet{
 		Src:   netip.MustParseAddrPort("192.0.2.25:45000"),
-		Dst:   netip.AddrPortFrom(netip.MustParseAddr("198.51.100.10"), appPort.Resolve()),
+		Dst:   netip.MustParseAddrPort("198.51.100.10:8080"),
 		Proto: tcp,
 	}
 	unmatchedPkt := &packet.Packet{

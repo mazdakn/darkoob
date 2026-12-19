@@ -57,22 +57,12 @@ func TestNewOptionValidation(t *testing.T) {
 	}
 }
 
-func TestAddRuleSortAscending(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-
+func TestNewRulesSortAscending(t *testing.T) {
 	rule1 := newRule(RuleConfig{Name: "rule1", Order: 10, Action: Accept})
 	rule2 := newRule(RuleConfig{Name: "rule2", Order: 30, Action: Accept})
 	rule3 := newRule(RuleConfig{Name: "rule3", Order: 20, Action: Accept})
 
-	if err := engine.AddRule(rule1); err != nil {
-		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule2); err != nil {
-		t.Fatalf("AddRule(rule2) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule3); err != nil {
-		t.Fatalf("AddRule(rule3) unexpected error: %v", err)
-	}
+	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2, rule3}})
 
 	rules := engine.Rules()
 	if len(rules) != 3 {
@@ -95,22 +85,12 @@ func TestAddRuleSortAscending(t *testing.T) {
 	}
 }
 
-func TestAddRuleSortStableForEqualOrders(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-
+func TestNewRulesSortStableForEqualOrders(t *testing.T) {
 	rule1 := newRule(RuleConfig{Name: "rule1", Action: Accept})
 	rule2 := newRule(RuleConfig{Name: "rule2", Action: Drop})
 	rule3 := newRule(RuleConfig{Name: "rule3", Action: Accept})
 
-	if err := engine.AddRule(rule1); err != nil {
-		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule2); err != nil {
-		t.Fatalf("AddRule(rule2) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule3); err != nil {
-		t.Fatalf("AddRule(rule3) unexpected error: %v", err)
-	}
+	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2, rule3}})
 
 	rules := engine.Rules()
 	if len(rules) != 3 {
@@ -127,48 +107,33 @@ func TestAddRuleSortStableForEqualOrders(t *testing.T) {
 	}
 }
 
-func TestAddRuleNilFails(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-	if err := engine.AddRule(nil); err == nil {
-		t.Fatal("AddRule(nil) expected error, got nil")
+func TestNewNilRuleFails(t *testing.T) {
+	if _, err := New(Config{Rules: []*Rule{nil}}); err == nil {
+		t.Fatal("New(nil rule) expected error, got nil")
 	}
 }
 
-func TestAddRuleUndecidedActionFails(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
+func TestNewUndecidedActionRuleFails(t *testing.T) {
 	r := newRule(RuleConfig{Name: "no-action", Protos: []proto.Proto{proto.UDP}})
-	if err := engine.AddRule(r); err == nil {
-		t.Fatal("AddRule with Undecided action expected error, got nil")
+	if _, err := New(Config{Rules: []*Rule{r}}); err == nil {
+		t.Fatal("New with Undecided action rule expected error, got nil")
 	}
 }
 
-func TestAddRuleDuplicateNameFails(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
+func TestNewDuplicateRuleNameFails(t *testing.T) {
 	rule1 := newRule(RuleConfig{Name: "dup", Action: Accept})
 	rule2 := newRule(RuleConfig{Name: "dup", Action: Drop})
 
-	if err := engine.AddRule(rule1); err != nil {
-		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule2); err == nil {
-		t.Fatal("AddRule(rule2) expected error for duplicate name, got nil")
-	}
-	if len(engine.Rules()) != 1 {
-		t.Errorf("len(engine.Rules()) = %d; want 1", len(engine.Rules()))
+	if _, err := New(Config{Rules: []*Rule{rule1, rule2}}); err == nil {
+		t.Fatal("New expected error for duplicate rule name, got nil")
 	}
 }
 
-func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
+func TestNewAllowsRepeatedAnonymousRules(t *testing.T) {
 	rule1 := newRule(RuleConfig{Action: Accept})
 	rule2 := newRule(RuleConfig{Action: Drop})
 
-	if err := engine.AddRule(rule1); err != nil {
-		t.Fatalf("AddRule(rule1) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(rule2); err != nil {
-		t.Fatalf("AddRule(rule2) unexpected error: %v", err)
-	}
+	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2}})
 	if len(engine.Rules()) != 2 {
 		t.Errorf("len(engine.Rules()) = %d; want 2", len(engine.Rules()))
 	}
@@ -186,8 +151,6 @@ func TestEvaluateNilPacketFails(t *testing.T) {
 }
 
 func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-
 	highOrderDrop := newRule(RuleConfig{
 		Name:     "high-drop",
 		Order:    100,
@@ -203,12 +166,7 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 		DstPorts: []uint16{80},
 	})
 
-	if err := engine.AddRule(highOrderDrop); err != nil {
-		t.Fatalf("AddRule(highOrderDrop) unexpected error: %v", err)
-	}
-	if err := engine.AddRule(lowOrderAccept); err != nil {
-		t.Fatalf("AddRule(lowOrderAccept) unexpected error: %v", err)
-	}
+	engine := mustNewFilter(t, Config{Rules: []*Rule{highOrderDrop, lowOrderAccept}})
 
 	pkt := &packet.Packet{
 		Src:   netip.MustParseAddrPort("10.0.0.1:12345"),
@@ -226,15 +184,14 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 }
 
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-	if err := engine.AddRule(newRule(RuleConfig{
-		Name:     "allow-https",
-		Protos:   []proto.Proto{proto.TCP},
-		DstPorts: []uint16{443},
-		Action:   Accept,
-	})); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
+	engine := mustNewFilter(t, Config{
+		Rules: []*Rule{newRule(RuleConfig{
+			Name:     "allow-https",
+			Protos:   []proto.Proto{proto.TCP},
+			DstPorts: []uint16{443},
+			Action:   Accept,
+		})},
+	})
 
 	pkt := &packet.Packet{
 		Src:   netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), 0),
@@ -278,7 +235,6 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	}
 	defer func() { _ = tbl.Close() }()
 
-	flt := mustNewFilter(t, Config{DefaultAction: Drop})
 	allowEst, err := NewRule(RuleConfig{
 		Name:       "allow-est-rev",
 		Order:      1,
@@ -301,8 +257,10 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRule allowNewDNS: %v", err)
 	}
-	_ = flt.AddRule(allowEst)
-	_ = flt.AddRule(allowNewDNS)
+	flt := mustNewFilter(t, Config{
+		DefaultAction: Drop,
+		Rules:         []*Rule{allowEst, allowNewDNS},
+	})
 
 	ctx := context.Background()
 	fwdTup := flow.Tuple{

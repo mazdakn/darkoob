@@ -58,7 +58,7 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
   - Payload matching uses Go's RE2 regular expressions (`regexp`).
 - **Counters**: Each matching rule atomically increments `Rule.PacketCount()` (by `1`) and `Rule.ByteCount()` (by `pkt.Size`).
 - **Tracing**: When `Trace: true` (`trace = True`) is enabled, `Process` records every rule inspected during evaluation (`[]*Rule`) under `pkt.Meta[filter.TraceMetaKey]` (`"filter.trace"`).
-- **Concurrency & Hooks**: Safe for concurrent packet evaluation (`sync.RWMutex`). Hooks are not supported.
+- **Concurrency**: Immutable and lock-free after construction; safe for concurrent packet evaluation.
 
 ## Configuration
 
@@ -69,7 +69,7 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 | `Name` | 1st argument | `"filter"` | Transformer module name |
 | `DefaultAction` | `default_action` (`"accept"` \| `"drop"`) | `Accept` | Verdict when no rule matches |
 | `Trace` | `trace` (bool) | `false` | Attach inspected `[]*Rule` slice to `pkt.Meta["filter.trace"]` |
-| `Rules` / `f.AddRule(r)` | `rules` (list of `rule(...)`) | empty | Ordered rules evaluated per packet |
+| `Rules` | `rules` (list of `rule(...)`) | empty | Ordered rules evaluated per packet |
 
 ### Rule Criteria (`filter.RuleConfig`)
 

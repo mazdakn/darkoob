@@ -141,8 +141,8 @@ Flags (`darkoob proxy`):
 | `flow/starlark` | Sandboxed Starlark lifecycle hooks (`on_create`, `on_established`, `on_expire`) for `flow.Table` |
 | `module` | Core `Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
-| `net/proto`, `net/port`, `net/set` | Protocol numbers, port ranges, and reusable IP/Port/IPPort/Iface/Proto sets |
-| [`transform/filter`](transform/filter/README.md) | Stateless firewall-style packet filter (`Filter`, `Rule`, counters, trace) |
+| `net/proto` | IP protocol numbers and name/number parsing |
+| [`transform/filter`](transform/filter/README.md) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`transform/starlark`](transform/starlark/README.md) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
