@@ -26,11 +26,15 @@ func TestDarkoobWireGuardInlineFilter(t *testing.T) {
 		t.Fatalf("create net-wg-filter: %v", err)
 	}
 
-	peerA, err := topo.CreateNode(ctx, "dk-wg-peer-a", lab.WithNetwork(netWG, "172.29.10.10"))
+	peerA, err := topo.CreateNode(ctx, "dk-wg-peer-a", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netWG, IPv4: "172.29.10.10"}},
+	})
 	if err != nil {
 		t.Fatalf("create dk-wg-peer-a: %v", err)
 	}
-	peerB, err := topo.CreateNode(ctx, "dk-wg-peer-b", lab.WithNetwork(netWG, "172.29.10.20"))
+	peerB, err := topo.CreateNode(ctx, "dk-wg-peer-b", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netWG, IPv4: "172.29.10.20"}},
+	})
 	if err != nil {
 		t.Fatalf("create dk-wg-peer-b: %v", err)
 	}

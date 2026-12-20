@@ -22,19 +22,27 @@ func TestDarkoobUDPRoutedFanOut(t *testing.T) {
 		t.Fatalf("create net-udp-route: %v", err)
 	}
 
-	client, err := topo.CreateNode(ctx, "dk-route-client", lab.WithNetwork(netRoute, "172.30.30.10"))
+	client, err := topo.CreateNode(ctx, "dk-route-client", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netRoute, IPv4: "172.30.30.10"}},
+	})
 	if err != nil {
 		t.Fatalf("create client node: %v", err)
 	}
-	router, err := topo.CreateNode(ctx, "dk-route-router", lab.WithNetwork(netRoute, "172.30.30.254"))
+	router, err := topo.CreateNode(ctx, "dk-route-router", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netRoute, IPv4: "172.30.30.254"}},
+	})
 	if err != nil {
 		t.Fatalf("create router node: %v", err)
 	}
-	backendA, err := topo.CreateNode(ctx, "dk-route-backend-a", lab.WithNetwork(netRoute, "172.30.30.21"))
+	backendA, err := topo.CreateNode(ctx, "dk-route-backend-a", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netRoute, IPv4: "172.30.30.21"}},
+	})
 	if err != nil {
 		t.Fatalf("create backend-a node: %v", err)
 	}
-	backendB, err := topo.CreateNode(ctx, "dk-route-backend-b", lab.WithNetwork(netRoute, "172.30.30.22"))
+	backendB, err := topo.CreateNode(ctx, "dk-route-backend-b", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netRoute, IPv4: "172.30.30.22"}},
+	})
 	if err != nil {
 		t.Fatalf("create backend-b node: %v", err)
 	}

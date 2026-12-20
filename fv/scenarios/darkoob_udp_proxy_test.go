@@ -39,24 +39,30 @@ func TestDarkoobUDPProxyAndFilter(t *testing.T) {
 		t.Fatalf("create net-udp-back: %v", err)
 	}
 
-	proxy, err := topo.CreateNode(
-		ctx,
-		"dk-udp-proxy",
-		lab.WithNetwork(netFront, "172.30.10.254"),
-		lab.WithNetwork(netBack, "172.30.20.254"),
-	)
+	proxy, err := topo.CreateNode(ctx, "dk-udp-proxy", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{
+			{Network: netFront, IPv4: "172.30.10.254"},
+			{Network: netBack, IPv4: "172.30.20.254"},
+		},
+	})
 	if err != nil {
 		t.Fatalf("create proxy node: %v", err)
 	}
-	upstream, err := topo.CreateNode(ctx, "dk-udp-upstream", lab.WithNetwork(netBack, "172.30.20.10"))
+	upstream, err := topo.CreateNode(ctx, "dk-udp-upstream", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netBack, IPv4: "172.30.20.10"}},
+	})
 	if err != nil {
 		t.Fatalf("create upstream node: %v", err)
 	}
-	clientA, err := topo.CreateNode(ctx, "dk-udp-client-a", lab.WithNetwork(netFront, "172.30.10.10"))
+	clientA, err := topo.CreateNode(ctx, "dk-udp-client-a", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netFront, IPv4: "172.30.10.10"}},
+	})
 	if err != nil {
 		t.Fatalf("create client-a node: %v", err)
 	}
-	clientB, err := topo.CreateNode(ctx, "dk-udp-client-b", lab.WithNetwork(netFront, "172.30.10.20"))
+	clientB, err := topo.CreateNode(ctx, "dk-udp-client-b", lab.NodeConfig{
+		Networks: []lab.NetworkAttachment{{Network: netFront, IPv4: "172.30.10.20"}},
+	})
 	if err != nil {
 		t.Fatalf("create client-b node: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -70,35 +71,16 @@ type NetworkAttachment struct {
 	IPv4    string
 }
 
-// NodeOption customizes a Node's configuration prior to startup.
-type NodeOption func(*nodeConfig)
-
-type nodeConfig struct {
-	image       string
-	attachments []NetworkAttachment
-	sysctls     map[string]string
-	capAdd      []string
-	cmd         []string
-}
-
-// WithNetwork attaches the Node to a Network with a static IPv4 address.
-// Call multiple times to create a multi-homed node (such as a router/gateway).
-func WithNetwork(net *Network, ipv4 string) NodeOption {
-	return func(c *nodeConfig) {
-		c.attachments = append(c.attachments, NetworkAttachment{
-			Network: net,
-			IPv4:    ipv4,
-		})
-	}
-}
-
-// WithIPForwarding enables IPv4 packet forwarding and disables ICMP redirect sending on the Node.
-func WithIPForwarding() NodeOption {
-	return func(c *nodeConfig) {
-		c.sysctls["net.ipv4.ip_forward"] = "1"
-		c.sysctls["net.ipv4.conf.all.send_redirects"] = "0"
-		c.sysctls["net.ipv4.conf.default.send_redirects"] = "0"
-	}
+// NodeConfig configures a container Node created by Lab.CreateNode.
+// Zero values apply safe defaults (DefaultImage, NET_ADMIN/NET_RAW caps,
+// and an immediate-SIGTERM idle loop).
+type NodeConfig struct {
+	Image        string
+	Networks     []NetworkAttachment
+	IPForwarding bool
+	Sysctls      map[string]string
+	CapAdd       []string
+	Cmd          []string
 }
 
 // Node represents a running container participating in a networking scenario.
@@ -429,25 +411,37 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 
 // CreateNode starts a container node with NET_ADMIN capability and /dev/net/tun access,
 // attaching it to all requested networks.
-func (l *Lab) CreateNode(ctx context.Context, name string, opts ...NodeOption) (*Node, error) {
+func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Node, error) {
 	if l.t != nil {
 		l.t.Helper()
 	}
 
-	cfg := &nodeConfig{
-		image:   DefaultImage,
-		sysctls: make(map[string]string),
-		capAdd:  []string{"NET_ADMIN", "NET_RAW"},
-		// Trap SIGTERM so container teardown completes immediately instead of waiting 10s
-		cmd: []string{"sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"},
+	image := cfg.Image
+	if image == "" {
+		image = DefaultImage
 	}
-	for _, opt := range opts {
-		opt(cfg)
+	capAdd := cfg.CapAdd
+	if len(capAdd) == 0 {
+		capAdd = []string{"NET_ADMIN", "NET_RAW"}
+	}
+	cmd := cfg.Cmd
+	if len(cmd) == 0 {
+		// Trap SIGTERM so container teardown completes immediately instead of waiting 10s
+		cmd = []string{"sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"}
+	}
+	sysctls := maps.Clone(cfg.Sysctls)
+	if cfg.IPForwarding {
+		if sysctls == nil {
+			sysctls = make(map[string]string, 3)
+		}
+		sysctls["net.ipv4.ip_forward"] = "1"
+		sysctls["net.ipv4.conf.all.send_redirects"] = "0"
+		sysctls["net.ipv4.conf.default.send_redirects"] = "0"
 	}
 
-	ips := make(map[string]string, len(cfg.attachments))
-	parsedAddrs := make(map[string]netip.Addr, len(cfg.attachments))
-	for _, att := range cfg.attachments {
+	ips := make(map[string]string, len(cfg.Networks))
+	parsedAddrs := make(map[string]netip.Addr, len(cfg.Networks))
+	for _, att := range cfg.Networks {
 		addr, err := netip.ParseAddr(att.IPv4)
 		if err != nil {
 			return nil, fmt.Errorf("invalid IPv4 %q for node %s on network %s: %w", att.IPv4, name, att.Network.Name, err)
@@ -469,15 +463,15 @@ func (l *Lab) CreateNode(ctx context.Context, name string, opts ...NodeOption) (
 
 	req := testcontainers.ContainerRequest{
 		Name:   name,
-		Image:  cfg.image,
-		Cmd:    cfg.cmd,
+		Image:  image,
+		Cmd:    cmd,
 		Labels: labels,
 		ConfigModifier: func(cc *container.Config) {
 			cc.Hostname = name
 		},
 		HostConfigModifier: func(hc *container.HostConfig) {
-			hc.CapAdd = cfg.capAdd
-			hc.Sysctls = cfg.sysctls
+			hc.CapAdd = capAdd
+			hc.Sysctls = sysctls
 			hc.Devices = []container.DeviceMapping{
 				{
 					PathOnHost:        "/dev/net/tun",
@@ -487,7 +481,7 @@ func (l *Lab) CreateNode(ctx context.Context, name string, opts ...NodeOption) (
 			}
 		},
 		EndpointSettingsModifier: func(settings map[string]*network.EndpointSettings) {
-			for _, att := range cfg.attachments {
+			for _, att := range cfg.Networks {
 				netName := att.Network.DockerNet.Name
 				settings[netName] = &network.EndpointSettings{
 					NetworkID: att.Network.DockerNet.ID,
@@ -602,11 +596,4 @@ func (n *Node) onCleanup(fn func(context.Context)) {
 			fn(context.Background())
 		})
 	}
-}
-
-func (n *Node) ensureAlpinePackage(ctx context.Context, pkg string, checkBins ...string) error {
-	if out, err := n.Exec(ctx, buildEnsurePkgArgs(pkg, checkBins...)); err != nil {
-		return fmt.Errorf("install %s on %s: %w (output: %s)", pkg, n.Name, err, out)
-	}
-	return nil
 }

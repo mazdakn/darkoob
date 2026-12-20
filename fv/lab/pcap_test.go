@@ -8,15 +8,15 @@ import (
 func TestBuildCaptureStarlarkConfig(t *testing.T) {
 	tests := []struct {
 		name     string
-		cfg      captureConfig
+		cfg      CaptureConfig
 		wantAll  []string
 		wantNone []string
 		wantErr  bool
 	}{
 		{
 			name: "no filter",
-			cfg: captureConfig{
-				iface: "any",
+			cfg: CaptureConfig{
+				Interface: "any",
 			},
 			wantAll: []string{
 				`io.afpacket("src", iface = "any", snaplen = 65535)`,
@@ -27,9 +27,9 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		},
 		{
 			name: "udp port filter",
-			cfg: captureConfig{
-				iface:     "eth0",
-				bpfFilter: "udp port 51820",
+			cfg: CaptureConfig{
+				Interface: "eth0",
+				BPFFilter: "udp port 51820",
 			},
 			wantAll: []string{
 				`io.afpacket("src", iface = "eth0", snaplen = 65535)`,
@@ -42,9 +42,9 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		},
 		{
 			name: "icmp filter",
-			cfg: captureConfig{
-				iface:     "wg0",
-				bpfFilter: "icmp",
+			cfg: CaptureConfig{
+				Interface: "wg0",
+				BPFFilter: "icmp",
 			},
 			wantAll: []string{
 				`rule(proto = ["icmp", "icmpv6"], action = "accept")`,
@@ -52,9 +52,9 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		},
 		{
 			name: "port filter",
-			cfg: captureConfig{
-				iface:     "any",
-				bpfFilter: "port 443",
+			cfg: CaptureConfig{
+				Interface: "any",
+				BPFFilter: "port 443",
 			},
 			wantAll: []string{
 				`rule(proto = ["udp", "tcp"], src_port = 443, action = "accept")`,
@@ -63,9 +63,9 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		},
 		{
 			name: "host filter",
-			cfg: captureConfig{
-				iface:     "any",
-				bpfFilter: "host 10.100.0.1",
+			cfg: CaptureConfig{
+				Interface: "any",
+				BPFFilter: "host 10.100.0.1",
 			},
 			wantAll: []string{
 				`rule(src_net = "10.100.0.1", action = "accept")`,
@@ -74,25 +74,25 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 		},
 		{
 			name: "invalid filter",
-			cfg: captureConfig{
-				iface:     "any",
-				bpfFilter: "vlan 100",
+			cfg: CaptureConfig{
+				Interface: "any",
+				BPFFilter: "vlan 100",
 			},
 			wantErr: true,
 		},
 		{
 			name: "invalid port",
-			cfg: captureConfig{
-				iface:     "any",
-				bpfFilter: "udp port 70000",
+			cfg: CaptureConfig{
+				Interface: "any",
+				BPFFilter: "udp port 70000",
 			},
 			wantErr: true,
 		},
 		{
 			name: "invalid host",
-			cfg: captureConfig{
-				iface:     "any",
-				bpfFilter: "host not-an-ip",
+			cfg: CaptureConfig{
+				Interface: "any",
+				BPFFilter: "host not-an-ip",
 			},
 			wantErr: true,
 		},
@@ -100,10 +100,10 @@ func TestBuildCaptureStarlarkConfig(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := buildCaptureStarlarkConfig(&tc.cfg, "/tmp/cap.pcap")
+			got, err := buildCaptureStarlarkConfig(tc.cfg, "/tmp/cap.pcap")
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("expected error for filter %q, got config:\n%s", tc.cfg.bpfFilter, got)
+					t.Fatalf("expected error for filter %q, got config:\n%s", tc.cfg.BPFFilter, got)
 				}
 				return
 			}

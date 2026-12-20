@@ -113,15 +113,14 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 		cmd:          []string{"sh", "-c", `printf '%s\n' "$1"; exec sleep 30`, "_", trickyArg},
 		logPath:      logPath,
 		pidPath:      pidPath,
-		readyPattern: "engine started",
-		readyFold:    true,
+		readyPattern: "Engine Started",
 		stopSignal:   "TERM",
 		pollSleep:    "0.01",
 		maxPolls:     50,
 		stopPolls:    50,
 	}).withDefaults()
 
-	if out, err := runArgs(buildDaemonStartArgs(cfg, true)); err != nil {
+	if out, err := runArgs(buildDaemonStartArgs(cfg)); err != nil {
 		t.Fatalf("daemonStartScript failed: %v (out=%q)", err, out)
 	}
 	if _, err := os.Stat(pwnPath); !os.IsNotExist(err) {
@@ -163,32 +162,10 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 		maxPolls:     3,
 	}).withDefaults()
 
-	if _, err := runArgs(buildDaemonStartArgs(failCfg, true)); err == nil {
+	if _, err := runArgs(buildDaemonStartArgs(failCfg)); err == nil {
 		t.Fatal("expected timeout error from daemonStartScript")
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatal("removeConfig file must be deleted even when startup fails")
-	}
-
-	// Separate readyCmd wait script succeeds once condition passes.
-	marker := filepath.Join(dir, "ready.flag")
-	waitCfg := (daemonConfig{
-		label:     "wait-daemon",
-		cmd:       []string{"sh", "-c", `sleep 0.03; : > "$1"; exec sleep 30`, "_", marker},
-		logPath:   logPath,
-		pidPath:   pidPath,
-		readyCmd:  []string{"test", "-f", marker},
-		pollSleep: "0.01",
-		maxPolls:  50,
-	}).withDefaults()
-
-	if out, err := runArgs(buildDaemonStartArgs(waitCfg, false)); err != nil {
-		t.Fatalf("start for wait test failed: %v (out=%q)", err, out)
-	}
-	t.Cleanup(func() {
-		_, _ = runArgs(buildDaemonStopArgs(pidPath, "TERM", 50, "0.01"))
-	})
-	if out, err := runArgs(buildDaemonWaitArgs(waitCfg)); err != nil {
-		t.Fatalf("daemonWaitScript failed: %v (out=%q)", err, out)
 	}
 }

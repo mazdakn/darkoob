@@ -18,27 +18,19 @@ const (
 // All dynamic values are passed as positional parameters so no caller input is
 // ever interpolated into shell code.
 const (
-	// Args: $1=log $2=pid $3=selfDaemon(0|1) $4=removeCfg $5=fold(0|1) $6=pattern $7=polls $8=sleep; "$@"=cmd argv
+	// Args: $1=log $2=pid $3=removeCfg $4=pattern $5=polls $6=sleep; "$@"=cmd argv
 	daemonStartScript = `
-log=$1; pid=$2; self=$3; rmcfg=$4; fold=$5; pat=$6; polls=$7; psleep=$8
-shift 8
+log=$1; pid=$2; rmcfg=$3; pat=$4; polls=$5; psleep=$6
+shift 6
 cleanup() { [ -n "$rmcfg" ] && rm -f -- "$rmcfg"; }
 trap cleanup EXIT
 rm -f -- "$log" "$pid"
-if [ "$self" = 1 ]; then
-	"$@" || { [ -f "$log" ] && cat -- "$log" >&2; exit 1; }
-else
-	"$@" </dev/null >"$log" 2>&1 &
-	echo "$!" >"$pid"
-fi
+"$@" </dev/null >"$log" 2>&1 &
+echo "$!" >"$pid"
 if [ -n "$pat" ]; then
 	i=0
 	while [ "$i" -lt "$polls" ]; do
-		if [ "$fold" = 1 ]; then
-			grep -Fiq -- "$pat" "$log" >/dev/null 2>&1 && exit 0
-		else
-			grep -Fq -- "$pat" "$log" >/dev/null 2>&1 && exit 0
-		fi
+		grep -Fq -- "$pat" "$log" >/dev/null 2>&1 && exit 0
 		if [ -f "$pid" ] && ! kill -0 "$(cat -- "$pid")" 2>/dev/null; then
 			[ -f "$log" ] && cat -- "$log" >&2
 			exit 1
@@ -52,31 +44,6 @@ if [ -n "$pat" ]; then
 	[ -f "$log" ] && cat -- "$log" >&2
 	exit 1
 fi
-`
-
-	// Args: $1=log $2=pid $3=socket $4=polls $5=sleep; "$@"=optional ready cmd argv
-	daemonWaitScript = `
-log=$1; pid=$2; sock=$3; polls=$4; psleep=$5
-shift 5
-i=0
-while [ "$i" -lt "$polls" ]; do
-	if [ -z "$sock" ] || [ -S "$sock" ]; then
-		if [ "$#" -eq 0 ] || "$@" >/dev/null 2>&1; then
-			exit 0
-		fi
-	fi
-	if [ -f "$pid" ] && ! kill -0 "$(cat -- "$pid")" 2>/dev/null; then
-		[ -f "$log" ] && cat -- "$log" >&2
-		exit 1
-	fi
-	sleep "$psleep"
-	i=$((i + 1))
-done
-if [ -f "$pid" ]; then
-	kill -TERM "$(cat -- "$pid")" 2>/dev/null || true
-fi
-[ -f "$log" ] && cat -- "$log" >&2
-exit 1
 `
 
 	// Args: $1=pidFile $2=signal $3=polls $4=sleep
@@ -96,36 +63,20 @@ kill -KILL "$pid" 2>/dev/null || true
 echo "process $pid did not exit gracefully after SIG$sig; sent SIGKILL" >&2
 exit 1
 `
-
-	// Args: $1=pkg; "$@"=required binaries
-	ensurePkgScript = `
-pkg=$1; shift
-ok=1
-for b in "$@"; do
-	command -v -- "$b" >/dev/null 2>&1 || { ok=0; break; }
-done
-[ "$ok" -eq 1 ] || apk add --no-cache --no-scripts -- "$pkg"
-`
 )
 
 // daemonConfig describes a background daemon launched inside a Node and polled
 // until ready.
 type daemonConfig struct {
 	label        string
-	mkdirs       []string
-	cleanPaths   []string
 	configPath   string
 	configBody   string
 	privateCfg   bool
 	removeConfig bool
 	cmd          []string
-	selfDaemon   bool
 	logPath      string
 	pidPath      string
 	readyPattern string
-	readyFold    bool
-	readySocket  string
-	readyCmd     []string
 	stopSignal   string
 	pollSleep    string
 	maxPolls     int
@@ -204,16 +155,6 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 		return nil, err
 	}
 
-	if len(cfg.mkdirs) > 0 {
-		if out, err := n.Exec(ctx, append([]string{"mkdir", "-p", "--"}, cfg.mkdirs...)); err != nil {
-			return nil, fmt.Errorf("prepare dirs for %s on %s: %w (output: %s)", cfg.label, n.Name, err, out)
-		}
-	}
-	if len(cfg.cleanPaths) > 0 {
-		if out, err := n.Exec(ctx, append([]string{"rm", "-f", "--"}, cfg.cleanPaths...)); err != nil {
-			return nil, fmt.Errorf("clean paths for %s on %s: %w (output: %s)", cfg.label, n.Name, err, out)
-		}
-	}
 	if cfg.configPath != "" {
 		mode := int64(0o644)
 		if cfg.privateCfg {
@@ -224,23 +165,8 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 		}
 	}
 
-	waitSeparately := cfg.readyPattern == "" && (cfg.readySocket != "" || len(cfg.readyCmd) > 0)
-	if cfg.removeConfig && cfg.configPath != "" && waitSeparately {
-		defer func() {
-			_, _ = n.Exec(ctx, []string{"rm", "-f", "--", cfg.configPath})
-		}()
-	}
-
-	startArgs := buildDaemonStartArgs(cfg, !waitSeparately)
-	if out, err := n.Exec(ctx, startArgs); err != nil {
+	if out, err := n.Exec(ctx, buildDaemonStartArgs(cfg)); err != nil {
 		return nil, fmt.Errorf("start %s on %s: %w (output: %s)", cfg.label, n.Name, err, out)
-	}
-
-	if waitSeparately {
-		waitArgs := buildDaemonWaitArgs(cfg)
-		if out, err := n.Exec(ctx, waitArgs); err != nil {
-			return nil, fmt.Errorf("start %s on %s: %w (output: %s)", cfg.label, n.Name, err, out)
-		}
 	}
 
 	d := &Daemon{
@@ -257,45 +183,22 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 	return d, nil
 }
 
-func buildDaemonStartArgs(cfg daemonConfig, removeInStart bool) []string {
-	self := "0"
-	if cfg.selfDaemon {
-		self = "1"
-	}
+func buildDaemonStartArgs(cfg daemonConfig) []string {
 	rmcfg := ""
-	if cfg.removeConfig && removeInStart {
+	if cfg.removeConfig {
 		rmcfg = cfg.configPath
 	}
-	fold := "0"
-	if cfg.readyFold {
-		fold = "1"
-	}
-	args := make([]string, 0, 11+len(cfg.cmd))
+	args := make([]string, 0, 9+len(cfg.cmd))
 	args = append(args,
 		"sh", "-c", daemonStartScript, "_",
 		cfg.logPath,
 		cfg.pidPath,
-		self,
 		rmcfg,
-		fold,
 		cfg.readyPattern,
 		strconv.Itoa(cfg.maxPolls),
 		cfg.pollSleep,
 	)
 	return append(args, cfg.cmd...)
-}
-
-func buildDaemonWaitArgs(cfg daemonConfig) []string {
-	args := make([]string, 0, 8+len(cfg.readyCmd))
-	args = append(args,
-		"sh", "-c", daemonWaitScript, "_",
-		cfg.logPath,
-		cfg.pidPath,
-		cfg.readySocket,
-		strconv.Itoa(cfg.maxPolls),
-		cfg.pollSleep,
-	)
-	return append(args, cfg.readyCmd...)
 }
 
 func buildDaemonStopArgs(pidFile, sig string, maxPolls int, pollSleep string) []string {
@@ -306,12 +209,6 @@ func buildDaemonStopArgs(pidFile, sig string, maxPolls int, pollSleep string) []
 		strconv.Itoa(maxPolls),
 		pollSleep,
 	}
-}
-
-func buildEnsurePkgArgs(pkg string, checkBins ...string) []string {
-	args := make([]string, 0, 4+len(checkBins))
-	args = append(args, "sh", "-c", ensurePkgScript, "_", pkg)
-	return append(args, checkBins...)
 }
 
 // sanitizeName converts s into a safe lowercase filename segment containing

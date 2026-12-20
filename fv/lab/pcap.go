@@ -21,37 +21,17 @@ var captureCounter uint64
 
 const defaultCaptureSnapLen = 65535
 
-// CaptureOption configures a PacketCapture started on a Node.
-type CaptureOption func(*captureConfig)
-
-type captureConfig struct {
-	iface         string
-	bpfFilter     string
-	saveDir       string
-	saveOnFailure bool
-}
-
-// WithInterface specifies the network interface to capture on (defaults to "any").
-func WithInterface(iface string) CaptureOption {
-	return func(c *captureConfig) {
-		c.iface = iface
-	}
-}
-
-// WithBPFFilter sets a capture filter expression translated into a darkoob
-// transform.filter stage (e.g. "udp port 51820", "icmp", "udp", "tcp", "host 10.100.0.1").
-func WithBPFFilter(filter string) CaptureOption {
-	return func(c *captureConfig) {
-		c.bpfFilter = filter
-	}
-}
-
-// WithSaveOnFailure automatically writes the .pcap file to dir when the test fails.
-func WithSaveOnFailure(dir string) CaptureOption {
-	return func(c *captureConfig) {
-		c.saveDir = dir
-		c.saveOnFailure = true
-	}
+// CaptureConfig configures a PacketCapture started on a Node.
+// Zero values capture all traffic on interface "any".
+type CaptureConfig struct {
+	// Interface to capture on (defaults to "any").
+	Interface string
+	// BPFFilter sets a capture filter expression translated into a darkoob
+	// transform.filter stage (e.g. "udp port 51820", "icmp", "udp", "tcp", "host 10.100.0.1").
+	BPFFilter string
+	// SaveOnFailure, when non-empty, writes the .pcap file to this directory
+	// automatically if the test fails.
+	SaveOnFailure string
 }
 
 // PacketCapture represents an active or completed darkoob capture on a Node.
@@ -63,7 +43,7 @@ type PacketCapture struct {
 
 // StartCapture copies darkoob into the Node, runs a Starlark afpacket -> [filter] -> pcap
 // pipeline on the target interface, and waits until the AF_PACKET socket is active.
-func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*PacketCapture, error) {
+func (n *Node) StartCapture(ctx context.Context, cfg CaptureConfig) (*PacketCapture, error) {
 	if n.t != nil {
 		n.t.Helper()
 	}
@@ -73,11 +53,8 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 		return nil, err
 	}
 
-	cfg := &captureConfig{
-		iface: "any",
-	}
-	for _, opt := range opts {
-		opt(cfg)
+	if cfg.Interface == "" {
+		cfg.Interface = "any"
 	}
 
 	id := atomic.AddUint64(&captureCounter, 1)
@@ -113,15 +90,17 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 		daemon:        d,
 	}
 
-	if cfg.saveOnFailure {
+	if cfg.SaveOnFailure != "" {
+		saveDir := cfg.SaveOnFailure
+		iface := cfg.Interface
 		n.onCleanup(func(cleanupCtx context.Context) {
 			_ = cap.Stop(cleanupCtx)
 			if n.t == nil || !n.t.Failed() {
 				return
 			}
 			fileName := fmt.Sprintf("%s-%s-%s-%d.pcap",
-				sanitizeName(n.t.Name()), sanitizeName(n.Name), sanitizeName(cfg.iface), id)
-			destPath := filepath.Join(cfg.saveDir, fileName)
+				sanitizeName(n.t.Name()), sanitizeName(n.Name), sanitizeName(iface), id)
+			destPath := filepath.Join(saveDir, fileName)
 			if err := cap.SaveToFile(cleanupCtx, destPath); err != nil {
 				n.t.Logf("warning: failed to save pcap for %s: %v", n.Name, err)
 			} else {
@@ -133,15 +112,19 @@ func (n *Node) StartCapture(ctx context.Context, opts ...CaptureOption) (*Packet
 	return cap, nil
 }
 
-func buildCaptureStarlarkConfig(cfg *captureConfig, pcapPath string) (string, error) {
-	rules, err := parseFilterRules(cfg.bpfFilter)
+func buildCaptureStarlarkConfig(cfg CaptureConfig, pcapPath string) (string, error) {
+	iface := cfg.Interface
+	if iface == "" {
+		iface = "any"
+	}
+	rules, err := parseFilterRules(cfg.BPFFilter)
 	if err != nil {
 		return "", err
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "src = io.afpacket(\"src\", iface = %s, snaplen = %d)\n",
-		strconv.Quote(cfg.iface), defaultCaptureSnapLen)
+		strconv.Quote(iface), defaultCaptureSnapLen)
 	fmt.Fprintf(&b, "out = io.pcap(\"out\", path = %s, snaplen = %d, link_type = \"raw\", sync = True)\n",
 		strconv.Quote(pcapPath), defaultCaptureSnapLen)
 
