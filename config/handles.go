@@ -205,6 +205,14 @@ func unpackEndpoint(v starlark.Value) (*endpointHandle, error) {
 }
 
 func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
+	return unpackDurationBound(name, v, false)
+}
+
+func unpackNonNegDuration(name string, v starlark.Value) (time.Duration, error) {
+	return unpackDurationBound(name, v, true)
+}
+
+func unpackDurationBound(name string, v starlark.Value, allowZero bool) (time.Duration, error) {
 	const maxSec = math.MaxInt64 / int64(time.Second)
 	switch x := v.(type) {
 	case starlark.String:
@@ -212,20 +220,23 @@ func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s: invalid duration %q: %w", name, string(x), err)
 		}
-		if d <= 0 {
+		if d < 0 || (!allowZero && d == 0) {
 			return 0, fmt.Errorf("%s must be positive, got %v", name, d)
 		}
 		return d, nil
 	case starlark.Int:
 		n, ok := x.Int64()
-		if !ok || n <= 0 || n > maxSec {
-			return 0, fmt.Errorf("%s out of range (1..%d seconds), got %s", name, maxSec, x.String())
+		if !ok || n < 0 || (!allowZero && n == 0) || n > maxSec {
+			return 0, fmt.Errorf("%s out of range, got %s", name, x.String())
 		}
 		return time.Duration(n) * time.Second, nil
 	case starlark.Float:
 		f := float64(x)
-		if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f > float64(maxSec) {
+		if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || (!allowZero && f == 0) || f > float64(maxSec) {
 			return 0, fmt.Errorf("%s: invalid duration %v", name, f)
+		}
+		if f == 0 {
+			return 0, nil
 		}
 		d := time.Duration(f * float64(time.Second))
 		if d <= 0 {
@@ -234,6 +245,17 @@ func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
 		return d, nil
 	default:
 		return 0, fmt.Errorf("%s must be a duration string or seconds, got %s", name, v.Type())
+	}
+}
+
+func unpackFloat(name string, v starlark.Value) (float64, error) {
+	switch x := v.(type) {
+	case starlark.Float:
+		return float64(x), nil
+	case starlark.Int:
+		return float64(x.Float()), nil
+	default:
+		return 0, fmt.Errorf("%s must be a number, got %s", name, v.Type())
 	}
 }
 

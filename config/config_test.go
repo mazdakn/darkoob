@@ -1145,3 +1145,53 @@ chain("c", input = edge, transforms = [rl])
 		t.Fatal("expected error when neither max_packets nor max_bytes is set")
 	}
 }
+
+func TestLoadImpairFaultInjector(t *testing.T) {
+	script := `
+edge  = io.udp_server("edge", listen = "127.0.0.1:0")
+chaos = transform.impair("chaos", corrupt_rate = 1.0, delay = "5ms", jitter = "0s", seed = 42)
+ec    = transform.echo("ec")
+chain("main", input = edge, transforms = [chaos, ec], output = edge.reply)
+`
+	res, err := config.Load("impair.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	_, _ = c.WriteToUDPAddrPort([]byte("clean-payload"), srv.Addr())
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 64)
+	n, _, err := c.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(buf[:n]) == "clean-payload" {
+		t.Fatal("expected corrupt_rate=1.0 to mutate payload")
+	}
+
+	// Out-of-range drop_rate rejected statically.
+	if err := config.Validate("bad_impair.star", `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+ch = transform.impair("ch", drop_rate = 1.5)
+chain("c", input = edge, transforms = [ch])
+`, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error for drop_rate > 1")
+	}
+}
