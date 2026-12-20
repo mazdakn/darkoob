@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -69,7 +71,10 @@ type Filter struct {
 	trace         bool
 }
 
-var _ module.Transformer = (*Filter)(nil)
+var (
+	_ module.Transformer     = (*Filter)(nil)
+	_ module.MetricsReporter = (*Filter)(nil)
+)
 
 // New creates an immutable Filter with the given configuration. Rules are
 // stably sorted by ascending Order. Zero values default to name "filter" and a
@@ -107,6 +112,43 @@ func (f *Filter) Rules() []*Rule {
 		return nil
 	}
 	return slices.Clone(f.rules)
+}
+
+// Metrics implements module.MetricsReporter, exposing per-rule packet and byte
+// match counters.
+func (f *Filter) Metrics() []module.Metric {
+	if len(f.rules) == 0 {
+		return nil
+	}
+	out := make([]module.Metric, 0, len(f.rules)*2)
+	for i, r := range f.rules {
+		ruleName := r.name
+		if ruleName == "" {
+			ruleName = "#" + strconv.Itoa(i)
+		}
+		labels := map[string]string{
+			"filter": f.name,
+			"rule":   ruleName,
+			"action": strings.ToLower(r.action.String()),
+		}
+		out = append(out,
+			module.Metric{
+				Name:   "darkoob_filter_rule_packets_total",
+				Help:   "Total packets matched by a filter rule.",
+				Type:   "counter",
+				Labels: labels,
+				Value:  float64(r.PacketCount()),
+			},
+			module.Metric{
+				Name:   "darkoob_filter_rule_bytes_total",
+				Help:   "Total bytes matched by a filter rule.",
+				Type:   "counter",
+				Labels: labels,
+				Value:  float64(r.ByteCount()),
+			},
+		)
+	}
+	return out
 }
 
 // Evaluate inspects pkt against every rule in ascending Order until a rule

@@ -20,6 +20,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/logutil"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -48,16 +49,21 @@ type LoadConfig struct {
 	// LogLevel, when non-empty, overrides any engine(log_level = ...) configured
 	// by the script.
 	LogLevel string
+	// MetricsAddr, when non-empty, overrides any engine(metrics_addr = ...)
+	// configured by the script.
+	MetricsAddr string
 }
 
 // Result holds the built Engine along with its instantiated reachable I/O
-// modules, optional flow Table, and structured logger.
+// modules, optional flow Table, structured logger, and optional metrics
+// listen address.
 type Result struct {
-	Engine *engine.Engine
-	Flows  *flow.Table
-	IO     map[string]any
-	Logger *slog.Logger
-	Chains int
+	Engine      *engine.Engine
+	Flows       *flow.Table
+	IO          map[string]any
+	Logger      *slog.Logger
+	Chains      int
+	MetricsAddr string
 }
 
 // Close stops the Engine (if running) and closes every wired module and the
@@ -165,6 +171,7 @@ type scriptEnv struct {
 
 	defaultBufSize int
 	logLevel       string
+	metricsAddr    string
 
 	flowsEnabled bool
 	flowCfg      *flow.TableConfig
@@ -265,6 +272,12 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 			return nil, fmt.Errorf("validate %s: %w", filename, err)
 		}
 		env.logLevel = strings.ToLower(cfg.LogLevel)
+	}
+	if cfg.MetricsAddr != "" {
+		if err := netutil.ValidateHostPort(cfg.MetricsAddr, true, true); err != nil {
+			return nil, fmt.Errorf("validate %s: metrics_addr: %w", filename, err)
+		}
+		env.metricsAddr = cfg.MetricsAddr
 	}
 
 	if err := env.validate(); err != nil {
@@ -684,11 +697,12 @@ func (b *buildState) run() (*Result, error) {
 	}
 
 	return &Result{
-		Engine: eng,
-		Flows:  b.flows,
-		IO:     b.ioInsts,
-		Logger: b.logger,
-		Chains: len(reach.chains),
+		Engine:      eng,
+		Flows:       b.flows,
+		IO:          b.ioInsts,
+		Logger:      b.logger,
+		Chains:      len(reach.chains),
+		MetricsAddr: b.env.metricsAddr,
 	}, nil
 }
 

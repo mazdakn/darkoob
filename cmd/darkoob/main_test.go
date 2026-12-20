@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/io/udpserver"
 )
 
 func TestVersionCmd(t *testing.T) {
@@ -377,5 +383,161 @@ func TestCatBindFailurePreservesExistingOutputFile(t *testing.T) {
 	}
 	if string(got) != "preserve-me" {
 		t.Fatalf("existing file was modified on bind failure: got %q", got)
+	}
+}
+
+func TestGraphCmd(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pipeline.star")
+	if err := os.WriteFile(cfgPath, []byte(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.echo("ec", prefix = "re:")
+chain("main", input = srv, transforms = [tx], output = srv.reply)
+`), 0o600); err != nil {
+		t.Fatalf("write pipeline.star: %v", err)
+	}
+
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"graph", cfgPath})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("graph mermaid: %v", err)
+	}
+	if !strings.Contains(out.String(), "flowchart LR") || !strings.Contains(out.String(), "chain: main [ec]") {
+		t.Fatalf("unexpected mermaid output:\n%s", out.String())
+	}
+
+	out.Reset()
+	dotCmd := newRootCmd()
+	dotCmd.SetOut(&out)
+	dotCmd.SetArgs([]string{"graph", "-c", cfgPath, "--format", "dot"})
+	if err := dotCmd.Execute(); err != nil {
+		t.Fatalf("graph dot: %v", err)
+	}
+	if !strings.Contains(out.String(), "digraph darkoob") {
+		t.Fatalf("unexpected dot output:\n%s", out.String())
+	}
+
+	badCmd := newRootCmd()
+	badCmd.SetErr(&bytes.Buffer{})
+	badCmd.SetArgs([]string{"graph", cfgPath, "--format", "invalid"})
+	if err := badCmd.Execute(); err == nil {
+		t.Fatal("expected error for invalid graph format")
+	}
+}
+
+func TestRunConfigReloadAndMetrics(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "reload.star")
+
+	writeEchoCfg := func(prefix string) {
+		t.Helper()
+		src := fmt.Sprintf(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.echo("ec", prefix = %q)
+chain("main", input = srv, transforms = [tx], output = srv.reply)
+`, prefix)
+		if err := os.WriteFile(cfgPath, []byte(src), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+	}
+
+	writeEchoCfg("v1:")
+
+	type startInfo struct {
+		udpAddr     string
+		metricsAddr string
+	}
+	started := make(chan startInfo, 4)
+	reloadCh := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runConfigFileWithReload(ctx, runConfig{
+			configPath:  cfgPath,
+			metricsAddr: "127.0.0.1:0",
+			logLevel:    "error",
+			logLevelSet: true,
+		}, reloadCh, func(res *config.Result, metricsAddr string) {
+			srv := res.IO["edge"].(*udpserver.Server)
+			started <- startInfo{udpAddr: srv.Addr().String(), metricsAddr: metricsAddr}
+		})
+	}()
+
+	var s1 startInfo
+	select {
+	case s1 = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial pipeline start")
+	}
+
+	probeEcho := func(addr, msg string) string {
+		t.Helper()
+		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("ListenUDP: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		dst, _ := net.ResolveUDPAddr("udp", addr)
+		_, _ = c.WriteToUDP([]byte(msg), dst)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 128)
+		n, _, err := c.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("read echo from %s: %v", addr, err)
+		}
+		return string(buf[:n])
+	}
+
+	if got := probeEcho(s1.udpAddr, "hi"); got != "v1:hi" {
+		t.Fatalf("v1 reply = %q; want v1:hi", got)
+	}
+
+	// Verify /metrics is live on the bound admin port.
+	resp, err := http.Get("http://" + s1.metricsAddr + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	metricsBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(metricsBody), `darkoob_chain_packets_in_total{chain="main"} 1`) {
+		t.Fatalf("unexpected /metrics response (%d):\n%s", resp.StatusCode, metricsBody)
+	}
+
+	// Invalid config on reload must be rejected while keeping v1 running.
+	if err := os.WriteFile(cfgPath, []byte(`this is not valid starlark ((`), 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	reloadCh <- struct{}{}
+	time.Sleep(40 * time.Millisecond)
+	if got := probeEcho(s1.udpAddr, "still-v1"); got != "v1:still-v1" {
+		t.Fatalf("post-failed-reload reply = %q; want v1:still-v1", got)
+	}
+
+	// Valid updated config triggers a clean reload to v2.
+	writeEchoCfg("v2:")
+	reloadCh <- struct{}{}
+
+	var s2 startInfo
+	select {
+	case s2 = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reloaded pipeline start")
+	}
+	if got := probeEcho(s2.udpAddr, "hi"); got != "v2:hi" {
+		t.Fatalf("v2 reply = %q; want v2:hi", got)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runConfigFileWithReload returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for shutdown")
 	}
 }

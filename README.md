@@ -119,8 +119,9 @@ make build
 ```
 
 Commands:
-- `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`)
+- `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`, `--metrics-addr`; supports `SIGHUP` config reload)
 - `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
+- `darkoob graph` — render a Starlark pipeline topology as a Mermaid (`--format mermaid`) or Graphviz DOT (`--format dot`) diagram
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
 - `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
 - `darkoob cat` — listen for UDP packets and write payloads to stdout or a file (`--listen`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
@@ -128,9 +129,11 @@ Commands:
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
 
-Flags (`darkoob run`, `darkoob validate`):
+Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 - `-c, --config` — path to a Starlark pipeline configuration script (or pass as positional arg)
 - `--var` — config script variable in `key=value` form (repeatable)
+- `--metrics-addr` (`run` only) — HTTP address serving Prometheus `/metrics`, JSON `/debug/flows`, and `/healthz` (also configurable via `engine(metrics_addr = "127.0.0.1:9100")`)
+- `-f, --format` (`graph` only) — diagram output format (`mermaid` or `dot`, default `mermaid`)
 
 Flags (`darkoob proxy`):
 - `-l, --listen` — local UDP listen address (default `127.0.0.1:9000`)

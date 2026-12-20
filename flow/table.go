@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -509,6 +510,73 @@ func (t *Table) Stats() Stats {
 		Denied:   t.denied.Load(),
 		Rejected: t.rejected.Load(),
 	}
+}
+
+// FlowSnapshot is a read-only point-in-time view of an active Flow suitable
+// for JSON/admin inspection.
+type FlowSnapshot struct {
+	ID         ID             `json:"id"`
+	Proto      string         `json:"proto"`
+	Src        string         `json:"src"`
+	Dst        string         `json:"dst"`
+	ReplySrc   string         `json:"reply_src"`
+	ReplyDst   string         `json:"reply_dst"`
+	State      string         `json:"state"`
+	FwdPackets uint64         `json:"fwd_packets"`
+	FwdBytes   uint64         `json:"fwd_bytes"`
+	RevPackets uint64         `json:"rev_packets"`
+	RevBytes   uint64         `json:"rev_bytes"`
+	CreatedAt  time.Time      `json:"created_at"`
+	LastSeen   time.Time      `json:"last_seen"`
+	Meta       map[string]any `json:"meta,omitempty"`
+}
+
+// Snapshot returns up to limit active flows sorted by ascending Flow ID.
+// If limit <= 0, all active flows are returned.
+func (t *Table) Snapshot(limit int) []FlowSnapshot {
+	if t == nil {
+		return nil
+	}
+	var flows []*Flow
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.RLock()
+		for _, entry := range s.entries {
+			if entry.dir != DirForward || entry.flow.State() == StateClosed {
+				continue
+			}
+			flows = append(flows, entry.flow)
+		}
+		s.mu.RUnlock()
+	}
+	slices.SortFunc(flows, func(a, b *Flow) int {
+		return cmp.Compare(a.id, b.id)
+	})
+	if limit > 0 && len(flows) > limit {
+		flows = flows[:limit]
+	}
+	out := make([]FlowSnapshot, 0, len(flows))
+	for _, f := range flows {
+		orig := f.OrigTuple()
+		reply := f.ReplyTuple()
+		out = append(out, FlowSnapshot{
+			ID:         f.ID(),
+			Proto:      orig.Proto.String(),
+			Src:        orig.Src.String(),
+			Dst:        orig.Dst.String(),
+			ReplySrc:   reply.Src.String(),
+			ReplyDst:   reply.Dst.String(),
+			State:      f.State().String(),
+			FwdPackets: f.FwdPackets(),
+			FwdBytes:   f.FwdBytes(),
+			RevPackets: f.RevPackets(),
+			RevBytes:   f.RevBytes(),
+			CreatedAt:  f.CreatedAt(),
+			LastSeen:   f.LastSeen(),
+			Meta:       f.Meta(),
+		})
+	}
+	return out
 }
 
 // IsClosed reports whether Close has been called on the table.

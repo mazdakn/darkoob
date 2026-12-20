@@ -42,6 +42,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(
 		newRunCmd(&logLevel),
 		newValidateCmd(&logLevel),
+		newGraphCmd(&logLevel),
 		newProxyCmd(&logLevel),
 		newEchoCmd(&logLevel),
 		newCatCmd(&logLevel),

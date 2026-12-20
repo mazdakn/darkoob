@@ -1,0 +1,139 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/internal/admin"
+	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/transform/filter"
+)
+
+func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:40000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}
+	f, _, _, err := tbl.Track(context.Background(), tup, 42, []byte("dns"))
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	f.SetMeta("tier", "gold")
+
+	dropRule, err := filter.NewRule(filter.RuleConfig{
+		Name:    "drop-bad",
+		Protos:  []proto.Proto{proto.UDP},
+		Payload: "bad",
+		Action:  filter.Drop,
+	})
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+	flt, err := filter.New(filter.Config{
+		Name:          "ingress",
+		DefaultAction: filter.Accept,
+		Rules:         []*filter.Rule{dropRule},
+	})
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
+
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "main",
+		Transformers: []module.Transformer{flt},
+	})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	_ = ch.Write(context.Background(), &packet.Packet{Proto: proto.UDP, Payload: []byte("bad"), Size: 3})
+	_ = ch.Write(context.Background(), &packet.Packet{Proto: proto.UDP, Payload: []byte("ok"), Size: 2})
+
+	eng := engine.New(engine.Config{Flows: tbl})
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+
+	srv, err := admin.Start("127.0.0.1:0", eng, nil)
+	if err != nil {
+		t.Fatalf("admin.Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	base := "http://" + srv.Addr()
+
+	// /healthz
+	resp, err := http.Get(base + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
+		t.Fatalf("/healthz = (%d, %q); want (200, ok)", resp.StatusCode, body)
+	}
+
+	// /metrics
+	resp, err = http.Get(base + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics status = %d; want 200", resp.StatusCode)
+	}
+	metricsText := string(body)
+	for _, want := range []string{
+		`darkoob_chain_packets_in_total{chain="main"} 2`,
+		`darkoob_chain_packets_dropped_total{chain="main"} 1`,
+		`darkoob_chain_packets_out_total{chain="main"} 1`,
+		`darkoob_flows_active 1`,
+		`darkoob_filter_rule_packets_total{action="drop",filter="ingress",rule="drop-bad"} 1`,
+		`darkoob_filter_rule_bytes_total{action="drop",filter="ingress",rule="drop-bad"} 3`,
+	} {
+		if !strings.Contains(metricsText, want) {
+			t.Errorf("metrics missing %q:\n%s", want, metricsText)
+		}
+	}
+
+	// /debug/flows
+	resp, err = http.Get(base + "/debug/flows?limit=10")
+	if err != nil {
+		t.Fatalf("GET /debug/flows: %v", err)
+	}
+	var snaps []flow.FlowSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snaps); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode /debug/flows: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(snaps) != 1 || snaps[0].Proto != "udp" || snaps[0].Meta["tier"] != "gold" {
+		t.Fatalf("unexpected flows snapshot: %+v", snaps)
+	}
+
+	// Invalid limit returns 400.
+	resp, err = http.Get(base + "/debug/flows?limit=nope")
+	if err != nil {
+		t.Fatalf("GET /debug/flows bad limit: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad limit status = %d; want 400", resp.StatusCode)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/mazdakn/darkoob/flow"
 	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
 	"github.com/mazdakn/darkoob/internal/logutil"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
@@ -173,10 +174,11 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 }
 
 func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var bufVal, levelVal starlark.Value
+	var bufVal, levelVal, metricsVal starlark.Value
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"default_buffer_size?", &bufVal,
 		"log_level?", &levelVal,
+		"metrics_addr?", &metricsVal,
 	); err != nil {
 		return nil, err
 	}
@@ -193,6 +195,19 @@ func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args
 			return nil, fmt.Errorf("engine: %w", err)
 		}
 		e.logLevel = level
+	}
+	if isSet(metricsVal) {
+		s, ok := metricsVal.(starlark.String)
+		if !ok {
+			return nil, fmt.Errorf("engine: metrics_addr must be a string, got %s", metricsVal.Type())
+		}
+		addr := string(s)
+		if addr != "" {
+			if err := netutil.ValidateHostPort(addr, true, true); err != nil {
+				return nil, fmt.Errorf("engine: metrics_addr: %w", err)
+			}
+		}
+		e.metricsAddr = addr
 	}
 	return starlark.None, nil
 }

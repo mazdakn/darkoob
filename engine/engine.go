@@ -252,7 +252,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	bindings := slices.Clone(e.bindings)
 	fanIns := slices.Clone(e.fanIns)
 
-	fanOutLayers, closers, err := inspectGraph(chains, bindings, fanIns, false)
+	fanOutLayers, closers, _, err := inspectGraph(chains, bindings, fanIns, false)
 	if err != nil {
 		e.mu.Unlock()
 		return err
@@ -438,7 +438,7 @@ func (e *Engine) Close() error {
 	fanIns := slices.Clone(e.fanIns)
 	e.mu.Unlock()
 
-	_, closers, _ := inspectGraph(chains, bindings, fanIns, true)
+	_, closers, _, _ := inspectGraph(chains, bindings, fanIns, true)
 	var firstErr error
 	for _, c := range closers {
 		if err := c.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
@@ -466,7 +466,7 @@ func (e *Engine) Stats() Stats {
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
 	}
-	fanOutLayers, _, _ := inspectGraph(chains, nil, nil, true)
+	fanOutLayers, _, _, _ := inspectGraph(chains, nil, nil, true)
 	for _, layer := range fanOutLayers {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
@@ -477,6 +477,64 @@ func (e *Engine) Stats() Stats {
 		stats.Flows = &fs
 	}
 	return stats
+}
+
+// Metrics collects point-in-time Prometheus/OpenMetrics samples across all
+// Chains, FanOuts, the optional flow Table, and any reachable module
+// implementing module.MetricsReporter.
+func (e *Engine) Metrics() []module.Metric {
+	e.mu.Lock()
+	chains := maps.Clone(e.chains)
+	bindings := slices.Clone(e.bindings)
+	fanIns := slices.Clone(e.fanIns)
+	e.mu.Unlock()
+
+	fanOutLayers, _, reporters, _ := inspectGraph(chains, bindings, fanIns, true)
+
+	var out []module.Metric
+	for _, name := range slices.Sorted(maps.Keys(chains)) {
+		cs := chains[name].Stats()
+		lbl := map[string]string{"chain": name}
+		out = append(out,
+			module.Metric{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsIn)},
+			module.Metric{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsOut)},
+			module.Metric{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsDropped)},
+			module.Metric{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.Errors)},
+		)
+	}
+
+	fanOuts := make(map[string]FanOutStats)
+	for _, layer := range fanOutLayers {
+		for _, fo := range layer {
+			fanOuts[fo.Name()] = fo.Stats()
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(fanOuts)) {
+		fs := fanOuts[name]
+		lbl := map[string]string{"fanout": name}
+		out = append(out,
+			module.Metric{Name: "darkoob_fanout_packets_in_total", Help: "Total packets entering a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.PacketsIn)},
+			module.Metric{Name: "darkoob_fanout_dispatched_total", Help: "Total branch dispatches from a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dispatched)},
+			module.Metric{Name: "darkoob_fanout_dropped_total", Help: "Total packets dropped by a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dropped)},
+			module.Metric{Name: "darkoob_fanout_errors_total", Help: "Total branch write errors in a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Errors)},
+		)
+	}
+
+	if e.flows != nil {
+		fs := e.flows.Stats()
+		out = append(out,
+			module.Metric{Name: "darkoob_flows_active", Help: "Current number of active tracked flows.", Type: "gauge", Value: float64(fs.Active)},
+			module.Metric{Name: "darkoob_flows_created_total", Help: "Total flows created.", Type: "counter", Value: float64(fs.Created)},
+			module.Metric{Name: "darkoob_flows_expired_total", Help: "Total flows expired or removed.", Type: "counter", Value: float64(fs.Expired)},
+			module.Metric{Name: "darkoob_flows_denied_total", Help: "Total prospective flows denied by on_create hooks.", Type: "counter", Value: float64(fs.Denied)},
+			module.Metric{Name: "darkoob_flows_rejected_total", Help: "Total prospective flows rejected due to max_flows capacity.", Type: "counter", Value: float64(fs.Rejected)},
+		)
+	}
+
+	for _, rep := range reporters {
+		out = append(out, rep.Metrics()...)
+	}
+	return out
 }
 
 func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Packet) bool {
@@ -528,34 +586,39 @@ func (e *Engine) handleError(stage string, err error) {
 
 // inspectGraph walks the registered pipeline DAG once to detect cycles, group
 // reachable FanOuts by maximum depth (shallowest first for safe ordered
-// teardown), and collect a deduplicated list of io.Closer modules.
-func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, error) {
+// teardown), and collect deduplicated io.Closer and module.MetricsReporter
+// instances.
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []module.MetricsReporter, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
-	seenCloser := make(map[any]bool)
+	seen := make(map[any]bool)
 	var closers []io.Closer
+	var reporters []module.MetricsReporter
 
-	addCloser := func(v any) {
+	inspectModule := func(v any) {
 		if v == nil {
 			return
 		}
 		if reflect.TypeOf(v).Comparable() {
-			if seenCloser[v] {
+			if seen[v] {
 				return
 			}
-			seenCloser[v] = true
+			seen[v] = true
 		}
 		if c, ok := v.(io.Closer); ok {
 			closers = append(closers, c)
 		}
+		if r, ok := v.(module.MetricsReporter); ok {
+			reporters = append(reporters, r)
+		}
 	}
 
 	for _, b := range bindings {
-		addCloser(b.input)
+		inspectModule(b.input)
 	}
 	for _, fi := range fanIns {
 		for _, in := range fi.inputs {
-			addCloser(in)
+			inspectModule(in)
 		}
 	}
 
@@ -577,7 +640,7 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 			defer delete(visiting, out)
 		}
 
-		addCloser(out)
+		inspectModule(out)
 
 		switch v := out.(type) {
 		case *Chain:
@@ -586,7 +649,7 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 			}
 			depthByChain[v] = depth
 			for _, t := range v.transformers {
-				addCloser(t)
+				inspectModule(t)
 			}
 			return walk(v.output, depth)
 		case *FanOut:
@@ -605,12 +668,12 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 
 	for _, name := range slices.Sorted(maps.Keys(chains)) {
 		if err := walk(chains[name], 0); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
 	if len(depthByFO) == 0 {
-		return nil, closers, nil
+		return nil, closers, reporters, nil
 	}
 
 	maxDepth := 0
@@ -623,5 +686,5 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 	for fo, d := range depthByFO {
 		layers[d] = append(layers[d], fo)
 	}
-	return layers, closers, nil
+	return layers, closers, reporters, nil
 }

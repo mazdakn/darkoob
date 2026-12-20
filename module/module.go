@@ -98,3 +98,19 @@ type OutputPorts interface {
 type StatusReporter interface {
 	Status() (msg string, attrs []slog.Attr)
 }
+
+// Metric represents a single Prometheus/OpenMetrics sample exposed by a
+// pipeline module.
+type Metric struct {
+	Name   string
+	Help   string
+	Type   string // "counter" or "gauge"
+	Labels map[string]string
+	Value  float64
+}
+
+// MetricsReporter is an optional interface implemented by modules that expose
+// custom metrics (such as per-rule filter counters).
+type MetricsReporter interface {
+	Metrics() []Metric
+}

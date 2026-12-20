@@ -1,0 +1,193 @@
+// Package admin provides a lightweight HTTP observability server exposing
+// Prometheus/OpenMetrics counters (/metrics), active flow snapshots
+// (/debug/flows), and liveness checks (/healthz) for a running engine.Engine.
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/module"
+)
+
+const (
+	defaultFlowsLimit = 1000
+	maxFlowsLimit     = 100_000
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 2 * time.Second
+)
+
+// Server serves /metrics, /debug/flows, and /healthz for an Engine.
+type Server struct {
+	eng    *engine.Engine
+	logger *slog.Logger
+	ln     net.Listener
+	srv    *http.Server
+	done   chan struct{}
+	once   sync.Once
+}
+
+// Start binds an HTTP listener on addr and begins serving /metrics,
+// /debug/flows, and /healthz in a background goroutine. Call Close to shut it
+// down cleanly.
+func Start(addr string, eng *engine.Engine, logger *slog.Logger) (*Server, error) {
+	if addr == "" {
+		return nil, fmt.Errorf("admin listen address must not be empty")
+	}
+	if eng == nil {
+		return nil, fmt.Errorf("admin server requires a non-nil engine")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("admin listen %q: %w", addr, err)
+	}
+
+	s := &Server{
+		eng:    eng,
+		logger: logger,
+		ln:     ln,
+		done:   make(chan struct{}),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	mux.HandleFunc("GET /debug/flows", s.handleFlows)
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+
+	s.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	go func() {
+		defer close(s.done)
+		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Error("admin server error", "addr", ln.Addr().String(), "err", err)
+		}
+	}()
+
+	return s, nil
+}
+
+// Addr returns the bound listener address.
+func (s *Server) Addr() string {
+	return s.ln.Addr().String()
+}
+
+// Close gracefully shuts down the HTTP server. Safe to call multiple times.
+func (s *Server) Close() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	s.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		err = s.srv.Shutdown(ctx)
+		<-s.done
+	})
+	return err
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = w.Write([]byte(FormatPrometheus(s.eng.Metrics())))
+}
+
+func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
+	limit := defaultFlowsLimit
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			http.Error(w, "invalid limit parameter", http.StatusBadRequest)
+			return
+		}
+		if n > maxFlowsLimit {
+			n = maxFlowsLimit
+		}
+		limit = n
+	}
+
+	var snaps []flow.FlowSnapshot
+	if tbl := s.eng.FlowTable(); tbl != nil {
+		snaps = tbl.Snapshot(limit)
+	}
+	if snaps == nil {
+		snaps = []flow.FlowSnapshot{}
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(snaps)
+}
+
+// FormatPrometheus renders metrics in standard Prometheus text exposition
+// format, grouping samples by metric family name in sorted order.
+func FormatPrometheus(metrics []module.Metric) string {
+	if len(metrics) == 0 {
+		return ""
+	}
+	byName := make(map[string][]module.Metric)
+	for _, m := range metrics {
+		byName[m.Name] = append(byName[m.Name], m)
+	}
+
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		family := byName[name]
+		if family[0].Help != "" {
+			fmt.Fprintf(&b, "# HELP %s %s\n", name, family[0].Help)
+		}
+		if family[0].Type != "" {
+			fmt.Fprintf(&b, "# TYPE %s %s\n", name, family[0].Type)
+		}
+		for _, m := range family {
+			b.WriteString(name)
+			if len(m.Labels) > 0 {
+				b.WriteByte('{')
+				for i, k := range slices.Sorted(maps.Keys(m.Labels)) {
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteString(k)
+					b.WriteString(`="`)
+					b.WriteString(escapeLabelValue(m.Labels[k]))
+					b.WriteByte('"')
+				}
+				b.WriteByte('}')
+			}
+			b.WriteByte(' ')
+			b.WriteString(strconv.FormatFloat(m.Value, 'g', -1, 64))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func escapeLabelValue(v string) string {
+	r := strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
+	return r.Replace(v)
+}
