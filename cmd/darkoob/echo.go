@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -38,7 +38,7 @@ func newEchoCmd(logLevel *string) *cobra.Command {
 }
 
 func runEcho(ctx context.Context, cfg echoConfig) error {
-	logger, err := config.NewLogger(cfg.logLevel)
+	logger, err := logutil.New(cfg.logLevel)
 	if err != nil {
 		return err
 	}

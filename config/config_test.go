@@ -52,7 +52,7 @@ flt = transform.filter(
     ],
 )
 
-fwd = fanout("fwd_tap", mode = "broadcast", backpressure = "drop_newest", branches = [up, tap])
+fwd = fanout("fwd_tap", backpressure = "drop_newest", branches = [up, tap])
 
 chain("forward", input = edge, transforms = [flt], output = fwd)
 chain("reverse", input = up.reply, output = edge.reply)
@@ -134,7 +134,6 @@ up_b = io.udp_client("up_b", remote = %q, bidirectional = True)
 
 dispatch = fanout(
     "dispatch",
-    mode = "route",
     routes = [
         route(to = up_a, name = "alpha", payload = "^alpha:"),
     ],
@@ -142,7 +141,7 @@ dispatch = fanout(
 )
 
 chain("forward", input = edge, output = dispatch)
-chain("reverse", inputs = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
+chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
 `, addrA, addrB)
 
 	res, err := config.Load("route.star", script, config.LoadConfig{})

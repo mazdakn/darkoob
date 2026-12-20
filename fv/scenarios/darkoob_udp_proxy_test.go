@@ -86,7 +86,7 @@ flt = transform.filter(
     ],
 )
 
-fwd = fanout("fwd_tap", mode = "broadcast", branches = [up, tap])
+fwd = fanout("fwd_tap", branches = [up, tap])
 
 chain("forward", input = edge, transforms = [flt], output = fwd)
 chain("reverse", input = up.reply, output = edge.reply)

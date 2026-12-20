@@ -13,9 +13,8 @@ import (
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/starutil"
-	"github.com/mazdakn/darkoob/io/wireguard"
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 type endpointKind string
@@ -110,9 +109,9 @@ func (e *endpointHandle) portMethod(_ *starlark.Thread, _ *starlark.Builtin, arg
 	return &endpointHandle{module: e.module, port: portName, kind: kindIO}, nil
 }
 
-// transformHandle represents a named transformer in Starlark scripts.
+// transformHandle wraps a compiled module.Transformer in Starlark scripts.
 type transformHandle struct {
-	name string
+	tx module.Transformer
 }
 
 var (
@@ -120,15 +119,15 @@ var (
 	_ starlark.Comparable = (*transformHandle)(nil)
 )
 
-func (t *transformHandle) String() string        { return t.name }
+func (t *transformHandle) String() string        { return t.tx.Name() }
 func (t *transformHandle) Type() string          { return "transform" }
 func (t *transformHandle) Freeze()               {}
 func (t *transformHandle) Truth() starlark.Bool  { return starlark.True }
-func (t *transformHandle) Hash() (uint32, error) { return hashString("transform:" + t.name), nil }
+func (t *transformHandle) Hash() (uint32, error) { return hashString("transform:" + t.tx.Name()), nil }
 
 func (t *transformHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
 	other := y.(*transformHandle)
-	eq := t.name == other.name
+	eq := t.tx.Name() == other.tx.Name()
 	switch op {
 	case syntax.EQL:
 		return eq, nil
@@ -139,44 +138,23 @@ func (t *transformHandle) CompareSameType(op syntax.Token, y starlark.Value, _ i
 	}
 }
 
-// ruleHandle holds a compiled *filter.Rule created by rule(...).
-type ruleHandle struct {
-	rule *filter.Rule
+// opaqueHandle wraps an unhashable typed Go value (rule, peer, route) as a
+// Starlark value.
+type opaqueHandle[T any] struct {
+	typ  string
+	desc string
+	val  T
 }
 
-var _ starlark.Value = (*ruleHandle)(nil)
-
-func (r *ruleHandle) String() string        { return fmt.Sprintf("rule(%q)", r.rule.Name()) }
-func (r *ruleHandle) Type() string          { return "rule" }
-func (r *ruleHandle) Freeze()               {}
-func (r *ruleHandle) Truth() starlark.Bool  { return starlark.True }
-func (r *ruleHandle) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: rule") }
-
-// peerHandle holds a validated wireguard.PeerConfig created by peer(...).
-type peerHandle struct {
-	cfg wireguard.PeerConfig
+func newOpaque[T any](typ, desc string, val T) *opaqueHandle[T] {
+	return &opaqueHandle[T]{typ: typ, desc: desc, val: val}
 }
 
-var _ starlark.Value = (*peerHandle)(nil)
-
-func (p *peerHandle) String() string        { return fmt.Sprintf("peer(%q)", p.cfg.PublicKey) }
-func (p *peerHandle) Type() string          { return "peer" }
-func (p *peerHandle) Freeze()               {}
-func (p *peerHandle) Truth() starlark.Bool  { return starlark.True }
-func (p *peerHandle) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: peer") }
-
-// routeHandle holds a compiled route entry created by route(...).
-type routeHandle struct {
-	route compiledRoute
-}
-
-var _ starlark.Value = (*routeHandle)(nil)
-
-func (r *routeHandle) String() string        { return fmt.Sprintf("route(to=%s)", r.route.target.String()) }
-func (r *routeHandle) Type() string          { return "route" }
-func (r *routeHandle) Freeze()               {}
-func (r *routeHandle) Truth() starlark.Bool  { return starlark.True }
-func (r *routeHandle) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: route") }
+func (h *opaqueHandle[T]) String() string        { return h.desc }
+func (h *opaqueHandle[T]) Type() string          { return h.typ }
+func (h *opaqueHandle[T]) Freeze()               {}
+func (h *opaqueHandle[T]) Truth() starlark.Bool  { return starlark.True }
+func (h *opaqueHandle[T]) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: %s", h.typ) }
 
 func hashString(s string) uint32 {
 	h := fnv.New32a()
@@ -259,10 +237,6 @@ func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
 	}
 }
 
-func unpackInt(name string, v starlark.Value) (int, error) {
-	return starutil.UnpackInt(name, v)
-}
-
 func unpackStringList(v starlark.Value) ([]string, error) {
 	return unpackSequence(v, true, "string or list of strings", func(item starlark.Value) (string, error) {
 		s, ok := item.(starlark.String)
@@ -285,7 +259,7 @@ func unpackProtoList(v starlark.Value) ([]proto.Proto, error) {
 		case starlark.String:
 			return proto.Parse(string(x))
 		case starlark.Int:
-			n, err := unpackInt("proto", x)
+			n, err := starutil.UnpackInt("proto", x)
 			if err != nil {
 				return 0, err
 			}
@@ -296,34 +270,26 @@ func unpackProtoList(v starlark.Value) ([]proto.Proto, error) {
 	})
 }
 
-func unpackFlowStateList(v starlark.Value) ([]flow.State, error) {
+func unpackParsedStrings[T any](v starlark.Value, parse func(string) (T, error)) ([]T, error) {
 	names, err := unpackStringList(v)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]flow.State, len(names))
+	out := make([]T, len(names))
 	for i, s := range names {
-		st, err := flow.ParseState(s)
+		parsed, err := parse(s)
 		if err != nil {
 			return nil, fmt.Errorf("[%d]: %w", i, err)
 		}
-		out[i] = st
+		out[i] = parsed
 	}
 	return out, nil
 }
 
+func unpackFlowStateList(v starlark.Value) ([]flow.State, error) {
+	return unpackParsedStrings(v, flow.ParseState)
+}
+
 func unpackFlowDirectionList(v starlark.Value) ([]flow.Direction, error) {
-	names, err := unpackStringList(v)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]flow.Direction, len(names))
-	for i, s := range names {
-		d, err := flow.ParseDirection(s)
-		if err != nil {
-			return nil, fmt.Errorf("[%d]: %w", i, err)
-		}
-		out[i] = d
-	}
-	return out, nil
+	return unpackParsedStrings(v, flow.ParseDirection)
 }

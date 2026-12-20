@@ -31,16 +31,6 @@ type Config struct {
 	Logger   *slog.Logger
 }
 
-// Validate checks c and compiles the configured Starlark script in memory
-// without side effects.
-func (c Config) Validate() error {
-	if c.Logger == nil {
-		c.Logger = slog.New(slog.DiscardHandler)
-	}
-	_, err := New(c)
-	return err
-}
-
 // Transformer runs a pre-compiled, frozen Starlark script on each packet.
 // It is safe for concurrent use by multiple goroutines.
 type Transformer struct {

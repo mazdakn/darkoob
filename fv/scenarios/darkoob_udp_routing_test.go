@@ -61,7 +61,6 @@ up_b = io.udp_client("up_b", remote = "172.30.30.22:9200", bidirectional = True)
 
 dispatch = fanout(
     "dispatch",
-    mode = "route",
     routes = [
         route(to = up_a, name = "alpha", payload = "^alpha:"),
     ],
@@ -69,7 +68,7 @@ dispatch = fanout(
 )
 
 chain("forward", input = edge, output = dispatch)
-chain("reverse", inputs = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
+chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
 `
 	if _, err := router.StartDarkoob(ctx, "router", routerCfg, "udp listener active"); err != nil {
 		t.Fatalf("start darkoob router: %v", err)

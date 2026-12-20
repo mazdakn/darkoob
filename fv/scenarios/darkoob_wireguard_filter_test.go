@@ -93,7 +93,7 @@ flt = transform.filter(
     ],
 )
 dump = io.pcap("dump", path = %q, link_type = "raw", sync = True)
-tap  = fanout("tap", mode = "broadcast", branches = [t.reply, dump])
+tap  = fanout("tap", branches = [t.reply, dump])
 
 chain("egress",  input = t,        output = wg)
 chain("ingress", input = wg.reply, transforms = [flt], output = tap)

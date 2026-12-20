@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,11 +13,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"go.starlark.net/starlark"
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -27,33 +30,6 @@ const (
 	defaultMaxSteps uint64 = 1_000_000
 	maxAllowedSteps uint64 = 10_000_000
 )
-
-// ParseLogLevel parses a canonical log level name ("debug", "info", "warn",
-// "error"). An empty string defaults to slog.LevelInfo.
-func ParseLogLevel(level string) (slog.Level, error) {
-	switch strings.ToLower(level) {
-	case "", "info":
-		return slog.LevelInfo, nil
-	case "debug":
-		return slog.LevelDebug, nil
-	case "warn":
-		return slog.LevelWarn, nil
-	case "error":
-		return slog.LevelError, nil
-	default:
-		return 0, fmt.Errorf("invalid log level %q (supported: debug, info, warn, error)", level)
-	}
-}
-
-// NewLogger constructs a structured text logger writing to stderr at the given
-// level (empty defaults to "info").
-func NewLogger(level string) (*slog.Logger, error) {
-	lvl, err := ParseLogLevel(level)
-	if err != nil {
-		return nil, err
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})), nil
-}
 
 // LoadConfig configures Starlark pipeline loading. Zero values apply safe defaults.
 type LoadConfig struct {
@@ -148,25 +124,54 @@ func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error
 	return data, absPath, cfg, nil
 }
 
+// lazyLogHandler delegates to slog.DiscardHandler during static eval/Validate
+// and switches atomically to the resolved runtime logger in env.build(), so
+// Starlark hooks and transforms are compiled only once.
+type lazyLogHandler struct {
+	target atomic.Pointer[slog.Handler]
+}
+
+func (h *lazyLogHandler) current() slog.Handler {
+	if p := h.target.Load(); p != nil {
+		return *p
+	}
+	return slog.DiscardHandler
+}
+
+func (h *lazyLogHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
+	return h.current().Enabled(ctx, lvl)
+}
+func (h *lazyLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.current().Handle(ctx, r)
+}
+func (h *lazyLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return h.current().WithAttrs(attrs)
+}
+func (h *lazyLogHandler) WithGroup(name string) slog.Handler {
+	return h.current().WithGroup(name)
+}
+
 type loadCacheEntry struct {
 	globals starlark.StringDict
 	err     error
 }
 
 type scriptEnv struct {
-	vars    map[string]string
-	loadDir string
-	cache   map[string]*loadCacheEntry
+	vars          map[string]string
+	loadDir       string
+	cache         map[string]*loadCacheEntry
+	logHandler    lazyLogHandler
+	runtimeLogger *slog.Logger
 
 	defaultBufSize int
 	logLevel       string
 
 	flowsEnabled bool
-	flowBuild    func(*slog.Logger) (*flow.Table, error)
+	flowCfg      *flow.TableConfig
 
 	endpoints  map[string]endpointKind
+	txNames    map[string]struct{}
 	ioDefs     map[string]*ioDef
-	txDefs     map[string]*txDef
 	fanOutDefs map[string]*fanOutDef
 	chainDefs  map[string]*chainDef
 }
@@ -184,11 +189,6 @@ type ioDef struct {
 	build func(*buildState) (any, error)
 }
 
-type txDef struct {
-	name  string
-	build func(*buildState) (module.Transformer, error)
-}
-
 type compiledRoute struct {
 	target *endpointHandle
 	rule   *filter.Rule
@@ -196,7 +196,6 @@ type compiledRoute struct {
 
 type fanOutDef struct {
 	name         string
-	mode         string
 	bufSize      int
 	backpressure engine.Backpressure
 	branches     []*endpointHandle
@@ -211,7 +210,7 @@ type chainDef struct {
 	from         []*endpointHandle
 	fanIn        bool
 	fanInBufSize int
-	transforms   []*transformHandle
+	transforms   []module.Transformer
 	to           *endpointHandle
 }
 
@@ -229,11 +228,13 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 		loadDir:    cfg.LoadDir,
 		cache:      make(map[string]*loadCacheEntry),
 		endpoints:  make(map[string]endpointKind),
+		txNames:    make(map[string]struct{}),
 		ioDefs:     make(map[string]*ioDef),
-		txDefs:     make(map[string]*txDef),
 		fanOutDefs: make(map[string]*fanOutDef),
 		chainDefs:  make(map[string]*chainDef),
 	}
+	env.runtimeLogger = slog.New(&env.logHandler)
+
 	if cfg.LoadDir != "" && filename != "" {
 		entryPath := filename
 		if !filepath.IsAbs(entryPath) {
@@ -260,7 +261,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	}
 
 	if cfg.LogLevel != "" {
-		if _, err := ParseLogLevel(cfg.LogLevel); err != nil {
+		if _, err := logutil.ParseLevel(cfg.LogLevel); err != nil {
 			return nil, fmt.Errorf("validate %s: %w", filename, err)
 		}
 		env.logLevel = strings.ToLower(cfg.LogLevel)
@@ -380,7 +381,6 @@ func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
 
 type reachableSet struct {
 	io      map[string]bool
-	tx      map[string]bool
 	fanOuts map[string]bool
 	chains  map[string]bool
 }
@@ -388,7 +388,6 @@ type reachableSet struct {
 func (e *scriptEnv) reachable() reachableSet {
 	r := reachableSet{
 		io:      make(map[string]bool),
-		tx:      make(map[string]bool),
 		fanOuts: make(map[string]bool),
 		chains:  make(map[string]bool),
 	}
@@ -422,11 +421,6 @@ func (e *scriptEnv) reachable() reachableSet {
 		r.chains[name] = true
 		for _, from := range ch.from {
 			r.io[from.module] = true
-		}
-		for _, tx := range ch.transforms {
-			if tx.name != "" {
-				r.tx[tx.name] = true
-			}
 		}
 		visitEndpoint(ch.to)
 	}
@@ -582,7 +576,6 @@ type buildState struct {
 	logger     *slog.Logger
 	flows      *flow.Table
 	ioInsts    map[string]any
-	txInsts    map[string]module.Transformer
 	chainInsts map[string]*engine.Chain
 	foInsts    map[string]*engine.FanOut
 	closers    []io.Closer
@@ -601,16 +594,17 @@ func (b *buildState) cleanup() {
 }
 
 func (e *scriptEnv) build() (*Result, error) {
-	logger, err := NewLogger(e.logLevel)
+	logger, err := logutil.New(e.logLevel)
 	if err != nil {
 		return nil, err
 	}
+	h := logger.Handler()
+	e.logHandler.target.Store(&h)
 
 	bs := &buildState{
 		env:        e,
 		logger:     logger,
 		ioInsts:    make(map[string]any),
-		txInsts:    make(map[string]module.Transformer),
 		chainInsts: make(map[string]*engine.Chain),
 		foInsts:    make(map[string]*engine.FanOut),
 	}
@@ -626,8 +620,10 @@ func (e *scriptEnv) build() (*Result, error) {
 func (b *buildState) run() (*Result, error) {
 	reach := b.env.reachable()
 
-	if b.env.flowsEnabled && b.env.flowBuild != nil {
-		tbl, err := b.env.flowBuild(b.logger)
+	if b.env.flowsEnabled && b.env.flowCfg != nil {
+		c := *b.env.flowCfg
+		c.Logger = b.logger
+		tbl, err := flow.NewTable(c)
 		if err != nil {
 			return nil, fmt.Errorf("flows: %w", err)
 		}
@@ -643,16 +639,6 @@ func (b *buildState) run() (*Result, error) {
 		}
 		b.ioInsts[name] = inst
 		b.trackCloser(inst)
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(reach.tx)) {
-		def := b.env.txDefs[name]
-		tx, err := def.build(b)
-		if err != nil {
-			return nil, fmt.Errorf("transform %q: %w", name, err)
-		}
-		b.txInsts[name] = tx
-		b.trackCloser(tx)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
@@ -713,14 +699,8 @@ func (b *buildState) buildChain(name string) (*engine.Chain, error) {
 	def := b.env.chainDefs[name]
 	cfg := engine.ChainConfig{
 		Name:                name,
+		Transformers:        def.transforms,
 		DisableFlowTracking: !def.trackFlows,
-	}
-
-	if len(def.transforms) > 0 {
-		cfg.Transformers = make([]module.Transformer, 0, len(def.transforms))
-		for _, h := range def.transforms {
-			cfg.Transformers = append(cfg.Transformers, b.txInsts[h.name])
-		}
 	}
 	if def.to != nil {
 		out, err := b.resolveOutput(def.to)
@@ -754,8 +734,7 @@ func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
 		Backpressure: def.backpressure,
 	}
 
-	switch def.mode {
-	case "broadcast":
+	if len(def.branches) > 0 {
 		cfg.Branches = make([]module.Output, 0, len(def.branches))
 		for _, br := range def.branches {
 			out, err := b.resolveOutput(br)
@@ -764,8 +743,7 @@ func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
 			}
 			cfg.Branches = append(cfg.Branches, out)
 		}
-
-	case "route":
+	} else {
 		branches, router, err := b.buildRoutedFanOut(name, def)
 		if err != nil {
 			return nil, err

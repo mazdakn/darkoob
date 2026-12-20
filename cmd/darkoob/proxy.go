@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/module"
@@ -57,7 +57,7 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	if cfg.remoteAddr == "" {
 		return fmt.Errorf("--remote address is required")
 	}
-	logger, err := config.NewLogger(cfg.logLevel)
+	logger, err := logutil.New(cfg.logLevel)
 	if err != nil {
 		return err
 	}

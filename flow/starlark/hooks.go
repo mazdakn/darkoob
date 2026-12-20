@@ -24,36 +24,6 @@ type Options struct {
 	Logger   *slog.Logger
 }
 
-// ValidateOnCreate validates opts and compiles the on_create Starlark hook
-// without side effects.
-func ValidateOnCreate(opts Options) error {
-	if opts.Logger == nil {
-		opts.Logger = slog.New(slog.DiscardHandler)
-	}
-	_, err := OnCreate(opts)
-	return err
-}
-
-// ValidateOnEstablished validates opts and compiles the on_established Starlark
-// hook without side effects.
-func ValidateOnEstablished(opts Options) error {
-	if opts.Logger == nil {
-		opts.Logger = slog.New(slog.DiscardHandler)
-	}
-	_, err := OnEstablished(opts)
-	return err
-}
-
-// ValidateOnExpire validates opts and compiles the on_expire Starlark hook
-// without side effects.
-func ValidateOnExpire(opts Options) error {
-	if opts.Logger == nil {
-		opts.Logger = slog.New(slog.DiscardHandler)
-	}
-	_, err := OnExpire(opts)
-	return err
-}
-
 // OnCreate compiles a Starlark flow_create hook.
 //
 // Entry defaults to "on_create". Returning ALLOW, True, or None admits the

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/module"
 )
 
@@ -97,7 +98,7 @@ func resolveConfigPath(flagPath string, args []string) (string, error) {
 }
 
 func buildLoadConfig(cfg runConfig) (config.LoadConfig, error) {
-	loadLogger, err := config.NewLogger(cfg.logLevel)
+	loadLogger, err := logutil.New(cfg.logLevel)
 	if err != nil {
 		return config.LoadConfig{}, err
 	}
