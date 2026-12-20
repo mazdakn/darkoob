@@ -764,3 +764,20 @@ chain("rev", input = up.reply, output = srv.reply)
 		t.Fatalf("expected ergonomic script to validate, got: %v", err)
 	}
 }
+
+func TestValidateAllExamples(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "examples", "*.star"))
+	if err != nil {
+		t.Fatalf("glob examples: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("expected at least one example script in examples/*.star")
+	}
+	for _, p := range paths {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			if err := config.ValidateFile(p, config.LoadConfig{}); err != nil {
+				t.Fatalf("ValidateFile(%s): %v", p, err)
+			}
+		})
+	}
+}

@@ -94,10 +94,20 @@ chain("forward", input = edge, transforms = [flt], output = up)
 chain("reverse", input = up.reply, output = edge.reply)
 ```
 
-Run a Starlark pipeline with optional `--var` overrides:
+Run a Starlark pipeline with optional `--var` overrides (see [`examples/`](examples/README.md) for ready-to-use recipes):
 
 ```sh
-./bin/darkoob run --config pipeline.star --var remote=127.0.0.1:9001
+./bin/darkoob validate examples/udp_proxy_tap.star
+./bin/darkoob run examples/udp_proxy_tap.star --var remote=127.0.0.1:9001
+```
+
+## Container Image
+
+Build a minimal static (`CGO_ENABLED=0`) container image:
+
+```sh
+docker build -t darkoob .
+docker run --rm -v "$PWD/examples:/examples:ro" darkoob validate /examples/udp_proxy_tap.star
 ```
 
 ## CLI

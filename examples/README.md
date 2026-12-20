@@ -1,0 +1,28 @@
+# darkoob Starlark Examples
+
+Ready-to-use pipeline configurations demonstrating darkoob's core modules and topology primitives. Every `.star` file in this directory is validated automatically by `go test ./config/...`.
+
+| Example | Demonstrates |
+| --- | --- |
+| [`udp_proxy_tap.star`](udp_proxy_tap.star) | Bidirectional UDP proxy (`io.udp_server` ↔ `io.udp_client`), `transform.filter`, and broadcast `fanout` to `io.pcap` |
+| [`udp_router.star`](udp_router.star) | Payload-routed `fanout` (`routes` + `default`) across two backends with a `fan_in` reverse chain |
+| [`flow_hooks_rewrite.star`](flow_hooks_rewrite.star) | `flows(on_create=..., on_established=...)` admission/metadata hooks + `transform.starlark` packet rewriting |
+| [`wireguard_firewall.star`](wireguard_firewall.star) | Pure-Go userspace WireGuard tunnel (`io.tun` ↔ `io.wireguard`) with inline ICMP drop filter and `.pcap` tap |
+| [`packet_capture.star`](packet_capture.star) | Linux L3 `io.afpacket` → `transform.filter` → `io.pcap` capture pipeline (no `tcpdump` or `libpcap`) |
+
+## Usage
+
+Validate any script statically without opening sockets or creating files:
+
+```sh
+./bin/darkoob validate examples/udp_proxy_tap.star
+```
+
+Run a pipeline with `--var` overrides:
+
+```sh
+./bin/darkoob run examples/udp_proxy_tap.star \
+  --var listen=127.0.0.1:9000 \
+  --var remote=127.0.0.1:9001 \
+  --var pcap=/tmp/proxy-tap.pcap
+```
