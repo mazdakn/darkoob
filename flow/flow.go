@@ -308,6 +308,23 @@ func (f *Flow) GetMeta(key string) (any, bool) {
 	return v, ok
 }
 
+// MatchMeta checks whether key exists in the flow's metadata and satisfies fn
+// without cloning the stored value. Callers must not retain or mutate val.
+func (f *Flow) MatchMeta(key string, fn func(val any) bool) bool {
+	if f == nil || key == "" {
+		return false
+	}
+	f.mu.RLock()
+	v, ok := f.meta[key]
+	if !ok {
+		f.mu.RUnlock()
+		return false
+	}
+	matched := fn == nil || fn(v)
+	f.mu.RUnlock()
+	return matched
+}
+
 // SetMeta stores a deep-cloned metadata value under key on the flow.
 func (f *Flow) SetMeta(key string, val any) {
 	if f == nil || key == "" {

@@ -376,3 +376,29 @@ func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func BenchmarkWriterRawCapture(b *testing.B) {
+	w, err := New(Config{Writer: io.Discard, LinkType: LinkTypeRaw})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	raw := make([]byte, 128)
+	raw[0] = 0x45
+	pkt := &packet.Packet{
+		Size: 128,
+		Meta: map[string]any{
+			packet.MetaCaptureRaw:       raw,
+			packet.MetaCaptureTimestamp: time.Unix(1700000000, 0),
+			packet.MetaCaptureLinkType:  LinkTypeRaw,
+			packet.MetaCaptureOrigLen:   uint32(128),
+		},
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := w.Write(ctx, pkt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

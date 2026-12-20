@@ -143,17 +143,16 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("file %q: nil packet", w.name)
 	}
-	return w.sink.Write(ctx, func() ([]byte, error) {
+	return w.sink.Write(ctx, func(dst []byte) ([]byte, error) {
 		switch {
 		case len(w.delimiter) == 0:
 			return pkt.Payload, nil
 		case len(pkt.Payload) == 0:
 			return w.delimiter, nil
 		default:
-			data := make([]byte, len(pkt.Payload)+len(w.delimiter))
-			copy(data, pkt.Payload)
-			copy(data[len(pkt.Payload):], w.delimiter)
-			return data, nil
+			dst = append(dst, pkt.Payload...)
+			dst = append(dst, w.delimiter...)
+			return dst, nil
 		}
 	})
 }

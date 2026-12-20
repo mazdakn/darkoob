@@ -87,6 +87,8 @@ Package `filter` provides a firewall-style `module.Transformer` (supporting both
 | `DstIfaces` / `NotDstIfaces` | `dst_iface` / `not_dst_iface` | Egress interface name |
 | `States` / `NotStates` | `state` / `not_state` | Tracked flow lifecycle state (`"new"`, `"established"`, `"closing"`, `"closed"`) |
 | `Directions` / `NotDirections` | `direction` / `not_direction` | Tracked flow direction (`"forward"`, `"reverse"`) |
+| `Meta` / `NotMeta` | `meta` / `not_meta` | Packet metadata key/value map (`pkt.Meta`) |
+| `FlowMeta` / `NotFlowMeta` | `flow_meta` / `not_flow_meta` | Tracked flow metadata key/value map (`pkt.Flow`) |
 | `Payload` | `payload` | Regular expression matched against `pkt.Payload` |
 
 ## Usage

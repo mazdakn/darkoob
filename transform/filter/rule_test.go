@@ -1,11 +1,13 @@
 package filter
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -638,6 +640,131 @@ func BenchmarkRuleMatchInline(b *testing.B) {
 		NotSrcPorts: []uint16{22},
 	})
 	pkt := makePkt(proto.TCP, "10.1.2.3:54321", "1.1.1.1:443")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = r.Match(pkt)
+	}
+}
+
+func TestMetaAndFlowMetaMatch(t *testing.T) {
+	if _, err := NewRule(RuleConfig{Meta: map[string]any{"": "v"}}); err == nil {
+		t.Fatal("expected error for empty Meta key")
+	}
+	if _, err := NewRule(RuleConfig{FlowMeta: map[string]any{"": "v"}}); err == nil {
+		t.Fatal("expected error for empty FlowMeta key")
+	}
+
+	// Rule clones input Meta map values so later caller mutation cannot affect it.
+	rawTag := []byte("sig")
+	rMeta := mustNew(RuleConfig{
+		Meta: map[string]any{
+			"env":   "prod",
+			"score": int64(10),
+			"flag":  true,
+			"sig":   rawTag,
+		},
+		NotMeta: map[string]any{
+			"blocked": true,
+		},
+	})
+	rawTag[0] = 'X'
+
+	pktOK := &packet.Packet{
+		Meta: map[string]any{
+			"env":   "prod",
+			"score": 10, // int matches int64
+			"flag":  true,
+			"sig":   []byte("sig"),
+		},
+	}
+	if !rMeta.Match(pktOK) {
+		t.Fatal("expected pktOK to match Meta rule")
+	}
+
+	pktBlocked := pktOK.Clone()
+	pktBlocked.SetMeta("blocked", true)
+	if rMeta.Match(pktBlocked) {
+		t.Fatal("expected pktBlocked to be rejected by NotMeta")
+	}
+
+	pktMissing := &packet.Packet{Meta: map[string]any{"env": "prod"}}
+	if rMeta.Match(pktMissing) {
+		t.Fatal("expected pktMissing to fail Meta rule")
+	}
+
+	// FlowMeta / NotFlowMeta tests.
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:1000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}
+	f, dir, _, err := tbl.Track(context.Background(), tup, 16, nil)
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	f.SetMeta("tier", "vip")
+	f.SetMeta("priority", uint32(1))
+
+	rFlow := mustNew(RuleConfig{
+		FlowMeta:    map[string]any{"tier": "vip", "priority": 1},
+		NotFlowMeta: map[string]any{"suspect": true},
+	})
+
+	untracked := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+	if rFlow.Match(untracked) {
+		t.Fatal("expected untracked packet to fail FlowMeta rule")
+	}
+	rNotFlowOnly := mustNew(RuleConfig{NotFlowMeta: map[string]any{"suspect": true}})
+	if !rNotFlowOnly.Match(untracked) {
+		t.Fatal("expected untracked packet to satisfy NotFlowMeta-only rule")
+	}
+
+	tracked := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+	tracked.Flow = f
+	tracked.Direction = dir
+	if !rFlow.Match(tracked) {
+		t.Fatal("expected tracked VIP packet to match FlowMeta rule")
+	}
+
+	f.SetMeta("suspect", true)
+	if rFlow.Match(tracked) {
+		t.Fatal("expected suspect flow to be rejected by NotFlowMeta")
+	}
+}
+
+func BenchmarkRuleMatchFlowMeta(b *testing.B) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		b.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	tup := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:1000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}
+	f, dir, _, err := tbl.Track(context.Background(), tup, 16, nil)
+	if err != nil {
+		b.Fatalf("Track: %v", err)
+	}
+	f.SetMeta("tier", "vip")
+
+	r := mustNew(RuleConfig{
+		Protos:      []proto.Proto{proto.UDP},
+		FlowMeta:    map[string]any{"tier": "vip"},
+		NotFlowMeta: map[string]any{"blocked": true},
+	})
+	pkt := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+	pkt.Flow = f
+	pkt.Direction = dir
 
 	b.ReportAllocs()
 	for b.Loop() {

@@ -293,3 +293,15 @@ func unpackFlowStateList(v starlark.Value) ([]flow.State, error) {
 func unpackFlowDirectionList(v starlark.Value) ([]flow.Direction, error) {
 	return unpackParsedStrings(v, flow.ParseDirection)
 }
+
+func unpackMetaDict(v starlark.Value) (map[string]any, error) {
+	d, ok := v.(*starlark.Dict)
+	if !ok {
+		return nil, fmt.Errorf("expected dict, got %s", v.Type())
+	}
+	goVal, err := starutil.ToGo(d)
+	if err != nil {
+		return nil, err
+	}
+	return goVal.(map[string]any), nil
+}

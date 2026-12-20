@@ -781,3 +781,118 @@ func TestValidateAllExamples(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowMetaRoutingAndFiltering(t *testing.T) {
+	startEcho := func(prefix string) (*net.UDPConn, string) {
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("ListenUDP: %v", err)
+		}
+		go func() {
+			buf := make([]byte, 2048)
+			for {
+				n, from, err := conn.ReadFromUDPAddrPort(buf)
+				if err != nil {
+					return
+				}
+				_, _ = conn.WriteToUDPAddrPort(append([]byte(prefix), buf[:n]...), from)
+			}
+		}()
+		return conn, conn.LocalAddr().String()
+	}
+
+	vipUp, vipAddr := startEcho("VIP:")
+	defer func() { _ = vipUp.Close() }()
+	stdUp, stdAddr := startEcho("STD:")
+	defer func() { _ = stdUp.Close() }()
+
+	script := fmt.Sprintf(`
+flows(
+    on_create = """
+def on_create(ev):
+    if ev.payload.startswith("vip:"):
+        ev.set_meta("tier", "vip")
+    elif ev.payload.startswith("ban:"):
+        ev.set_meta("tier", "banned")
+    else:
+        ev.set_meta("tier", "std")
+    return ALLOW
+""",
+)
+
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+vip  = io.udp_client("vip", remote = %q, bidirectional = True)
+std  = io.udp_client("std", remote = %q, bidirectional = True)
+
+flt = transform.filter(
+    "drop_banned",
+    default_action = "accept",
+    rules = [
+        rule(name = "block-banned", flow_meta = {"tier": "banned"}, action = "drop"),
+    ],
+)
+
+dispatch = fanout(
+    "dispatch",
+    routes = [
+        route(to = vip, name = "vip", flow_meta = {"tier": "vip"}),
+    ],
+    default = std,
+)
+
+chain("forward", input = edge, transforms = [flt], output = dispatch)
+chain("reverse", input = [vip.reply, std.reply], fan_in = True, output = edge.reply)
+`, vipAddr, stdAddr)
+
+	res, err := config.Load("flow_meta.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+
+	sendAndRecv := func(msg string) (string, error) {
+		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = c.WriteToUDPAddrPort([]byte(msg), srv.Addr())
+		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		buf := make([]byte, 128)
+		n, _, err := c.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return "", err
+		}
+		return string(buf[:n]), nil
+	}
+
+	if got, err := sendAndRecv("vip:hi"); err != nil || got != "VIP:vip:hi" {
+		t.Fatalf("vip reply = (%q, %v); want (VIP:vip:hi, nil)", got, err)
+	}
+	if got, err := sendAndRecv("hello"); err != nil || got != "STD:hello" {
+		t.Fatalf("std reply = (%q, %v); want (STD:hello, nil)", got, err)
+	}
+	if got, err := sendAndRecv("ban:nope"); err == nil {
+		t.Fatalf("expected banned flow to be dropped, got %q", got)
+	}
+
+	// Static validation rejects non-dict flow_meta and empty keys.
+	if err := config.Validate("bad_meta.star", `
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+flt = transform.filter("f", rules = [rule(flow_meta = "vip", action = "drop")])
+chain("c", input = srv, transforms = [flt])
+`, config.LoadConfig{}); err == nil || !strings.Contains(err.Error(), "expected dict") {
+		t.Fatalf("expected dict error for flow_meta, got %v", err)
+	}
+}

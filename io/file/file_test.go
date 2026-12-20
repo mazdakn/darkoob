@@ -415,3 +415,22 @@ func TestWriterConcurrentWriteAndClose(t *testing.T) {
 		t.Fatalf("expected 0 bytes written on canceled ctx, got %d", buf.Len())
 	}
 }
+
+func BenchmarkWriterDelimiter(b *testing.B) {
+	w, err := New(Config{
+		Writer:    io.Discard,
+		Delimiter: []byte("\n"),
+	})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	pkt := &packet.Packet{Payload: []byte("hello-benchmark-payload")}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := w.Write(ctx, pkt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -1,13 +1,19 @@
 package filter
 
 import (
+	"bytes"
 	"fmt"
+	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -288,4 +294,165 @@ func parseIPPortMember(v string) (ipPortMember, error) {
 		return ipPortMember{}, fmt.Errorf("invalid port in %q: %w", v, err)
 	}
 	return ipPortMember{net: ipnet, ports: pr}, nil
+}
+
+type metaEntry struct {
+	key string
+	val any
+}
+
+// metaMatcher is an immutable, sorted list of metadata key/value assertions.
+type metaMatcher []metaEntry
+
+func newMetaMatcher(entries map[string]any) (metaMatcher, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make(metaMatcher, 0, len(entries))
+	for _, k := range slices.Sorted(maps.Keys(entries)) {
+		if k == "" {
+			return nil, fmt.Errorf("meta key must not be empty")
+		}
+		out = append(out, metaEntry{
+			key: k,
+			val: clone.Value(entries[k]),
+		})
+	}
+	return out, nil
+}
+
+func (m metaMatcher) matchPacket(pkt *packet.Packet, negate bool) bool {
+	if len(m) == 0 {
+		return true
+	}
+	for _, e := range m {
+		got, ok := pkt.GetMeta(e.key)
+		matched := ok && metaEqual(got, e.val)
+		if matched == negate {
+			return false
+		}
+	}
+	return true
+}
+
+func (m metaMatcher) matchFlow(f *flow.Flow, negate bool) bool {
+	if len(m) == 0 {
+		return true
+	}
+	if f == nil {
+		return negate
+	}
+	for _, e := range m {
+		want := e.val
+		matched := f.MatchMeta(e.key, func(got any) bool {
+			return metaEqual(got, want)
+		})
+		if matched == negate {
+			return false
+		}
+	}
+	return true
+}
+
+func metaEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch x := a.(type) {
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case int:
+		if y, ok := b.(int); ok {
+			return x == y
+		}
+		return numericEqual(int64(x), b)
+	case int8, int16, int32, int64:
+		return numericEqual(toInt64(x), b)
+	case uint, uint8, uint16, uint32, uint64:
+		return uintEqual(toUint64(x), b)
+	case float32:
+		switch y := b.(type) {
+		case float32:
+			return x == y
+		case float64:
+			return float64(x) == y
+		default:
+			return false
+		}
+	case float64:
+		switch y := b.(type) {
+		case float64:
+			return x == y
+		case float32:
+			return x == float64(y)
+		default:
+			return false
+		}
+	case []byte:
+		y, ok := b.([]byte)
+		return ok && bytes.Equal(x, y)
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
+func toInt64(v any) int64 {
+	switch x := v.(type) {
+	case int:
+		return int64(x)
+	case int8:
+		return int64(x)
+	case int16:
+		return int64(x)
+	case int32:
+		return int64(x)
+	case int64:
+		return x
+	default:
+		return 0
+	}
+}
+
+func toUint64(v any) uint64 {
+	switch x := v.(type) {
+	case uint:
+		return uint64(x)
+	case uint8:
+		return uint64(x)
+	case uint16:
+		return uint64(x)
+	case uint32:
+		return uint64(x)
+	case uint64:
+		return x
+	default:
+		return 0
+	}
+}
+
+func numericEqual(x int64, b any) bool {
+	switch y := b.(type) {
+	case int, int8, int16, int32, int64:
+		return x == toInt64(y)
+	case uint, uint8, uint16, uint32, uint64:
+		return x >= 0 && uint64(x) == toUint64(y)
+	default:
+		return false
+	}
+}
+
+func uintEqual(x uint64, b any) bool {
+	switch y := b.(type) {
+	case uint, uint8, uint16, uint32, uint64:
+		return x == toUint64(y)
+	case int, int8, int16, int32, int64:
+		v := toInt64(y)
+		return v >= 0 && x == uint64(v)
+	default:
+		return false
+	}
 }

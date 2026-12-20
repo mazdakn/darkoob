@@ -517,3 +517,52 @@ func TestTableConfigValidationAndUnlimited(t *testing.T) {
 		t.Fatalf("Track on unlimited table: ok=%v err=%v", ok, err)
 	}
 }
+
+func BenchmarkTableTrackHit(b *testing.B) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		b.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	tup := mustTuple(proto.UDP, "10.0.0.1:12345", "10.0.0.2:53")
+	if _, _, _, err := tbl.Track(ctx, tup, 64, nil); err != nil {
+		b.Fatalf("seed Track: %v", err)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _, _, _ = tbl.Track(ctx, tup, 64, nil)
+	}
+}
+
+func BenchmarkTableTrackParallel(b *testing.B) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		b.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	const numFlows = 256
+	tuples := make([]flow.Tuple, numFlows)
+	for i := range numFlows {
+		tuples[i] = flow.Tuple{
+			Proto: proto.UDP,
+			Src:   netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), uint16(10000+i)),
+			Dst:   netip.MustParseAddrPort("10.1.0.1:53"),
+		}
+		_, _, _, _ = tbl.Track(ctx, tuples[i], 64, nil)
+	}
+
+	var seq atomic.Uint64
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		i := seq.Add(1)
+		for pb.Next() {
+			i++
+			_, _, _, _ = tbl.Track(ctx, tuples[i%numFlows], 64, nil)
+		}
+	})
+}

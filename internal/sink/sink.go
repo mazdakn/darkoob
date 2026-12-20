@@ -15,6 +15,15 @@ type syncer interface {
 	Sync() error
 }
 
+const defaultScratchCap = 4096
+
+var scratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, defaultScratchCap)
+		return &b
+	},
+}
+
 // Sink wraps an io.Writer (optionally backed by an owned *os.File) with
 // synchronized writes, optional fsync, packet caps, counters, and idempotent Close.
 type Sink struct {
@@ -76,9 +85,9 @@ func (s *Sink) WriteHeader(data []byte) error {
 }
 
 // Write checks ctx, closed state, and maxPackets, calls build outside the
-// lock to produce the encoded bytes, then writes and optionally syncs under
-// the lock.
-func (s *Sink) Write(ctx context.Context, build func() ([]byte, error)) error {
+// lock with a pooled scratch slice to produce the encoded bytes, then writes
+// and optionally syncs under the lock.
+func (s *Sink) Write(ctx context.Context, build func(dst []byte) ([]byte, error)) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -91,7 +100,10 @@ func (s *Sink) Write(ctx context.Context, build func() ([]byte, error)) error {
 		return nil
 	}
 
-	data, err := build()
+	bp := scratchPool.Get().(*[]byte)
+	defer scratchPool.Put(bp)
+
+	data, err := build((*bp)[:0])
 	if err != nil {
 		return err
 	}

@@ -192,7 +192,7 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("pcap %q: nil packet", w.name)
 	}
-	return w.sink.Write(ctx, func() ([]byte, error) {
+	return w.sink.Write(ctx, func(dst []byte) ([]byte, error) {
 		raw, origLen, err := w.extractFrame(pkt)
 		if err != nil {
 			return nil, fmt.Errorf("pcap %q: %w", w.name, err)
@@ -218,13 +218,18 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 			tsUsec = uint32(ts.Nanosecond() / 1000)
 		}
 
-		record := make([]byte, packetHeaderSize+inclLen)
-		binary.LittleEndian.PutUint32(record[0:4], tsSec)
-		binary.LittleEndian.PutUint32(record[4:8], tsUsec)
-		binary.LittleEndian.PutUint32(record[8:12], uint32(inclLen))
-		binary.LittleEndian.PutUint32(record[12:16], origLen)
-		copy(record[packetHeaderSize:], raw)
-		return record, nil
+		need := packetHeaderSize + inclLen
+		if cap(dst) < need {
+			dst = make([]byte, need)
+		} else {
+			dst = dst[:need]
+		}
+		binary.LittleEndian.PutUint32(dst[0:4], tsSec)
+		binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
+		binary.LittleEndian.PutUint32(dst[8:12], uint32(inclLen))
+		binary.LittleEndian.PutUint32(dst[12:16], origLen)
+		copy(dst[packetHeaderSize:], raw)
+		return dst, nil
 	})
 }
 

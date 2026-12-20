@@ -17,6 +17,7 @@ import (
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 type funcTransformer struct {
@@ -810,5 +811,45 @@ func TestEngineCloseWithoutStartClosesModulesAndFlows(t *testing.T) {
 	// Idempotent second Close.
 	if err := eng.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+type discardOutput struct{}
+
+func (discardOutput) Name() string                                      { return "discard" }
+func (discardOutput) Write(_ context.Context, _ *packet.Packet) error { return nil }
+
+func BenchmarkChainWrite(b *testing.B) {
+	r, err := filter.NewRule(filter.RuleConfig{
+		Name:   "drop-bad",
+		Protos: []proto.Proto{proto.TCP},
+		Action: filter.Drop,
+	})
+	if err != nil {
+		b.Fatalf("NewRule: %v", err)
+	}
+	flt, err := filter.New(filter.Config{
+		Name:          "flt",
+		DefaultAction: filter.Accept,
+		Rules:         []*filter.Rule{r},
+	})
+	if err != nil {
+		b.Fatalf("filter.New: %v", err)
+	}
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "bench",
+		Transformers: []module.Transformer{flt},
+		Output:       discardOutput{},
+	})
+	if err != nil {
+		b.Fatalf("NewChain: %v", err)
+	}
+
+	ctx := context.Background()
+	pkt := makeUDP("benchmark-payload")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = ch.Write(ctx, pkt)
 	}
 }

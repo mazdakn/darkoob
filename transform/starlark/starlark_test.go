@@ -213,3 +213,32 @@ def transform(pkt):
 		t.Fatalf("expected not writable error, got %v", err)
 	}
 }
+
+func BenchmarkStarlarkTransformProcess(b *testing.B) {
+	tx, err := starlarktx.New(starlarktx.Config{
+		Name: "bench",
+		Code: `
+def transform(pkt):
+    if pkt.dst_port == 9999:
+        return DROP
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	pkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:1234"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:80"),
+		Payload: []byte("hello"),
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := tx.Process(ctx, pkt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

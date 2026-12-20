@@ -116,6 +116,10 @@ type RuleConfig struct {
 	NotStates       []flow.State
 	Directions      []flow.Direction
 	NotDirections   []flow.Direction
+	Meta            map[string]any
+	NotMeta         map[string]any
+	FlowMeta        map[string]any
+	NotFlowMeta     map[string]any
 	Payload         string
 }
 
@@ -210,6 +214,18 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 	if r.notDirs, err = buildDirMask(cfg.NotDirections); err != nil {
 		return nil, err
 	}
+	if r.meta, err = newMetaMatcher(cfg.Meta); err != nil {
+		return nil, err
+	}
+	if r.notMeta, err = newMetaMatcher(cfg.NotMeta); err != nil {
+		return nil, err
+	}
+	if r.flowMeta, err = newMetaMatcher(cfg.FlowMeta); err != nil {
+		return nil, err
+	}
+	if r.notFlowMeta, err = newMetaMatcher(cfg.NotFlowMeta); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -220,17 +236,21 @@ type Rule struct {
 	order  uint64
 	action Action
 
-	protos    *protoSet
-	notProtos *protoSet
-	src       *endpointFilter
-	notSrc    *endpointFilter
-	dst       *endpointFilter
-	notDst    *endpointFilter
-	payload   *regexp.Regexp
-	states    uint8
-	notStates uint8
-	dirs      uint8
-	notDirs   uint8
+	protos      *protoSet
+	notProtos   *protoSet
+	src         *endpointFilter
+	notSrc      *endpointFilter
+	dst         *endpointFilter
+	notDst      *endpointFilter
+	payload     *regexp.Regexp
+	states      uint8
+	notStates   uint8
+	dirs        uint8
+	notDirs     uint8
+	meta        metaMatcher
+	notMeta     metaMatcher
+	flowMeta    metaMatcher
+	notFlowMeta metaMatcher
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
@@ -295,6 +315,18 @@ func (r *Rule) match(pkt *packet.Packet) bool {
 		}
 	}
 	if r.notDirs != 0 && pkt.Flow != nil && (r.notDirs&(1<<uint(pkt.Direction))) != 0 {
+		return false
+	}
+	if !r.meta.matchPacket(pkt, false) {
+		return false
+	}
+	if !r.notMeta.matchPacket(pkt, true) {
+		return false
+	}
+	if !r.flowMeta.matchFlow(pkt.Flow, false) {
+		return false
+	}
+	if !r.notFlowMeta.matchFlow(pkt.Flow, true) {
 		return false
 	}
 	// All conditions passed - increment packet and byte counters

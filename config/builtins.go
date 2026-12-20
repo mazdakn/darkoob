@@ -874,6 +874,14 @@ func unpackRuleConfig(kwargs []starlark.Tuple, allowRuleMeta bool) (cfg filter.R
 			cfg.Directions, err = unpackFlowDirectionList(v)
 		case "not_direction":
 			cfg.NotDirections, err = unpackFlowDirectionList(v)
+		case "meta":
+			cfg.Meta, err = unpackMetaDict(v)
+		case "not_meta":
+			cfg.NotMeta, err = unpackMetaDict(v)
+		case "flow_meta":
+			cfg.FlowMeta, err = unpackMetaDict(v)
+		case "not_flow_meta":
+			cfg.NotFlowMeta, err = unpackMetaDict(v)
 		case "payload":
 			s, ok := v.(starlark.String)
 			if !ok {
