@@ -29,6 +29,7 @@ import (
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
 	"github.com/mazdakn/darkoob/transform/impair"
+	"github.com/mazdakn/darkoob/transform/inspect"
 	"github.com/mazdakn/darkoob/transform/ratelimit"
 	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
@@ -62,6 +63,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"filter":    starlark.NewBuiltin("transform.filter", e.builtinFilter),
 			"echo":      starlark.NewBuiltin("transform.echo", e.builtinEcho),
 			"impair":    starlark.NewBuiltin("transform.impair", e.builtinImpair),
+			"inspect":   starlark.NewBuiltin("transform.inspect", e.builtinInspect),
 			"ratelimit": starlark.NewBuiltin("transform.ratelimit", e.builtinRateLimit),
 			"starlark":  starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
 		},
@@ -1001,6 +1003,40 @@ func (e *scriptEnv) builtinImpair(_ *starlark.Thread, fn *starlark.Builtin, args
 	tx, err := impair.New(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+	}
+	if err := e.registerTransform(name); err != nil {
+		return nil, err
+	}
+	return &transformHandle{tx: tx}, nil
+}
+
+func (e *scriptEnv) builtinInspect(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name      string
+		protosVal starlark.Value
+		tagFlow   = true
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"protocols?", &protosVal,
+		"tag_flow?", &tagFlow,
+	); err != nil {
+		return nil, err
+	}
+	cfg := inspect.Config{
+		Name:    name,
+		TagFlow: tagFlow,
+	}
+	if isSet(protosVal) {
+		protos, err := unpackStringList(protosVal)
+		if err != nil {
+			return nil, fmt.Errorf("transform.inspect(%q): protocols: %w", name, err)
+		}
+		cfg.Protocols = protos
+	}
+	tx, err := inspect.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("transform.inspect(%q): %w", name, err)
 	}
 	if err := e.registerTransform(name); err != nil {
 		return nil, err

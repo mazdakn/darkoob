@@ -1195,3 +1195,104 @@ chain("c", input = edge, transforms = [ch])
 		t.Fatal("expected error for drop_rate > 1")
 	}
 }
+
+func TestLoadInspectHTTPFlowMetaRouting(t *testing.T) {
+	startBackend := func(tag string) (string, func()) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(conn net.Conn) {
+					defer func() { _ = conn.Close() }()
+					buf := make([]byte, 2048)
+					n, err := conn.Read(buf)
+					if n > 0 {
+						_, _ = conn.Write([]byte(tag))
+					}
+					_ = err
+				}(c)
+			}
+		}()
+		return ln.Addr().String(), func() { _ = ln.Close() }
+	}
+
+	apiAddr, stopAPI := startBackend("API_BACKEND")
+	defer stopAPI()
+	webAddr, stopWeb := startBackend("WEB_BACKEND")
+	defer stopWeb()
+
+	script := fmt.Sprintf(`
+flows(tcp_timeout = "30s")
+edge = io.tcp_server("edge", listen = "127.0.0.1:0")
+api  = io.tcp_client("api", remote = %q, bidirectional = True)
+web  = io.tcp_client("web", remote = %q, bidirectional = True)
+l7   = transform.inspect("l7", protocols = ["http"], tag_flow = True)
+
+dispatch = fanout(
+    "http_router",
+    routes = [
+        route(to = api, name = "api", flow_meta = {"http.host": "api.local"}),
+    ],
+    default = web,
+)
+
+chain("forward", input = edge, transforms = [l7], output = dispatch)
+chain("reverse", input = [api.reply, web.reply], fan_in = True, output = edge.reply)
+`, apiAddr, webAddr)
+
+	res, err := config.Load("l7_route.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*tcpserver.Server)
+	probe := func(host string) string {
+		t.Helper()
+		c, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\n\r\n", host)
+		_, _ = c.Write([]byte(req))
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 64)
+		n, err := c.Read(buf)
+		if err != nil {
+			t.Fatalf("Read(%s): %v", host, err)
+		}
+		return string(buf[:n])
+	}
+
+	if got := probe("api.local"); got != "API_BACKEND" {
+		t.Fatalf("api.local routed to %q; want API_BACKEND", got)
+	}
+	if got := probe("www.local"); got != "WEB_BACKEND" {
+		t.Fatalf("www.local routed to %q; want WEB_BACKEND", got)
+	}
+
+	// Unknown inspect protocol rejected statically.
+	if err := config.Validate("bad_inspect.star", `
+edge = io.tcp_server("edge", listen = "127.0.0.1:0")
+l7 = transform.inspect("l7", protocols = ["unknown"])
+chain("c", input = edge, transforms = [l7])
+`, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error for unknown inspect protocol")
+	}
+}
