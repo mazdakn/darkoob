@@ -10,8 +10,7 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 )
 
@@ -22,13 +21,13 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
+	srv, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
+	cli, err := udp.NewClient(udp.ClientConfig{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 
 	pcapPath := filepath.Join(t.TempDir(), "tap.pcap")

@@ -1,4 +1,4 @@
-package udpclient_test
+package udp_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/io/udpclient"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -19,12 +19,12 @@ func TestClientStatelessForward(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	client, err := udpclient.New(udpclient.Config{
+	client, err := udp.NewClient(udp.ClientConfig{
 		Name:       "out-udp",
 		RemoteAddr: sink.LocalAddr().String(),
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -71,13 +71,13 @@ func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
 		}
 	}()
 
-	client, err := udpclient.New(udpclient.Config{
+	client, err := udp.NewClient(udp.ClientConfig{
 		RemoteAddr:     upstream.LocalAddr().String(),
 		Bidirectional:  true,
 		SessionTimeout: 80 * time.Millisecond,
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -142,13 +142,13 @@ func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
 }
 
 func TestClientValidation(t *testing.T) {
-	if _, err := udpclient.New(udpclient.Config{}); err == nil {
-		t.Error("New() without remote addr or UsePacketDst expected error")
+	if _, err := udp.NewClient(udp.ClientConfig{}); err == nil {
+		t.Error("NewClient() without remote addr or UsePacketDst expected error")
 	}
-	if _, err := udpclient.New(udpclient.Config{RemoteAddr: "127.0.0.1:9000", SessionTimeout: -time.Second}); err == nil {
+	if _, err := udp.NewClient(udp.ClientConfig{RemoteAddr: "127.0.0.1:9000", SessionTimeout: -time.Second}); err == nil {
 		t.Error("negative SessionTimeout expected error")
 	}
-	if _, err := udpclient.New(udpclient.Config{RemoteAddr: "127.0.0.1:9000", MaxSessions: -2}); err == nil {
+	if _, err := udp.NewClient(udp.ClientConfig{RemoteAddr: "127.0.0.1:9000", MaxSessions: -2}); err == nil {
 		t.Error("MaxSessions(-2) expected error")
 	}
 }
@@ -175,7 +175,7 @@ func TestClientMaxSessionsAndReapUnblocksFullReplies(t *testing.T) {
 		}
 	}()
 
-	client, err := udpclient.New(udpclient.Config{
+	client, err := udp.NewClient(udp.ClientConfig{
 		RemoteAddr:      upstream.LocalAddr().String(),
 		Bidirectional:   true,
 		SessionTimeout:  60 * time.Millisecond,
@@ -183,7 +183,7 @@ func TestClientMaxSessionsAndReapUnblocksFullReplies(t *testing.T) {
 		MaxSessions:     2,
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -253,14 +253,14 @@ func TestClientReapsSessionsWithoutReplyInputAndEvictsOnDemand(t *testing.T) {
 	defer func() { _ = upstream.Close() }()
 
 	// Bidirectional client WITHOUT starting ReplyInput().Run().
-	client, err := udpclient.New(udpclient.Config{
+	client, err := udp.NewClient(udp.ClientConfig{
 		RemoteAddr:     upstream.LocalAddr().String(),
 		Bidirectional:  true,
 		SessionTimeout: 60 * time.Millisecond,
 		MaxSessions:    1,
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -310,12 +310,12 @@ func TestClientDropsSpoofedUpstreamReplies(t *testing.T) {
 	}
 	defer func() { _ = spoofer.Close() }()
 
-	client, err := udpclient.New(udpclient.Config{
+	client, err := udp.NewClient(udp.ClientConfig{
 		RemoteAddr:    upstream.LocalAddr().String(),
 		Bidirectional: true,
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 

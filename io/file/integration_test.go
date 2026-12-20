@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 )
 
 func TestEndToEndStarlarkUDPToFileSink(t *testing.T) {
@@ -40,7 +40,7 @@ chain("cat", input = srv, transforms = [flt], output = sink)
 		t.Fatalf("Engine.Start: %v", err)
 	}
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatalf("ListenUDP sender: %v", err)

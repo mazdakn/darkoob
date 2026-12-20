@@ -1,4 +1,4 @@
-package udpclient_test
+package udp_test
 
 import (
 	"context"
@@ -8,8 +8,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
@@ -33,17 +32,17 @@ func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
 		}
 	}()
 
-	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
+	srv, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.Config{
+	cli, err := udp.NewClient(udp.ClientConfig{
 		RemoteAddr:     upstream.LocalAddr().String(),
 		Bidirectional:  true,
 		SessionTimeout: 5 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 
 	dropFwd, _ := filter.NewRule(filter.RuleConfig{Payload: "DROP_REQ", Action: filter.Drop})

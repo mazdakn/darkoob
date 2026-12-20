@@ -7,7 +7,7 @@ import (
 
 	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/io/file"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 )
 
 type catConfig struct {
@@ -66,7 +66,7 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 		return err
 	}
 
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		Name:       "udp-in",
 		ListenAddr: cfg.listenAddr,
 		Logger:     logger,

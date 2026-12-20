@@ -6,7 +6,7 @@
 //   - For symmetric L3 flows (e.g. io/tun <-> io/wireguard), forward packets
 //     (A -> B) and reverse packets (B -> A) automatically resolve to the same
 //     *Flow with DirForward and DirReverse respectively.
-//   - For NAT or proxy flows (e.g. io/udpserver -> io/udpclient), outputs can
+//   - For NAT or proxy flows (e.g. io/udp Server -> Client), outputs can
 //     register an asymmetric reply tuple via Table.BindReplyTuple so upstream
 //     replies resolve to the exact same *Flow and share its metadata.
 package flow

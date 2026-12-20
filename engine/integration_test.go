@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -23,14 +22,14 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	// Build darkoob pipeline: udpserver -> filter -> udpclient.
-	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
+	// Build darkoob pipeline: udp.Server -> filter -> udp.Client.
+	srv, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
+	cli, err := udp.NewClient(udp.ClientConfig{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 
 	dropRule, err := filter.NewRule(filter.RuleConfig{
@@ -131,13 +130,13 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 	}
 	defer func() { _ = sink.Close() }()
 
-	srv, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0"})
+	srv, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0"})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
-	cli, err := udpclient.New(udpclient.Config{RemoteAddr: sink.LocalAddr().String()})
+	cli, err := udp.NewClient(udp.ClientConfig{RemoteAddr: sink.LocalAddr().String()})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 
 	tapCh := make(chan string, 4)

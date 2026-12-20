@@ -1,6 +1,12 @@
-// Package udpserver provides a UDP listener Input I/O module for darkoob, plus
-// an optional ReplyOutput sharing the listener socket for bidirectional flows.
-package udpserver
+// Package udp provides UDP I/O modules for darkoob:
+//
+//   - Server (module.Input): listens for UDP datagrams, emits darkoob Packets,
+//     and exposes ReplyOutput() / OutputPort("reply") sharing the listener
+//     socket(s) for reverse-chain traffic.
+//   - Client (module.Output): sends packets over UDP in either stateless
+//     one-way mode or session-aware bidirectional mode with ReplyInput() /
+//     InputPort("reply") emitting upstream responses.
+package udp
 
 import (
 	"context"
@@ -23,8 +29,8 @@ import (
 
 const defaultReadBufferSize = 64 * 1024
 
-// Config configures a UDP Server. Zero values apply safe defaults.
-type Config struct {
+// ServerConfig configures a UDP Server. Zero values apply safe defaults.
+type ServerConfig struct {
 	Name           string
 	ListenAddr     string
 	ReadBufferSize int
@@ -33,12 +39,12 @@ type Config struct {
 }
 
 // Validate checks c for invalid field values without opening sockets.
-func (c Config) Validate() error {
+func (c ServerConfig) Validate() error {
 	if c.ListenAddr == "" {
-		return fmt.Errorf("udpserver requires ListenAddr")
+		return fmt.Errorf("udp server requires ListenAddr")
 	}
 	if err := netutil.ValidateHostPort(c.ListenAddr, true, true); err != nil {
-		return fmt.Errorf("udpserver listen: %w", err)
+		return fmt.Errorf("udp server listen: %w", err)
 	}
 	if c.ReadBufferSize < 0 {
 		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
@@ -72,8 +78,8 @@ var (
 	_ io.Closer             = replyOutput{}
 )
 
-// New binds a UDP listener and returns a ready-to-run Server.
-func New(cfg Config) (*Server, error) {
+// NewServer binds a UDP listener and returns a ready-to-run Server.
+func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -127,7 +133,7 @@ func (s *Server) Status() (string, []slog.Attr) {
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
 func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
-		return fmt.Errorf("udpserver %q: emit function must not be nil", s.name)
+		return fmt.Errorf("udp server %q: emit function must not be nil", s.name)
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -192,10 +198,10 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 				continue
 			}
 			if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ECONNRESET) {
-				s.logger.Debug("udpserver transient read error", "module", s.name, "err", err)
+				s.logger.Debug("udp server transient read error", "module", s.name, "err", err)
 				continue
 			}
-			return fmt.Errorf("udpserver %q read: %w", s.name, err)
+			return fmt.Errorf("udp server %q read: %w", s.name, err)
 		}
 
 		src := netutil.NormalizeAddrPort(clientAddr)
@@ -214,7 +220,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 			if ctx.Err() != nil {
 				return nil
 			}
-			s.logger.Error("udpserver emit error", "module", s.name, "err", err)
+			s.logger.Error("udp server emit error", "module", s.name, "err", err)
 		}
 	}
 }
@@ -233,7 +239,7 @@ func (s *Server) OutputPort(name string) (module.Output, error) {
 	case "reply":
 		return s.ReplyOutput(), nil
 	default:
-		return nil, fmt.Errorf("udpserver %q: unknown output port %q (supported: reply)", s.name, name)
+		return nil, fmt.Errorf("udp server %q: unknown output port %q (supported: reply)", s.name, name)
 	}
 }
 
@@ -264,7 +270,7 @@ func (r replyOutput) Close() error {
 
 func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
-		return fmt.Errorf("udpserver %q reply: nil packet", r.server.name)
+		return fmt.Errorf("udp server %q reply: nil packet", r.server.name)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -272,7 +278,7 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 	if !pkt.Dst.IsValid() {
-		return fmt.Errorf("udpserver %q reply: invalid destination address", r.server.name)
+		return fmt.Errorf("udp server %q reply: invalid destination address", r.server.name)
 	}
 	conn := r.server.conns[0]
 	if len(r.server.conns) > 1 {

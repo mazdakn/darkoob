@@ -1,7 +1,12 @@
-// Package tcpserver provides a TCP listener Input I/O module for darkoob, plus
-// a paired ReplyOutput that writes reverse-chain packets back over each
-// client's established TCP connection.
-package tcpserver
+// Package tcp provides TCP I/O modules for darkoob:
+//
+//   - Server (module.Input): accepts TCP connections, emits stream chunks as
+//     darkoob Packets, and exposes ReplyOutput() / OutputPort("reply") to write
+//     reverse-chain packets back over each client's established connection.
+//   - Client (module.Output): sends payloads over TCP in either one-way mode or
+//     session-aware bidirectional mode with ReplyInput() / InputPort("reply")
+//     emitting upstream stream chunks.
+package tcp
 
 import (
 	"bytes"
@@ -29,12 +34,12 @@ const (
 )
 
 // UnlimitedConnections disables the concurrent connection cap in
-// Config.MaxConnections. Leaving MaxConnections at its zero value applies the
-// safe default cap (1024).
+// ServerConfig.MaxConnections. Leaving MaxConnections at its zero value applies
+// the safe default cap (1024).
 const UnlimitedConnections = -1
 
-// Config configures a TCP Server. Zero values apply safe defaults.
-type Config struct {
+// ServerConfig configures a TCP Server. Zero values apply safe defaults.
+type ServerConfig struct {
 	Name           string
 	ListenAddr     string
 	ReadBufferSize int
@@ -44,12 +49,12 @@ type Config struct {
 }
 
 // Validate checks c for invalid field values without opening sockets.
-func (c Config) Validate() error {
+func (c ServerConfig) Validate() error {
 	if c.ListenAddr == "" {
-		return fmt.Errorf("tcpserver requires ListenAddr")
+		return fmt.Errorf("tcp server requires ListenAddr")
 	}
 	if err := netutil.ValidateHostPort(c.ListenAddr, true, true); err != nil {
-		return fmt.Errorf("tcpserver listen: %w", err)
+		return fmt.Errorf("tcp server listen: %w", err)
 	}
 	if c.ReadBufferSize < 0 {
 		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
@@ -113,8 +118,8 @@ var (
 	_ io.Closer             = replyOutput{}
 )
 
-// New binds a TCP listener and returns a ready-to-run Server.
-func New(cfg Config) (*Server, error) {
+// NewServer binds a TCP listener and returns a ready-to-run Server.
+func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -180,7 +185,7 @@ func (s *Server) Status() (string, []slog.Attr) {
 // ctx is canceled or the listener is closed.
 func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	if emit == nil {
-		return fmt.Errorf("tcpserver %q: emit function must not be nil", s.name)
+		return fmt.Errorf("tcp server %q: emit function must not be nil", s.name)
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -218,7 +223,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 				_ = s.ln.SetDeadline(time.Time{})
 				continue
 			}
-			return fmt.Errorf("tcpserver %q accept: %w", s.name, err)
+			return fmt.Errorf("tcp server %q accept: %w", s.name, err)
 		}
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
@@ -230,7 +235,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 
 		if !s.registerConn(cc) {
 			cc.close()
-			s.logger.Warn("tcpserver max connections reached; rejecting client",
+			s.logger.Warn("tcp server max connections reached; rejecting client",
 				"module", s.name, "client", remoteAP, "max_connections", s.maxConns)
 			continue
 		}
@@ -298,7 +303,7 @@ func (s *Server) readConnLoop(ctx context.Context, cc *clientConn, emit module.E
 				Size:    uint32(n),
 			}
 			if emitErr := emit(ctx, pkt); emitErr != nil && ctx.Err() == nil {
-				s.logger.Error("tcpserver emit error", "module", s.name, "client", cc.addr, "err", emitErr)
+				s.logger.Error("tcp server emit error", "module", s.name, "client", cc.addr, "err", emitErr)
 			}
 		}
 		if err != nil {
@@ -362,7 +367,7 @@ func (s *Server) OutputPort(name string) (module.Output, error) {
 	case "reply":
 		return s.ReplyOutput(), nil
 	default:
-		return nil, fmt.Errorf("tcpserver %q: unknown output port %q (supported: reply)", s.name, name)
+		return nil, fmt.Errorf("tcp server %q: unknown output port %q (supported: reply)", s.name, name)
 	}
 }
 
@@ -392,7 +397,7 @@ func (r replyOutput) Close() error { return r.server.Close() }
 
 func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
-		return fmt.Errorf("tcpserver %q reply: nil packet", r.server.name)
+		return fmt.Errorf("tcp server %q reply: nil packet", r.server.name)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -400,7 +405,7 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 	if !pkt.Dst.IsValid() {
-		return fmt.Errorf("tcpserver %q reply: invalid destination address", r.server.name)
+		return fmt.Errorf("tcp server %q reply: invalid destination address", r.server.name)
 	}
 
 	dst := netutil.NormalizeAddrPort(pkt.Dst)
@@ -408,7 +413,7 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	cc, ok := r.server.conns[dst]
 	r.server.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("tcpserver %q reply: no active connection for %s", r.server.name, dst)
+		return fmt.Errorf("tcp server %q reply: no active connection for %s", r.server.name, dst)
 	}
 
 	if len(pkt.Payload) == 0 {
@@ -421,7 +426,7 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	cc.writeMu.Unlock()
 	if err != nil {
 		r.server.removeConn(cc)
-		return fmt.Errorf("tcpserver %q reply write to %s: %w", r.server.name, dst, err)
+		return fmt.Errorf("tcp server %q reply write to %s: %w", r.server.name, dst, err)
 	}
 	cc.touch(r.server.epoch)
 	return nil

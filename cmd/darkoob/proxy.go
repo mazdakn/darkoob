@@ -9,8 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/internal/logutil"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
@@ -110,7 +109,7 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 		return err
 	}
 
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		Name:       "udp-in",
 		ListenAddr: cfg.listenAddr,
 		Logger:     logger,
@@ -120,7 +119,7 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	}
 	defer func() { _ = srv.Close() }()
 
-	cli, err := udpclient.New(udpclient.Config{
+	cli, err := udp.NewClient(udp.ClientConfig{
 		Name:           "udp-out",
 		RemoteAddr:     cfg.remoteAddr,
 		Bidirectional:  cfg.bidirectional,

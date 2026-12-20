@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/internal/logutil"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
@@ -43,7 +43,7 @@ func runEcho(ctx context.Context, cfg echoConfig) error {
 		return err
 	}
 
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		Name:       "udp-in",
 		ListenAddr: cfg.listenAddr,
 		Logger:     logger,

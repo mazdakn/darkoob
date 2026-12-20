@@ -1,6 +1,6 @@
 # transform/echo
 
-Package `echo` provides a `module.Transformer` that turns incoming packets around by swapping source and destination endpoints (and interfaces), and optionally prepending a byte prefix to the payload. It is typically paired with a server reply output (such as `io/udpserver`'s `reply` port) to echo packets back to their sender.
+Package `echo` provides a `module.Transformer` that turns incoming packets around by swapping source and destination endpoints (and interfaces), and optionally prepending a byte prefix to the payload. It is typically paired with a server reply output (such as `io/udp`'s server `reply` port) to echo packets back to their sender.
 
 ## How It Works
 

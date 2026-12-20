@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 )
 
 func TestVersionCmd(t *testing.T) {
@@ -462,7 +462,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 			logLevel:    "error",
 			logLevelSet: true,
 		}, reloadCh, func(res *config.Result, metricsAddr string) {
-			srv := res.IO["edge"].(*udpserver.Server)
+			srv := res.IO["edge"].(*udp.Server)
 			started <- startInfo{udpAddr: srv.Addr().String(), metricsAddr: metricsAddr}
 		})
 	}()

@@ -3,7 +3,7 @@
 // Packets with Packet.Meta[packet.MetaCaptureRaw] (such as those emitted by
 // io/afpacket) are written verbatim with their capture timestamp and original
 // length. For L4 UDP packets without raw capture bytes (such as packets tapped
-// from io/udpserver via a FanOut), Writer synthesizes a valid Raw IPv4/IPv6 +
+// from io/udp.Server via a FanOut), Writer synthesizes a valid Raw IPv4/IPv6 +
 // UDP frame when using LinkTypeRaw.
 package pcap
 

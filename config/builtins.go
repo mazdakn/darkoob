@@ -19,11 +19,9 @@ import (
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/tcpclient"
-	"github.com/mazdakn/darkoob/io/tcpserver"
+	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/io/tun"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -420,7 +418,7 @@ func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	); err != nil {
 		return nil, err
 	}
-	cfg := udpserver.Config{
+	cfg := udp.ServerConfig{
 		Name:       name,
 		ListenAddr: listen,
 	}
@@ -436,7 +434,7 @@ func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	return e.addIO(name, ioCaps{isInput: true, outputPorts: []string{"reply"}}, func(b *buildState) (any, error) {
 		c := cfg
 		c.Logger = b.logger
-		return udpserver.New(c)
+		return udp.NewServer(c)
 	})
 }
 
@@ -458,7 +456,7 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	); err != nil {
 		return nil, err
 	}
-	cfg := udpclient.Config{
+	cfg := udp.ClientConfig{
 		Name:          name,
 		RemoteAddr:    remote,
 		UsePacketDst:  usePacketDst,
@@ -467,7 +465,7 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	if err := setPosDur(&cfg.SessionTimeout, "session_timeout", sessTO); err != nil {
 		return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
 	}
-	if err := setLimitInt(&cfg.MaxSessions, "max_sessions", maxSess, udpclient.UnlimitedSessions); err != nil {
+	if err := setLimitInt(&cfg.MaxSessions, "max_sessions", maxSess, udp.UnlimitedSessions); err != nil {
 		return nil, fmt.Errorf("io.udp_client(%q): %w", name, err)
 	}
 	if err := setPosInt(&cfg.ReadBufferSize, "read_buffer_size", readBuf); err != nil {
@@ -487,7 +485,7 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 		c := cfg
 		c.Logger = b.logger
 		c.Flows = b.flows
-		return udpclient.New(c)
+		return udp.NewClient(c)
 	})
 }
 
@@ -505,14 +503,14 @@ func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	); err != nil {
 		return nil, err
 	}
-	cfg := tcpserver.Config{
+	cfg := tcp.ServerConfig{
 		Name:       name,
 		ListenAddr: listen,
 	}
 	if err := setPosInt(&cfg.ReadBufferSize, "read_buffer_size", readBuf); err != nil {
 		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
 	}
-	if err := setLimitInt(&cfg.MaxConnections, "max_connections", maxConnsV, tcpserver.UnlimitedConnections); err != nil {
+	if err := setLimitInt(&cfg.MaxConnections, "max_connections", maxConnsV, tcp.UnlimitedConnections); err != nil {
 		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
 	}
 	if err := setPosDur(&cfg.IdleTimeout, "idle_timeout", idleTOV); err != nil {
@@ -524,7 +522,7 @@ func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	return e.addIO(name, ioCaps{isInput: true, outputPorts: []string{"reply"}}, func(b *buildState) (any, error) {
 		c := cfg
 		c.Logger = b.logger
-		return tcpserver.New(c)
+		return tcp.NewServer(c)
 	})
 }
 
@@ -547,7 +545,7 @@ func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	); err != nil {
 		return nil, err
 	}
-	cfg := tcpclient.Config{
+	cfg := tcp.ClientConfig{
 		Name:          name,
 		RemoteAddr:    remote,
 		UsePacketDst:  usePacketDst,
@@ -559,7 +557,7 @@ func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	if err := setPosDur(&cfg.SessionTimeout, "session_timeout", sessTO); err != nil {
 		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
 	}
-	if err := setLimitInt(&cfg.MaxSessions, "max_sessions", maxSess, tcpclient.UnlimitedSessions); err != nil {
+	if err := setLimitInt(&cfg.MaxSessions, "max_sessions", maxSess, tcp.UnlimitedSessions); err != nil {
 		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
 	}
 	if err := setPosInt(&cfg.ReadBufferSize, "read_buffer_size", readBuf); err != nil {
@@ -579,7 +577,7 @@ func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 		c := cfg
 		c.Logger = b.logger
 		c.Flows = b.flows
-		return tcpclient.New(c)
+		return tcp.NewClient(c)
 	})
 }
 

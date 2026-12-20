@@ -14,9 +14,8 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/tcpserver"
-	"github.com/mazdakn/darkoob/io/udpclient"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/tcp"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -86,7 +85,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 		}
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatalf("ListenUDP client: %v", err)
@@ -163,7 +162,7 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	client, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	defer func() { _ = client.Close() }()
 
@@ -260,7 +259,7 @@ chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	defer func() { _ = c1.Close() }()
 	_, _ = c1.WriteToUDPAddrPort([]byte("DENY"), srv.Addr())
@@ -360,9 +359,9 @@ chain("ingress", input = wg.reply, output = out)
 	}
 
 	// Verify value-type ReplyInput adapters compare equal and are rejected on duplicate Bind.
-	cli, err := udpclient.New(udpclient.Config{Name: "c", RemoteAddr: "127.0.0.1:9000", Bidirectional: true})
+	cli, err := udp.NewClient(udp.ClientConfig{Name: "c", RemoteAddr: "127.0.0.1:9000", Bidirectional: true})
 	if err != nil {
-		t.Fatalf("udpclient.New: %v", err)
+		t.Fatalf("udp.NewClient: %v", err)
 	}
 	defer func() { _ = cli.Close() }()
 	eng := engine.New(engine.Config{})
@@ -863,7 +862,7 @@ chain("reverse", input = [vip.reply, std.reply], fan_in = True, output = edge.re
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 
 	sendAndRecv := func(msg string) (string, error) {
 		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -1068,7 +1067,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*tcpserver.Server)
+	srv := res.IO["edge"].(*tcp.Server)
 	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
@@ -1112,7 +1111,7 @@ chain("main", input = edge, transforms = [rl, ec], output = edge.reply)
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
@@ -1168,7 +1167,7 @@ chain("main", input = edge, transforms = [chaos, ec], output = edge.reply)
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
@@ -1261,7 +1260,7 @@ chain("reverse", input = [api.reply, web.reply], fan_in = True, output = edge.re
 		_ = res.Engine.Stop(stopCtx)
 	}()
 
-	srv := res.IO["edge"].(*tcpserver.Server)
+	srv := res.IO["edge"].(*tcp.Server)
 	probe := func(host string) string {
 		t.Helper()
 		c, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)

@@ -1,4 +1,4 @@
-package tcpclient_test
+package tcp_test
 
 import (
 	"context"
@@ -10,8 +10,7 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/io/tcpclient"
-	"github.com/mazdakn/darkoob/io/tcpserver"
+	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -46,8 +45,8 @@ func startTCPEcho(t *testing.T, prefix string) (string, func()) {
 	return ln.Addr().String(), func() { _ = ln.Close() }
 }
 
-func TestConfigValidation(t *testing.T) {
-	bad := []tcpclient.Config{
+func TestClientConfigValidation(t *testing.T) {
+	bad := []tcp.ClientConfig{
 		{},
 		{RemoteAddr: "invalid"},
 		{RemoteAddr: "127.0.0.1:9000", DialTimeout: -time.Second},
@@ -82,12 +81,12 @@ func TestOneWayForwarding(t *testing.T) {
 		received <- string(buf[:n])
 	}()
 
-	cli, err := tcpclient.New(tcpclient.Config{
+	cli, err := tcp.NewClient(tcp.ClientConfig{
 		Name:       "oneway",
 		RemoteAddr: ln.Addr().String(),
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewClient: %v", err)
 	}
 	defer func() { _ = cli.Close() }()
 
@@ -122,14 +121,14 @@ func TestBidirectionalTCPProxyWithFlowTracking(t *testing.T) {
 	}
 	defer func() { _ = tbl.Close() }()
 
-	srv, err := tcpserver.New(tcpserver.Config{
+	srv, err := tcp.NewServer(tcp.ServerConfig{
 		Name:       "edge",
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
-		t.Fatalf("tcpserver.New: %v", err)
+		t.Fatalf("tcp.NewServer: %v", err)
 	}
-	cli, err := tcpclient.New(tcpclient.Config{
+	cli, err := tcp.NewClient(tcp.ClientConfig{
 		Name:          "up",
 		RemoteAddr:    upAddr,
 		Bidirectional: true,
@@ -137,7 +136,7 @@ func TestBidirectionalTCPProxyWithFlowTracking(t *testing.T) {
 	})
 	if err != nil {
 		_ = srv.Close()
-		t.Fatalf("tcpclient.New: %v", err)
+		t.Fatalf("tcp.NewClient: %v", err)
 	}
 
 	fwd, _ := engine.NewChain(engine.ChainConfig{Name: "forward", Output: cli})
@@ -188,14 +187,14 @@ func TestMaxSessionsCap(t *testing.T) {
 	upAddr, stopUp := startTCPEcho(t, "")
 	defer stopUp()
 
-	cli, err := tcpclient.New(tcpclient.Config{
+	cli, err := tcp.NewClient(tcp.ClientConfig{
 		RemoteAddr:     upAddr,
 		Bidirectional:  true,
 		MaxSessions:    1,
 		SessionTimeout: 2 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewClient: %v", err)
 	}
 	defer func() { _ = cli.Close() }()
 

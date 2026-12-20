@@ -1,4 +1,4 @@
-package udpserver_test
+package udp_test
 
 import (
 	"context"
@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestServerReceiveAndReply(t *testing.T) {
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		Name:       "test-udp",
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
 
@@ -57,7 +57,7 @@ func TestServerReceiveAndReply(t *testing.T) {
 	select {
 	case received = <-gotCh:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for packet from udpserver")
+		t.Fatal("timed out waiting for packet from udp server")
 	}
 
 	if received.Proto != proto.UDP {
@@ -103,30 +103,30 @@ func TestServerReceiveAndReply(t *testing.T) {
 			t.Fatalf("Run returned error on cancel: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for udpserver.Run to exit")
+		t.Fatal("timed out waiting for udp.Server.Run to exit")
 	}
 }
 
 func TestServerValidation(t *testing.T) {
-	if _, err := udpserver.New(udpserver.Config{}); err == nil {
-		t.Error("New() without listen addr expected error")
+	if _, err := udp.NewServer(udp.ServerConfig{}); err == nil {
+		t.Error("NewServer() without listen addr expected error")
 	}
-	if _, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0", ReadBufferSize: -1}); err == nil {
+	if _, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0", ReadBufferSize: -1}); err == nil {
 		t.Error("negative ReadBufferSize expected error")
 	}
-	if _, err := udpserver.New(udpserver.Config{ListenAddr: "127.0.0.1:0", Workers: -1}); err == nil {
+	if _, err := udp.NewServer(udp.ServerConfig{ListenAddr: "127.0.0.1:0", Workers: -1}); err == nil {
 		t.Error("negative Workers expected error")
 	}
 }
 
 func TestServerMultiWorkerReceiveAndReply(t *testing.T) {
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		Name:       "multi-udp",
 		ListenAddr: "127.0.0.1:0",
 		Workers:    4,
 	})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
 
@@ -194,16 +194,16 @@ func TestServerMultiWorkerReceiveAndReply(t *testing.T) {
 			t.Fatalf("Run returned error on cancel: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for multi-worker udpserver.Run to exit")
+		t.Fatal("timed out waiting for multi-worker udp.Server.Run to exit")
 	}
 }
 
 func TestServerRestartableRun(t *testing.T) {
-	srv, err := udpserver.New(udpserver.Config{
+	srv, err := udp.NewServer(udp.ServerConfig{
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
-		t.Fatalf("udpserver.New: %v", err)
+		t.Fatalf("udp.NewServer: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
 

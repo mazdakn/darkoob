@@ -2,7 +2,7 @@
 
 Package `pcap` provides pure-Go libpcap (`.pcap`) I/O modules without `libpcap` or CGO:
 
-- **`Writer` (`module.Output`, Starlark `io.pcap`)**: writes microsecond-resolution, little-endian `.pcap` files. Packets carrying raw capture bytes in `Packet.Meta` (such as those from `io/afpacket`, `io/tun`, or `io/pcap.Reader`) are written verbatim; L4 UDP packets without raw capture bytes (such as packets tapped from `io/udpserver` via a `FanOut`) are automatically synthesized into valid Raw IPv4/IPv6 + UDP frames when using `LinkTypeRaw`.
+- **`Writer` (`module.Output`, Starlark `io.pcap`)**: writes microsecond-resolution, little-endian `.pcap` files. Packets carrying raw capture bytes in `Packet.Meta` (such as those from `io/afpacket`, `io/tun`, or `io/pcap.Reader`) are written verbatim; L4 UDP packets without raw capture bytes (such as packets tapped from `io/udp.Server` via a `FanOut`) are automatically synthesized into valid Raw IPv4/IPv6 + UDP frames when using `LinkTypeRaw`.
 - **`Reader` (`module.Input`, Starlark `io.pcap_reader`)**: reads classic microsecond and nanosecond `.pcap` files (little- or big-endian; Raw IP, Ethernet + 802.1Q VLAN, Linux SLL, and BSD loopback) into decoded `*packet.Packet` values for offline replay and pipeline testing, exiting cleanly at EOF.
 
 ## How It Works

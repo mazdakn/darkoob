@@ -1,4 +1,4 @@
-package tcpserver_test
+package tcp_test
 
 import (
 	"context"
@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/tcpserver"
+	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
-func TestConfigValidation(t *testing.T) {
-	bad := []tcpserver.Config{
+func TestServerConfigValidation(t *testing.T) {
+	bad := []tcp.ServerConfig{
 		{},
 		{ListenAddr: "invalid"},
 		{ListenAddr: "127.0.0.1:0", ReadBufferSize: -1},
@@ -30,13 +30,13 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestServerEchoAndHalfCloseReply(t *testing.T) {
-	srv, err := tcpserver.New(tcpserver.Config{
+	srv, err := tcp.NewServer(tcp.ServerConfig{
 		Name:        "edge",
 		ListenAddr:  "127.0.0.1:0",
 		IdleTimeout: 2 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewServer: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
 
@@ -96,13 +96,13 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 }
 
 func TestServerMaxConnectionsCap(t *testing.T) {
-	srv, err := tcpserver.New(tcpserver.Config{
+	srv, err := tcp.NewServer(tcp.ServerConfig{
 		ListenAddr:     "127.0.0.1:0",
 		MaxConnections: 1,
 		IdleTimeout:    2 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewServer: %v", err)
 	}
 	defer func() { _ = srv.Close() }()
 

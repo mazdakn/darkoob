@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/io/udpserver"
+	"github.com/mazdakn/darkoob/io/udp"
 )
 
 func TestEndToEndStarlarkBidirectionalFlowPipeline(t *testing.T) {
@@ -89,7 +89,7 @@ chain("reverse", input = up.reply, transforms = [rev_fw, rev_tx], output = edge.
 		}
 	}()
 
-	srv := res.IO["edge"].(*udpserver.Server)
+	srv := res.IO["edge"].(*udp.Server)
 
 	// Denied client sends "DENY" -> rejected at flow_create before reaching upstream.
 	deniedClient, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
