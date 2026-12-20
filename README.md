@@ -4,7 +4,7 @@
 
 ## Architecture
 
-- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/udpclient` reply port).
+- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udpclient` reply port).
 - **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/echo`, `transform/starlark`).
 - **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udpclient`, `io/udpserver` reply port, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
@@ -158,7 +158,7 @@ Flags (`darkoob proxy`):
 | [`transform/starlark`](transform/starlark/README.md) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
-| [`io/pcap`](io/pcap/README.md) | Standard `.pcap` file writer `Output` (verbatim capture records or synthesized Raw IP UDP) |
+| [`io/pcap`](io/pcap/README.md) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
 | [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpserver`](io/udpserver/README.md) | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpclient`](io/udpclient/README.md) | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |

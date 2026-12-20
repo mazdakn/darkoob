@@ -41,9 +41,10 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"udp_server": starlark.NewBuiltin("io.udp_server", e.builtinUDPServer),
 			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinUDPClient),
 			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinAFPacket),
-			"file":       starlark.NewBuiltin("io.file", e.builtinFile),
-			"pcap":       starlark.NewBuiltin("io.pcap", e.builtinPCAP),
-			"tun":        starlark.NewBuiltin("io.tun", e.builtinTUN),
+			"file":        starlark.NewBuiltin("io.file", e.builtinFile),
+			"pcap":        starlark.NewBuiltin("io.pcap", e.builtinPCAP),
+			"pcap_reader": starlark.NewBuiltin("io.pcap_reader", e.builtinPCAPReader),
+			"tun":         starlark.NewBuiltin("io.tun", e.builtinTUN),
 			"wireguard":  starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
 		},
 	}
@@ -578,6 +579,38 @@ func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args s
 	}
 	return e.addIO(name, ioCaps{isOutput: true}, func(_ *buildState) (any, error) {
 		return pcap.New(cfg)
+	})
+}
+
+func (e *scriptEnv) builtinPCAPReader(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, path string
+		maxPktsV   starlark.Value
+		realtime   bool
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"path", &path,
+		"max_packets?", &maxPktsV,
+		"realtime?", &realtime,
+	); err != nil {
+		return nil, err
+	}
+	cfg := pcap.ReaderConfig{
+		Name:     name,
+		Path:     path,
+		Realtime: realtime,
+	}
+	if err := setNonNegInt(&cfg.MaxPackets, "max_packets", maxPktsV); err != nil {
+		return nil, fmt.Errorf("io.pcap_reader(%q): %w", name, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("io.pcap_reader(%q): %w", name, err)
+	}
+	return e.addIO(name, ioCaps{isInput: true}, func(b *buildState) (any, error) {
+		c := cfg
+		c.Logger = b.logger
+		return pcap.NewReader(c)
 	})
 }
 

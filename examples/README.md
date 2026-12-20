@@ -9,6 +9,7 @@ Ready-to-use pipeline configurations demonstrating darkoob's core modules and to
 | [`flow_hooks_rewrite.star`](flow_hooks_rewrite.star) | `flows(on_create=..., on_established=...)` admission/metadata hooks + `transform.starlark` packet rewriting |
 | [`wireguard_firewall.star`](wireguard_firewall.star) | Pure-Go userspace WireGuard tunnel (`io.tun` ↔ `io.wireguard`) with inline ICMP drop filter and `.pcap` tap |
 | [`packet_capture.star`](packet_capture.star) | Linux L3 `io.afpacket` → `transform.filter` → `io.pcap` capture pipeline (no `tcpdump` or `libpcap`) |
+| [`pcap_replay_filter.star`](pcap_replay_filter.star) | Offline `.pcap` replay (`io.pcap_reader` → `transform.filter` → `io.pcap`) with zero sockets or root |
 
 ## Usage
 

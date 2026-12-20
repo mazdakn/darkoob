@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +13,12 @@ import (
 
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestLoadBidirectionalProxyFilterAndBroadcastTap(t *testing.T) {
@@ -894,5 +897,70 @@ flt = transform.filter("f", rules = [rule(flow_meta = "vip", action = "drop")])
 chain("c", input = srv, transforms = [flt])
 `, config.LoadConfig{}); err == nil || !strings.Contains(err.Error(), "expected dict") {
 		t.Fatalf("expected dict error for flow_meta, got %v", err)
+	}
+}
+
+func TestPCAPReplayOfflinePipeline(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "in.pcap")
+	outPath := filepath.Join(dir, "out.pcap")
+
+	w, err := pcap.New(pcap.Config{Path: inPath, LinkType: pcap.LinkTypeRaw})
+	if err != nil {
+		t.Fatalf("pcap.New: %v", err)
+	}
+	for _, msg := range []string{"allow-1", "secret-drop", "allow-2"} {
+		if err := w.Write(context.Background(), &packet.Packet{
+			Proto:   proto.UDP,
+			Src:     netip.MustParseAddrPort("10.0.0.1:5000"),
+			Dst:     netip.MustParseAddrPort("10.0.0.2:8000"),
+			Payload: []byte(msg),
+		}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	script := `
+src = io.pcap_reader("src", path = var("in"))
+flt = transform.filter(
+    "drop_secret",
+    default_action = "accept",
+    rules = [rule(name = "drop-secret", payload = "secret", action = "drop")],
+)
+out = io.pcap("out", path = var("out"), link_type = "raw", sync = True)
+chain("replay", input = src, transforms = [flt], output = out)
+`
+	res, err := config.Load("replay.star", script, config.LoadConfig{
+		Vars: map[string]string{"in": inPath, "out": outPath},
+	})
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	// Engine.Run finishes naturally when io.pcap_reader hits EOF.
+	if err := res.Engine.Run(context.Background()); err != nil {
+		t.Fatalf("Engine.Run: %v", err)
+	}
+
+	// Verify filtered output .pcap contains only the 2 surviving packets.
+	r, err := pcap.NewReader(pcap.ReaderConfig{Path: outPath})
+	if err != nil {
+		t.Fatalf("NewReader out: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	var payloads []string
+	if err := r.Run(context.Background(), func(_ context.Context, pkt *packet.Packet) error {
+		payloads = append(payloads, string(pkt.Payload))
+		return nil
+	}); err != nil {
+		t.Fatalf("Reader.Run out: %v", err)
+	}
+	if len(payloads) != 2 || payloads[0] != "allow-1" || payloads[1] != "allow-2" {
+		t.Fatalf("replayed payloads = %v; want [allow-1 allow-2]", payloads)
 	}
 }

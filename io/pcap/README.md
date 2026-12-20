@@ -1,6 +1,9 @@
 # io/pcap
 
-Package `pcap` provides a pure-Go libpcap (`.pcap`) `module.Output` that writes microsecond-resolution, little-endian `.pcap` files without `libpcap` or CGO. Packets carrying raw capture bytes in `Packet.Meta` (such as those from `io/afpacket` or `io/tun`) are written verbatim; L4 UDP packets without raw capture bytes (such as packets tapped from `io/udpserver` via a `FanOut`) are automatically synthesized into valid Raw IPv4/IPv6 + UDP frames when using `LinkTypeRaw`.
+Package `pcap` provides pure-Go libpcap (`.pcap`) I/O modules without `libpcap` or CGO:
+
+- **`Writer` (`module.Output`, Starlark `io.pcap`)**: writes microsecond-resolution, little-endian `.pcap` files. Packets carrying raw capture bytes in `Packet.Meta` (such as those from `io/afpacket`, `io/tun`, or `io/pcap.Reader`) are written verbatim; L4 UDP packets without raw capture bytes (such as packets tapped from `io/udpserver` via a `FanOut`) are automatically synthesized into valid Raw IPv4/IPv6 + UDP frames when using `LinkTypeRaw`.
+- **`Reader` (`module.Input`, Starlark `io.pcap_reader`)**: reads classic microsecond and nanosecond `.pcap` files (little- or big-endian; Raw IP, Ethernet + 802.1Q VLAN, Linux SLL, and BSD loopback) into decoded `*packet.Packet` values for offline replay and pipeline testing, exiting cleanly at EOF.
 
 ## How It Works
 
@@ -46,6 +49,16 @@ Package `pcap` provides a pure-Go libpcap (`.pcap`) `module.Output` that writes 
 | `Sync` | `sync` (bool) | `false` | Fsync file after writing global header and each packet |
 | `MaxPackets` | `max_packets` (int) | `0` (unlimited) | Cap total packet records written |
 
+### Reader Config (`pcap.ReaderConfig`, Starlark `io.pcap_reader`)
+
+| Go Field (`pcap.ReaderConfig`) | Starlark Key | Default | Description |
+| --- | --- | --- | --- |
+| `Name` | 1st argument | `"pcap-reader"` | Input module name |
+| `Path` | `path` (string, required) | — | Input `.pcap` file path to read |
+| `Reader` | — | — | Custom `io.Reader` source (mutually exclusive with `Path`) |
+| `MaxPackets` | `max_packets` (int) | `0` (unlimited) | Stop cleanly after emitting at most N packets |
+| `Realtime` | `realtime` (bool) | `false` | Pace emission using inter-packet capture timestamps |
+
 ## Usage
 
 ### Go
@@ -66,8 +79,8 @@ defer out.Close()
 ### Starlark
 
 ```python
-src = io.afpacket("src", iface = "eth0")
-out = io.pcap("dump", path = "/tmp/capture.pcap", link_type = "raw", sync = True)
+src = io.pcap_reader("src", path = "/tmp/input.pcap")
+out = io.pcap("dump", path = "/tmp/filtered.pcap", link_type = "raw", sync = True)
 
-chain("capture", input = src, output = out)
+chain("replay", input = src, output = out)
 ```
