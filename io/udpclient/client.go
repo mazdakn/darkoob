@@ -375,6 +375,23 @@ func (c *Client) evictExpiredLocked() []*udpSession {
 	return expired
 }
 
+func closeSessions(sessions []*udpSession) {
+	for _, s := range sessions {
+		s.close()
+	}
+}
+
+func (c *Client) ensureSessionCapacityLocked() ([]*udpSession, error) {
+	if c.maxSessions <= 0 || len(c.sessions) < c.maxSessions {
+		return nil, nil
+	}
+	expired := c.evictExpiredLocked()
+	if len(c.sessions) >= c.maxSessions {
+		return expired, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
+	}
+	return expired, nil
+}
+
 func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSession, error) {
 	c.sessionsMu.Lock()
 	if c.closed {
@@ -386,20 +403,11 @@ func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSess
 		sess.touch(c.epoch)
 		return sess, nil
 	}
-	var expired []*udpSession
-	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
-		expired = c.evictExpiredLocked()
-		if len(c.sessions) >= c.maxSessions {
-			c.sessionsMu.Unlock()
-			for _, s := range expired {
-				s.close()
-			}
-			return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
-		}
-	}
+	expired, capErr := c.ensureSessionCapacityLocked()
 	c.sessionsMu.Unlock()
-	for _, s := range expired {
-		s.close()
+	closeSessions(expired)
+	if capErr != nil {
+		return nil, capErr
 	}
 
 	network := "udp"
@@ -433,17 +441,12 @@ func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSess
 		existing.touch(c.epoch)
 		return existing, nil
 	}
-	var expired2 []*udpSession
-	if c.maxSessions > 0 && len(c.sessions) >= c.maxSessions {
-		expired2 = c.evictExpiredLocked()
-		if len(c.sessions) >= c.maxSessions {
-			c.sessionsMu.Unlock()
-			sess.close()
-			for _, s := range expired2 {
-				s.close()
-			}
-			return nil, fmt.Errorf("udpclient %q: max sessions limit (%d) reached", c.name, c.maxSessions)
-		}
+	expired2, capErr := c.ensureSessionCapacityLocked()
+	if capErr != nil {
+		c.sessionsMu.Unlock()
+		sess.close()
+		closeSessions(expired2)
+		return nil, capErr
 	}
 	c.sessions[clientAddr] = sess
 	if !c.reaperStarted {
@@ -455,9 +458,7 @@ func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSess
 		c.readUpstreamLoop(sess)
 	})
 	c.sessionsMu.Unlock()
-	for _, s := range expired2 {
-		s.close()
-	}
+	closeSessions(expired2)
 
 	return sess, nil
 }

@@ -141,8 +141,8 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	if err := w.Write(context.Background(), pkt); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if w.packetsWritten.Load() != 1 {
-		t.Fatalf("PacketsWritten = %d; want 1", w.packetsWritten.Load())
+	if w.sink.PacketsWritten() != 1 {
+		t.Fatalf("PacketsWritten = %d; want 1", w.sink.PacketsWritten())
 	}
 
 	snap, lt, recs := parsePcapStream(t, buf.Bytes())
@@ -274,8 +274,8 @@ func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 	if len(recs) != 5 {
 		t.Fatalf("wrote %d packets; want 5 (max_packets cap)", len(recs))
 	}
-	if w.packetsWritten.Load() != 5 {
-		t.Fatalf("PacketsWritten = %d; want 5", w.packetsWritten.Load())
+	if w.sink.PacketsWritten() != 5 {
+		t.Fatalf("PacketsWritten = %d; want 5", w.sink.PacketsWritten())
 	}
 }
 
@@ -285,7 +285,7 @@ func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(DevNull, sync): %v", err)
 	}
-	if wNull.syncFile != nil {
+	if wNull.sink.CanSync() {
 		t.Fatalf("expected non-regular file %q to have nil syncFile", os.DevNull)
 	}
 	pkt := &packet.Packet{
@@ -313,7 +313,7 @@ func TestWriterNonRegularFileSkipsSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(pipe, sync): %v", err)
 	}
-	if wPipe.syncFile != nil {
+	if wPipe.sink.CanSync() {
 		t.Fatal("expected pipe *os.File to have nil syncFile")
 	}
 	if err := wPipe.Write(context.Background(), pkt); err != nil {

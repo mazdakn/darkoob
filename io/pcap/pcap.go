@@ -17,11 +17,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/internal/sink"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
@@ -87,28 +86,14 @@ func (c Config) Validate() error {
 	return nil
 }
 
-type syncer interface {
-	Sync() error
-}
-
 // Writer is a libpcap Output I/O module that writes darkoob Packets in standard
 // .pcap format (microsecond resolution, little-endian).
 type Writer struct {
-	name       string
-	path       string
-	snapLen    uint32
-	linkType   uint32
-	syncWrites bool
-	maxPackets uint64
-
-	mu        sync.Mutex
-	w         io.Writer
-	syncFile  syncer
-	ownedFile *os.File
-	closed    atomic.Bool
-
-	packetsWritten atomic.Uint64
-	closeOnce      sync.Once
+	name     string
+	path     string
+	snapLen  uint32
+	linkType uint32
+	sink     *sink.Sink
 }
 
 var (
@@ -147,7 +132,7 @@ func New(cfg Config) (*Writer, error) {
 		ownedFile = f
 	}
 
-	sf := resolveSyncer(dst)
+	s := sink.New(fmt.Sprintf("pcap %q", cfg.Name), dst, ownedFile, cfg.Sync, cfg.MaxPackets)
 
 	var hdr [globalHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:4], pcapMagicMicrosec)
@@ -157,31 +142,19 @@ func New(cfg Config) (*Writer, error) {
 	binary.LittleEndian.PutUint32(hdr[16:20], cfg.SnapLen)
 	binary.LittleEndian.PutUint32(hdr[20:24], cfg.LinkType)
 
-	if _, err := dst.Write(hdr[:]); err != nil {
+	if err := s.WriteHeader(hdr[:]); err != nil {
 		if ownedFile != nil {
 			_ = ownedFile.Close()
 		}
-		return nil, fmt.Errorf("pcap %q: write global header: %w", cfg.Name, err)
-	}
-	if cfg.Sync && sf != nil {
-		if err := sf.Sync(); err != nil {
-			if ownedFile != nil {
-				_ = ownedFile.Close()
-			}
-			return nil, fmt.Errorf("pcap %q: sync global header: %w", cfg.Name, err)
-		}
+		return nil, err
 	}
 
 	return &Writer{
-		name:       cfg.Name,
-		path:       cfg.Path,
-		snapLen:    cfg.SnapLen,
-		linkType:   cfg.LinkType,
-		syncWrites: cfg.Sync,
-		maxPackets: uint64(cfg.MaxPackets),
-		w:          dst,
-		syncFile:   sf,
-		ownedFile:  ownedFile,
+		name:     cfg.Name,
+		path:     cfg.Path,
+		snapLen:  cfg.SnapLen,
+		linkType: cfg.LinkType,
+		sink:     s,
 	}, nil
 }
 
@@ -219,105 +192,46 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("pcap %q: nil packet", w.name)
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
+	return w.sink.Write(ctx, func() ([]byte, error) {
+		raw, origLen, err := w.extractFrame(pkt)
+		if err != nil {
+			return nil, fmt.Errorf("pcap %q: %w", w.name, err)
 		}
-	}
-	if w.closed.Load() {
-		return fmt.Errorf("pcap %q: writer is closed", w.name)
-	}
-	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
-		return nil
-	}
 
-	raw, origLen, err := w.extractFrame(pkt)
-	if err != nil {
-		return fmt.Errorf("pcap %q: %w", w.name, err)
-	}
-
-	inclLen := len(raw)
-	if uint64(inclLen) > uint64(w.snapLen) {
-		inclLen = int(w.snapLen)
-		raw = raw[:inclLen]
-	}
-	if uint64(origLen) < uint64(inclLen) {
-		origLen = uint32(inclLen)
-	}
-
-	ts := extractTimestamp(pkt)
-	var tsSec, tsUsec uint32
-	if sec := ts.Unix(); sec > 0 {
-		if uint64(sec) > math.MaxUint32 {
-			tsSec = math.MaxUint32
-		} else {
-			tsSec = uint32(sec)
+		inclLen := len(raw)
+		if uint64(inclLen) > uint64(w.snapLen) {
+			inclLen = int(w.snapLen)
+			raw = raw[:inclLen]
 		}
-		tsUsec = uint32(ts.Nanosecond() / 1000)
-	}
-
-	record := make([]byte, packetHeaderSize+inclLen)
-	binary.LittleEndian.PutUint32(record[0:4], tsSec)
-	binary.LittleEndian.PutUint32(record[4:8], tsUsec)
-	binary.LittleEndian.PutUint32(record[8:12], uint32(inclLen))
-	binary.LittleEndian.PutUint32(record[12:16], origLen)
-	copy(record[packetHeaderSize:], raw)
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.closed.Load() {
-		return fmt.Errorf("pcap %q: writer is closed", w.name)
-	}
-	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
-		return nil
-	}
-
-	if _, err := w.w.Write(record); err != nil {
-		return fmt.Errorf("pcap %q: write packet: %w", w.name, err)
-	}
-	if w.syncWrites && w.syncFile != nil {
-		if err := w.syncFile.Sync(); err != nil {
-			return fmt.Errorf("pcap %q: sync packet: %w", w.name, err)
+		if uint64(origLen) < uint64(inclLen) {
+			origLen = uint32(inclLen)
 		}
-	}
-	w.packetsWritten.Add(1)
-	return nil
+
+		ts := extractTimestamp(pkt)
+		var tsSec, tsUsec uint32
+		if sec := ts.Unix(); sec > 0 {
+			if uint64(sec) > math.MaxUint32 {
+				tsSec = math.MaxUint32
+			} else {
+				tsSec = uint32(sec)
+			}
+			tsUsec = uint32(ts.Nanosecond() / 1000)
+		}
+
+		record := make([]byte, packetHeaderSize+inclLen)
+		binary.LittleEndian.PutUint32(record[0:4], tsSec)
+		binary.LittleEndian.PutUint32(record[4:8], tsUsec)
+		binary.LittleEndian.PutUint32(record[8:12], uint32(inclLen))
+		binary.LittleEndian.PutUint32(record[12:16], origLen)
+		copy(record[packetHeaderSize:], raw)
+		return record, nil
+	})
 }
 
-// Close flushes and closes the underlying file (if opened via WithPath).
+// Close flushes and closes the underlying file (if opened via Path).
 // Safe to call multiple times.
 func (w *Writer) Close() error {
-	var closeErr error
-	w.closeOnce.Do(func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.closed.Store(true)
-		if w.ownedFile != nil {
-			if w.syncFile != nil {
-				if err := w.syncFile.Sync(); err != nil {
-					closeErr = err
-				}
-			}
-			if err := w.ownedFile.Close(); err != nil && closeErr == nil {
-				closeErr = err
-			}
-		}
-	})
-	return closeErr
-}
-
-func resolveSyncer(w io.Writer) syncer {
-	if f, ok := w.(*os.File); ok {
-		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-			return f
-		}
-		return nil
-	}
-	if s, ok := w.(syncer); ok {
-		return s
-	}
-	return nil
+	return w.sink.Close()
 }
 
 func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {

@@ -51,8 +51,8 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New default: %v", err)
 	}
-	if wDefault.Name() != "file" || wDefault.Path() != PathStdout || wDefault.w != os.Stdout || wDefault.ownedFile != nil {
-		t.Fatalf("unexpected default writer: name=%q path=%q owned=%v", wDefault.Name(), wDefault.Path(), wDefault.ownedFile)
+	if wDefault.Name() != "file" || wDefault.Path() != PathStdout || wDefault.sink.Writer() != os.Stdout || wDefault.sink.OwnsFile() {
+		t.Fatalf("unexpected default writer: name=%q path=%q owned=%v", wDefault.Name(), wDefault.Path(), wDefault.sink.OwnsFile())
 	}
 	if err := wDefault.Close(); err != nil {
 		t.Fatalf("Close default stdout writer: %v", err)
@@ -62,7 +62,7 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New stdout: %v", err)
 	}
-	if wStdout.Path() != PathStdoutName || wStdout.w != os.Stdout || wStdout.syncFile != nil || wStdout.ownedFile != nil {
+	if wStdout.Path() != PathStdoutName || wStdout.sink.Writer() != os.Stdout || wStdout.sink.CanSync() || wStdout.sink.OwnsFile() {
 		t.Fatalf("unexpected stdout writer state")
 	}
 	if err := wStdout.Close(); err != nil {
@@ -73,7 +73,7 @@ func TestWriterDefaultAndStdioTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New stderr: %v", err)
 	}
-	if wStderr.Path() != PathStderrName || wStderr.w != os.Stderr || wStderr.syncFile != nil || wStderr.ownedFile != nil {
+	if wStderr.Path() != PathStderrName || wStderr.sink.Writer() != os.Stderr || wStderr.sink.CanSync() || wStderr.sink.OwnsFile() {
 		t.Fatalf("unexpected stderr writer state")
 	}
 	if err := wStderr.Close(); err != nil {
@@ -103,8 +103,8 @@ func TestWriterRawAndDelimiter(t *testing.T) {
 	if got := rawBuf.String(); got != "hello world" {
 		t.Fatalf("raw output = %q; want %q", got, "hello world")
 	}
-	if raw.packetsWritten.Load() != 3 || raw.bytesWritten.Load() != 11 {
-		t.Fatalf("stats = (%d pkts, %d bytes); want (3, 11)", raw.packetsWritten.Load(), raw.bytesWritten.Load())
+	if raw.sink.PacketsWritten() != 3 || raw.sink.BytesWritten() != 11 {
+		t.Fatalf("stats = (%d pkts, %d bytes); want (3, 11)", raw.sink.PacketsWritten(), raw.sink.BytesWritten())
 	}
 
 	delim := []byte("\n")
@@ -191,7 +191,7 @@ func TestWriterFileTruncateAppendAndDevNull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New DevNull: %v", err)
 	}
-	if wNull.syncFile != nil {
+	if wNull.sink.CanSync() {
 		t.Fatalf("expected non-regular file %q to have nil syncFile", os.DevNull)
 	}
 	if err := wNull.Write(context.Background(), &packet.Packet{Payload: []byte("discard")}); err != nil {
@@ -245,8 +245,8 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	if want := "line\nline\nline\nline\nline\n"; string(data) != want {
 		t.Fatalf("file contents = %q; want %q", string(data), want)
 	}
-	if w.packetsWritten.Load() != 5 {
-		t.Fatalf("packetsWritten = %d; want 5", w.packetsWritten.Load())
+	if w.sink.PacketsWritten() != 5 {
+		t.Fatalf("packetsWritten = %d; want 5", w.sink.PacketsWritten())
 	}
 
 	// Custom writer write/sync error propagation.
@@ -258,8 +258,8 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	if err := wErr.Write(context.Background(), &packet.Packet{Payload: []byte("x")}); err == nil {
 		t.Error("expected write error")
 	}
-	if wErr.packetsWritten.Load() != 0 || wErr.bytesWritten.Load() != 0 {
-		t.Fatalf("failed write incremented counters: pkts=%d bytes=%d", wErr.packetsWritten.Load(), wErr.bytesWritten.Load())
+	if wErr.sink.PacketsWritten() != 0 || wErr.sink.BytesWritten() != 0 {
+		t.Fatalf("failed write incremented counters: pkts=%d bytes=%d", wErr.sink.PacketsWritten(), wErr.sink.BytesWritten())
 	}
 
 	es := &errWriter{syncErr: errors.New("io error")}
@@ -273,8 +273,8 @@ func TestWriterMaxPacketsConcurrencyAndErrors(t *testing.T) {
 	if es.syncs != 1 {
 		t.Fatalf("syncs = %d; want 1", es.syncs)
 	}
-	if wSyncErr.packetsWritten.Load() != 0 || wSyncErr.bytesWritten.Load() != 0 {
-		t.Fatalf("failed sync incremented counters: pkts=%d bytes=%d", wSyncErr.packetsWritten.Load(), wSyncErr.bytesWritten.Load())
+	if wSyncErr.sink.PacketsWritten() != 0 || wSyncErr.sink.BytesWritten() != 0 {
+		t.Fatalf("failed sync incremented counters: pkts=%d bytes=%d", wSyncErr.sink.PacketsWritten(), wSyncErr.sink.BytesWritten())
 	}
 }
 
@@ -290,7 +290,7 @@ func TestWriterPipeStreamingAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New pipe writer: %v", err)
 	}
-	if w.syncFile != nil {
+	if w.sink.CanSync() {
 		t.Fatal("expected pipe *os.File to have nil syncFile")
 	}
 
@@ -359,7 +359,7 @@ func TestWriterLiteralStdoutAndStderrFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New(%q): %v", rel, err)
 		}
-		if w.ownedFile == nil {
+		if !w.sink.OwnsFile() {
 			t.Fatalf("New(%q): expected real owned file, not standard stream", rel)
 		}
 		if err := w.Write(context.Background(), &packet.Packet{Payload: []byte(rel)}); err != nil {

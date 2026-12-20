@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
@@ -66,18 +65,10 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 	pkt.InvalidateCaptureRaw()
 
 	if len(e.prefix) > 0 {
-		oldLen := len(pkt.Payload)
-		buf := make([]byte, len(e.prefix)+oldLen)
+		buf := make([]byte, len(e.prefix)+len(pkt.Payload))
 		copy(buf, e.prefix)
 		copy(buf[len(e.prefix):], pkt.Payload)
-		pkt.Payload = buf
-		newLen := len(buf)
-		if pkt.Size == 0 {
-			pkt.Size = uint32(min(uint64(newLen), math.MaxUint32))
-		} else {
-			adjusted := max(int64(pkt.Size)+int64(newLen-oldLen), int64(newLen))
-			pkt.Size = uint32(min(adjusted, math.MaxUint32))
-		}
+		pkt.SetPayload(buf)
 	}
 
 	return pkt, module.Continue, nil
