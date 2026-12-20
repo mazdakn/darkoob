@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"fmt"
+	"strconv"
 )
 
 // DarkoobProcess represents a running darkoob process inside a Node.
@@ -52,8 +53,8 @@ func (n *Node) StartDarkoob(ctx context.Context, name, starlarkCfg, readyPattern
 	return &DarkoobProcess{daemon: d}, nil
 }
 
-// StartDarkoobEcho starts `darkoob echo` inside the Node listening on listenAddr
-// with an optional payload prefix, waiting until the echo server is ready.
+// StartDarkoobEcho starts a darkoob UDP echo pipeline inside the Node listening
+// on listenAddr with an optional payload prefix, waiting until the listener is active.
 func (n *Node) StartDarkoobEcho(ctx context.Context, name, listenAddr, prefix string) (*DarkoobProcess, error) {
 	if n.t != nil {
 		n.t.Helper()
@@ -62,33 +63,14 @@ func (n *Node) StartDarkoobEcho(ctx context.Context, name, listenAddr, prefix st
 		name = "echo"
 	}
 
-	darkoobPath, err := n.ensureDarkoob(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	safeName := sanitizeName(name)
-	logPath := fmt.Sprintf("/tmp/darkoob-echo-%s.log", safeName)
-	pidPath := fmt.Sprintf("/tmp/darkoob-echo-%s.pid", safeName)
-
-	args := []string{darkoobPath, "echo", "--listen", listenAddr}
-	if prefix != "" {
-		args = append(args, "--prefix", prefix)
-	}
-
-	d, err := n.startDaemon(ctx, daemonConfig{
-		label:        fmt.Sprintf("darkoob echo %q", name),
-		cmd:          args,
-		logPath:      logPath,
-		pidPath:      pidPath,
-		readyPattern: "darkoob echo started",
-		stopSignal:   "INT",
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return &DarkoobProcess{daemon: d}, nil
+	cfg := fmt.Sprintf(
+		"srv = io.udp_server(\"srv\", listen = %s)\n"+
+			"tx  = transform.echo(\"echo\", prefix = %s)\n"+
+			"chain(\"echo\", input = srv, transforms = [tx], output = srv.reply)\n",
+		strconv.Quote(listenAddr),
+		strconv.Quote(prefix),
+	)
+	return n.StartDarkoob(ctx, "echo-"+name, cfg, "udp listener active")
 }
 
 // Stop gracefully stops the darkoob process inside the Node with SIGINT.
