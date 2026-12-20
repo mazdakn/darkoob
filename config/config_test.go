@@ -1089,3 +1089,59 @@ chain("reverse", input = up.reply, output = edge.reply)
 		t.Fatalf("reply = %q; want tcp:hello", buf[:n])
 	}
 }
+
+func TestLoadSlidingWindowRateLimit(t *testing.T) {
+	script := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+rl   = transform.ratelimit("lim", scope = "src_ip", window = "2s", max_packets = 2)
+ec   = transform.echo("ec", prefix = "ok:")
+chain("main", input = edge, transforms = [rl, ec], output = edge.reply)
+`
+	res, err := config.Load("rl.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*udpserver.Server)
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	buf := make([]byte, 64)
+	for i := range 2 {
+		_, _ = c.WriteToUDPAddrPort([]byte("hi"), srv.Addr())
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		n, _, err := c.ReadFromUDPAddrPort(buf)
+		if err != nil || string(buf[:n]) != "ok:hi" {
+			t.Fatalf("pkt %d = (%q, %v); want ok:hi", i, buf[:n], err)
+		}
+	}
+
+	// 3rd packet within window must be dropped by ratelimit.
+	_, _ = c.WriteToUDPAddrPort([]byte("hi"), srv.Addr())
+	_ = c.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	if n, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
+		t.Fatalf("expected 3rd packet to be dropped, got %q", buf[:n])
+	}
+
+	// Static validation rejects missing limits and invalid scope.
+	if err := config.Validate("bad_rl.star", `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+rl = transform.ratelimit("lim")
+chain("c", input = edge, transforms = [rl])
+`, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error when neither max_packets nor max_bytes is set")
+	}
+}

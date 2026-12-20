@@ -7,6 +7,7 @@ Ready-to-use pipeline configurations demonstrating darkoob's core modules and to
 | [`udp_proxy_tap.star`](udp_proxy_tap.star) | Bidirectional UDP proxy (`io.udp_server` ↔ `io.udp_client`), `transform.filter`, and broadcast `fanout` to `io.pcap` |
 | [`tcp_proxy_filter.star`](tcp_proxy_filter.star) | Bidirectional L4 TCP proxy (`io.tcp_server` ↔ `io.tcp_client`) with flow tracking and `transform.filter` |
 | [`udp_router.star`](udp_router.star) | Payload-routed `fanout` (`routes` + `default`) across two backends with a `fan_in` reverse chain |
+| [`udp_ratelimit.star`](udp_ratelimit.star) | Sliding-window per-source-IP rate limiting (`transform.ratelimit`) with Prometheus `/metrics` |
 | [`flow_hooks_rewrite.star`](flow_hooks_rewrite.star) | `flows(on_create=..., on_established=...)` admission/metadata hooks + `transform.starlark` packet rewriting |
 | [`wireguard_firewall.star`](wireguard_firewall.star) | Pure-Go userspace WireGuard tunnel (`io.tun` ↔ `io.wireguard`) with inline ICMP drop filter and `.pcap` tap |
 | [`packet_capture.star`](packet_capture.star) | Linux L3 `io.afpacket` → `transform.filter` → `io.pcap` capture pipeline (no `tcpdump` or `libpcap`) |

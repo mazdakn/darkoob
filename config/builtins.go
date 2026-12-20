@@ -28,6 +28,7 @@ import (
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
+	"github.com/mazdakn/darkoob/transform/ratelimit"
 	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
 
@@ -57,9 +58,10 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	txMod := &starlarkstruct.Module{
 		Name: "transform",
 		Members: starlark.StringDict{
-			"filter":   starlark.NewBuiltin("transform.filter", e.builtinFilter),
-			"echo":     starlark.NewBuiltin("transform.echo", e.builtinEcho),
-			"starlark": starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
+			"filter":    starlark.NewBuiltin("transform.filter", e.builtinFilter),
+			"echo":      starlark.NewBuiltin("transform.echo", e.builtinEcho),
+			"ratelimit": starlark.NewBuiltin("transform.ratelimit", e.builtinRateLimit),
+			"starlark":  starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
 		},
 	}
 
@@ -880,6 +882,65 @@ func (e *scriptEnv) builtinEcho(_ *starlark.Thread, fn *starlark.Builtin, args s
 		return nil, err
 	}
 	tx := echo.New(echo.Config{Name: name, Prefix: []byte(prefix)})
+	return &transformHandle{tx: tx}, nil
+}
+
+func (e *scriptEnv) builtinRateLimit(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, scopeStr                              string
+		windowVal, maxPktsVal, maxBytesVal, maxKeys starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"scope?", &scopeStr,
+		"window?", &windowVal,
+		"max_packets?", &maxPktsVal,
+		"max_bytes?", &maxBytesVal,
+		"max_keys?", &maxKeys,
+	); err != nil {
+		return nil, err
+	}
+	scope, err := ratelimit.ParseScope(scopeStr)
+	if err != nil {
+		return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+	}
+	cfg := ratelimit.Config{
+		Name:  name,
+		Scope: scope,
+	}
+	if err := setPosDur(&cfg.Window, "window", windowVal); err != nil {
+		return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+	}
+	if isSet(maxPktsVal) {
+		n, err := starutil.UnpackInt64("max_packets", maxPktsVal)
+		if err != nil {
+			return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+		}
+		if n <= 0 {
+			return nil, fmt.Errorf("transform.ratelimit(%q): max_packets must be positive, got %d", name, n)
+		}
+		cfg.MaxPackets = uint64(n)
+	}
+	if isSet(maxBytesVal) {
+		n, err := starutil.UnpackInt64("max_bytes", maxBytesVal)
+		if err != nil {
+			return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+		}
+		if n <= 0 {
+			return nil, fmt.Errorf("transform.ratelimit(%q): max_bytes must be positive, got %d", name, n)
+		}
+		cfg.MaxBytes = uint64(n)
+	}
+	if err := setLimitInt(&cfg.MaxKeys, "max_keys", maxKeys, ratelimit.UnlimitedKeys); err != nil {
+		return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+	}
+	tx, err := ratelimit.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("transform.ratelimit(%q): %w", name, err)
+	}
+	if err := e.registerTransform(name); err != nil {
+		return nil, err
+	}
 	return &transformHandle{tx: tx}, nil
 }
 
