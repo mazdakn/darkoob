@@ -19,6 +19,8 @@ import (
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
+	"github.com/mazdakn/darkoob/io/tcpclient"
+	"github.com/mazdakn/darkoob/io/tcpserver"
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
@@ -39,14 +41,16 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 	ioMod := &starlarkstruct.Module{
 		Name: "io",
 		Members: starlark.StringDict{
-			"udp_server": starlark.NewBuiltin("io.udp_server", e.builtinUDPServer),
-			"udp_client": starlark.NewBuiltin("io.udp_client", e.builtinUDPClient),
-			"afpacket":   starlark.NewBuiltin("io.afpacket", e.builtinAFPacket),
+			"udp_server":  starlark.NewBuiltin("io.udp_server", e.builtinUDPServer),
+			"udp_client":  starlark.NewBuiltin("io.udp_client", e.builtinUDPClient),
+			"tcp_server":  starlark.NewBuiltin("io.tcp_server", e.builtinTCPServer),
+			"tcp_client":  starlark.NewBuiltin("io.tcp_client", e.builtinTCPClient),
+			"afpacket":    starlark.NewBuiltin("io.afpacket", e.builtinAFPacket),
 			"file":        starlark.NewBuiltin("io.file", e.builtinFile),
 			"pcap":        starlark.NewBuiltin("io.pcap", e.builtinPCAP),
 			"pcap_reader": starlark.NewBuiltin("io.pcap_reader", e.builtinPCAPReader),
 			"tun":         starlark.NewBuiltin("io.tun", e.builtinTUN),
-			"wireguard":  starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
+			"wireguard":   starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
 		},
 	}
 
@@ -478,6 +482,98 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 		c.Logger = b.logger
 		c.Flows = b.flows
 		return udpclient.New(c)
+	})
+}
+
+func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, listen                string
+		readBuf, maxConnsV, idleTOV starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"listen", &listen,
+		"read_buffer_size?", &readBuf,
+		"max_connections?", &maxConnsV,
+		"idle_timeout?", &idleTOV,
+	); err != nil {
+		return nil, err
+	}
+	cfg := tcpserver.Config{
+		Name:       name,
+		ListenAddr: listen,
+	}
+	if err := setPosInt(&cfg.ReadBufferSize, "read_buffer_size", readBuf); err != nil {
+		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
+	}
+	if err := setLimitInt(&cfg.MaxConnections, "max_connections", maxConnsV, tcpserver.UnlimitedConnections); err != nil {
+		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
+	}
+	if err := setPosDur(&cfg.IdleTimeout, "idle_timeout", idleTOV); err != nil {
+		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("io.tcp_server(%q): %w", name, err)
+	}
+	return e.addIO(name, ioCaps{isInput: true, outputPorts: []string{"reply"}}, func(b *buildState) (any, error) {
+		c := cfg
+		c.Logger = b.logger
+		return tcpserver.New(c)
+	})
+}
+
+func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, remote                               string
+		usePacketDst, bidirectional                bool
+		dialTO, sessTO, maxSess, readBuf, replyBuf starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"remote?", &remote,
+		"use_packet_dst?", &usePacketDst,
+		"bidirectional?", &bidirectional,
+		"dial_timeout?", &dialTO,
+		"session_timeout?", &sessTO,
+		"max_sessions?", &maxSess,
+		"read_buffer_size?", &readBuf,
+		"reply_buffer_size?", &replyBuf,
+	); err != nil {
+		return nil, err
+	}
+	cfg := tcpclient.Config{
+		Name:          name,
+		RemoteAddr:    remote,
+		UsePacketDst:  usePacketDst,
+		Bidirectional: bidirectional,
+	}
+	if err := setPosDur(&cfg.DialTimeout, "dial_timeout", dialTO); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	if err := setPosDur(&cfg.SessionTimeout, "session_timeout", sessTO); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	if err := setLimitInt(&cfg.MaxSessions, "max_sessions", maxSess, tcpclient.UnlimitedSessions); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	if err := setPosInt(&cfg.ReadBufferSize, "read_buffer_size", readBuf); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	if err := setPosInt(&cfg.ReplyBufferSize, "reply_buffer_size", replyBuf); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("io.tcp_client(%q): %w", name, err)
+	}
+	caps := ioCaps{isOutput: true}
+	if bidirectional {
+		caps.inputPorts = []string{"reply"}
+	}
+	return e.addIO(name, caps, func(b *buildState) (any, error) {
+		c := cfg
+		c.Logger = b.logger
+		c.Flows = b.flows
+		return tcpclient.New(c)
 	})
 }
 

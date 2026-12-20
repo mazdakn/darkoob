@@ -4,9 +4,9 @@
 
 ## Architecture
 
-- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udpclient` reply port).
+- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udpserver`, `io/tcpserver`, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udpclient` & `io/tcpclient` reply ports).
 - **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/echo`, `transform/starlark`).
-- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udpclient`, `io/udpserver` reply port, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
+- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udpclient`, `io/tcpclient`, `io/udpserver` & `io/tcpserver` reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
@@ -163,6 +163,8 @@ Flags (`darkoob proxy`):
 | [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](io/pcap/README.md) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
 | [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
+| [`io/tcpserver`](io/tcpserver/README.md) | TCP listener `Input` (`io.tcp_server`) and paired `ReplyOutput()` / `OutputPort("reply")` |
+| [`io/tcpclient`](io/tcpclient/README.md) | One-way and session-aware TCP client `Output` (`io.tcp_client`) and optional `ReplyInput()` / `InputPort("reply")` |
 | [`io/udpserver`](io/udpserver/README.md) | UDP server `Input` and optional `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/udpclient`](io/udpclient/README.md) | Stateless and session-aware UDP client `Output` and optional `ReplyInput()` / `InputPort("reply")` |
 | [`io/wireguard`](io/wireguard/README.md) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |

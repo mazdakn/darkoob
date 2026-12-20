@@ -14,6 +14,7 @@ import (
 	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pcap"
+	"github.com/mazdakn/darkoob/io/tcpserver"
 	"github.com/mazdakn/darkoob/io/udpclient"
 	"github.com/mazdakn/darkoob/io/udpserver"
 	"github.com/mazdakn/darkoob/io/wireguard"
@@ -1008,5 +1009,83 @@ srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv)
 `, config.LoadConfig{}); err == nil {
 		t.Fatal("expected error for invalid metrics_addr")
+	}
+}
+
+func TestLoadBidirectionalTCPProxy(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen upstream: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 2048)
+				for {
+					n, err := conn.Read(buf)
+					if n > 0 {
+						_, _ = conn.Write(append([]byte("tcp:"), buf[:n]...))
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	script := `
+flows(tcp_timeout = "60s")
+edge = io.tcp_server("edge", listen = "127.0.0.1:0", idle_timeout = "10s")
+up   = io.tcp_client("up", remote = var("remote"), bidirectional = True, dial_timeout = "2s", session_timeout = "10s")
+flt  = transform.filter("flt", default_action = "accept", rules = [
+    rule(name = "drop-bad", proto = "tcp", payload = "FORBIDDEN", action = "drop"),
+])
+chain("forward", input = edge, transforms = [flt], output = up)
+chain("reverse", input = up.reply, output = edge.reply)
+`
+	res, err := config.Load("tcp_proxy.star", script, config.LoadConfig{
+		Vars: map[string]string{"remote": ln.Addr().String()},
+	})
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = res.Engine.Stop(stopCtx)
+	}()
+
+	srv := res.IO["edge"].(*tcpserver.Server)
+	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	_, _ = conn.Write([]byte("FORBIDDEN"))
+	time.Sleep(20 * time.Millisecond)
+	_, _ = conn.Write([]byte("hello"))
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(buf[:n]) != "tcp:hello" {
+		t.Fatalf("reply = %q; want tcp:hello", buf[:n])
 	}
 }
