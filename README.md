@@ -122,8 +122,8 @@ Commands:
 - `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
 - `darkoob graph` — render a Starlark pipeline topology as a Mermaid (`--format mermaid`) or Graphviz DOT (`--format dot`) diagram
 - `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
-- `darkoob echo` — run a UDP server that echoes packets back to senders (`--listen`, `--prefix`)
-- `darkoob cat` — listen for UDP packets and write payloads to stdout or a file (`--listen`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
+- `darkoob echo` — run a TCP (or UDP with `-u/--udp`) server that echoes packets back to senders (`--listen`, `--udp`, `--prefix`)
+- `darkoob cat` — listen for TCP (or UDP with `-u/--udp`) packets and write payloads to stdout or a file (`--listen`, `--udp`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
 - `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel (`--socket`)
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version

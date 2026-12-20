@@ -83,19 +83,102 @@ func TestProxyCmdStartsAndStopsCleanly(t *testing.T) {
 }
 
 func TestEchoCmdStartsAndStopsCleanly(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	for _, extra := range [][]string{nil, {"--udp"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		args := []string{
+			"echo",
+			"--listen", "127.0.0.1:0",
+			"--prefix", "re:",
+			"--log-level", "error",
+		}
+		args = append(args, extra...)
+		cmd := newRootCmd()
+		cmd.SetArgs(args)
+		err := cmd.ExecuteContext(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("echo execute (%v): %v", extra, err)
+		}
+	}
 
-	cmd := newRootCmd()
-	cmd.SetArgs([]string{
-		"echo",
-		"--listen", "127.0.0.1:0",
-		"--prefix", "re:",
-		"--log-level", "error",
-	})
+	// End-to-end TCP (default) echo.
+	tcpCtx, tcpCancel := context.WithCancel(context.Background())
+	tcpAddrCh := make(chan string, 1)
+	tcpErrCh := make(chan error, 1)
+	go func() {
+		tcpErrCh <- runEchoWith(tcpCtx, echoConfig{
+			listenAddr: "127.0.0.1:0",
+			prefix:     "re:",
+			logLevel:   "error",
+		}, func(addr string) {
+			tcpAddrCh <- addr
+		})
+	}()
 
-	if err := cmd.ExecuteContext(ctx); err != nil {
-		t.Fatalf("echo execute: %v", err)
+	tcpAddr := <-tcpAddrCh
+	tcpConn, err := net.DialTimeout("tcp", tcpAddr, 2*time.Second)
+	if err != nil {
+		tcpCancel()
+		t.Fatalf("Dial TCP: %v", err)
+	}
+	if _, err := tcpConn.Write([]byte("ping")); err != nil {
+		_ = tcpConn.Close()
+		tcpCancel()
+		t.Fatalf("TCP write: %v", err)
+	}
+	_ = tcpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 32)
+	n, err := io.ReadAtLeast(tcpConn, buf, len("re:ping"))
+	_ = tcpConn.Close()
+	tcpCancel()
+	if err != nil {
+		t.Fatalf("TCP read echo: %v", err)
+	}
+	if string(buf[:n]) != "re:ping" {
+		t.Fatalf("TCP echo = %q; want re:ping", buf[:n])
+	}
+	if err := <-tcpErrCh; err != nil {
+		t.Fatalf("TCP echo run error: %v", err)
+	}
+
+	// End-to-end UDP (--udp) echo.
+	udpCtx, udpCancel := context.WithCancel(context.Background())
+	udpAddrCh := make(chan string, 1)
+	udpErrCh := make(chan error, 1)
+	go func() {
+		udpErrCh <- runEchoWith(udpCtx, echoConfig{
+			listenAddr: "127.0.0.1:0",
+			useUDP:     true,
+			prefix:     "u:",
+			logLevel:   "error",
+		}, func(addr string) {
+			udpAddrCh <- addr
+		})
+	}()
+
+	udpAddr := <-udpAddrCh
+	udpConn, err := net.Dial("udp", udpAddr)
+	if err != nil {
+		udpCancel()
+		t.Fatalf("Dial UDP: %v", err)
+	}
+	if _, err := udpConn.Write([]byte("pong")); err != nil {
+		_ = udpConn.Close()
+		udpCancel()
+		t.Fatalf("UDP write: %v", err)
+	}
+	_ = udpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err = udpConn.Read(buf)
+	_ = udpConn.Close()
+	udpCancel()
+	if err != nil {
+		t.Fatalf("UDP read echo: %v", err)
+	}
+	if string(buf[:n]) != "u:pong" {
+		t.Fatalf("UDP echo = %q; want u:pong", buf[:n])
+	}
+	if err := <-udpErrCh; err != nil {
+		t.Fatalf("UDP echo run error: %v", err)
 	}
 }
 
@@ -215,7 +298,59 @@ func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
 		t.Fatalf("expected cat CLI output file to exist: %v", err)
 	}
 
-	// End-to-end: run cat with an ephemeral UDP port and verify written payloads.
+	// End-to-end: run cat with default TCP listener and verify written payload.
+	tcpOut := filepath.Join(t.TempDir(), "received-tcp.txt")
+	tcpCtx, tcpCancel := context.WithCancel(context.Background())
+	tcpAddrCh := make(chan string, 1)
+	tcpErrCh := make(chan error, 1)
+	go func() {
+		tcpErrCh <- runCatWith(tcpCtx, catConfig{
+			listenAddr: "127.0.0.1:0",
+			output:     tcpOut,
+			delimiter:  "\n",
+			sync:       true,
+			maxPackets: 1,
+			logLevel:   "error",
+		}, func(addr string) {
+			tcpAddrCh <- addr
+		})
+	}()
+
+	tcpListenAddr := <-tcpAddrCh
+	tcpConn, err := net.DialTimeout("tcp", tcpListenAddr, 2*time.Second)
+	if err != nil {
+		tcpCancel()
+		t.Fatalf("Dial TCP: %v", err)
+	}
+	if _, err := tcpConn.Write([]byte("hello-tcp")); err != nil {
+		_ = tcpConn.Close()
+		tcpCancel()
+		t.Fatalf("TCP write: %v", err)
+	}
+	_ = tcpConn.Close()
+
+	wantTCP := "hello-tcp\n"
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(tcpOut)
+		if string(data) == wantTCP {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tcpCancel()
+	if err := <-tcpErrCh; err != nil {
+		t.Fatalf("cat TCP run error: %v", err)
+	}
+	gotTCP, err := os.ReadFile(tcpOut)
+	if err != nil {
+		t.Fatalf("ReadFile %q: %v", tcpOut, err)
+	}
+	if string(gotTCP) != wantTCP {
+		t.Fatalf("cat TCP output = %q; want %q", string(gotTCP), wantTCP)
+	}
+
+	// End-to-end: run cat with --udp on an ephemeral UDP port and verify written payloads.
 	e2eOut := filepath.Join(t.TempDir(), "received.txt")
 	runCtx, runCancel := context.WithCancel(context.Background())
 	addrCh := make(chan string, 1)
@@ -223,6 +358,7 @@ func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
 	go func() {
 		errCh <- runCatWith(runCtx, catConfig{
 			listenAddr: "127.0.0.1:0",
+			useUDP:     true,
 			output:     e2eOut,
 			delimiter:  "\n",
 			sync:       true,
@@ -249,7 +385,7 @@ func TestCatCmdStartsStopsAndWritesPayloads(t *testing.T) {
 	}
 
 	want := "hello\nworld\n"
-	deadline := time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		data, _ := os.ReadFile(e2eOut)
 		if string(data) == want {

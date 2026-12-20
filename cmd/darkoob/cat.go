@@ -7,11 +7,11 @@ import (
 
 	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/io/file"
-	"github.com/mazdakn/darkoob/io/udp"
 )
 
 type catConfig struct {
 	listenAddr string
+	useUDP     bool
 	output     string
 	appendMode bool
 	delimiter  string
@@ -25,7 +25,7 @@ func newCatCmd(logLevel *string) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "cat",
-		Short: "Listen for UDP packets and write payloads to stdout or a file",
+		Short: "Listen for TCP (or UDP) packets and write payloads to stdout or a file",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.logLevel = *logLevel
@@ -34,7 +34,8 @@ func newCatCmd(logLevel *string) *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVarP(&cfg.listenAddr, "listen", "l", "127.0.0.1:9000", "Local UDP listen address")
+	f.StringVarP(&cfg.listenAddr, "listen", "l", "127.0.0.1:9000", "Local listen address")
+	f.BoolVarP(&cfg.useUDP, "udp", "u", false, "Use UDP instead of TCP")
 	f.StringVarP(&cfg.output, "output", "o", file.PathStdout, "Output path (\"-\", \"stdout\", \"stderr\", or file path)")
 	f.BoolVarP(&cfg.appendMode, "append", "a", false, "Append to output file instead of truncating")
 	f.StringVarP(&cfg.delimiter, "delimiter", "d", "", "Optional delimiter appended after each packet payload")
@@ -66,11 +67,7 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 		return err
 	}
 
-	srv, err := udp.NewServer(udp.ServerConfig{
-		Name:       "udp-in",
-		ListenAddr: cfg.listenAddr,
-		Logger:     logger,
-	})
+	srv, protoName, err := listenServer(cfg.listenAddr, cfg.useUDP, logger)
 	if err != nil {
 		return err
 	}
@@ -92,6 +89,7 @@ func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) e
 	}
 
 	logger.Info("darkoob cat started",
+		"proto", protoName,
 		"listen", srv.Addr().String(),
 		"output", fw.Path(),
 	)
