@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net/netip"
 	"os"
 	"slices"
 	"sync"
 
 	"go.starlark.net/starlark"
+
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const (
@@ -411,7 +414,7 @@ func MetaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, an
 		if key == "" {
 			return nil, fmt.Errorf("meta key must not be empty")
 		}
-		goVal, err := ToGo(val, nil)
+		goVal, err := ToGo(val)
 		if err != nil {
 			return nil, fmt.Errorf("%s(%q): %w", name, key, err)
 		}
@@ -434,5 +437,77 @@ func MetaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *
 		del(key)
 		return starlark.None, nil
 	})
+}
+
+// Decision is a named Starlark boolean verdict constant (e.g., ALLOW/DENY or
+// CONTINUE/DROP).
+type Decision struct {
+	Label string
+	Allow bool
+}
+
+var _ starlark.Value = Decision{}
+
+func (d Decision) String() string       { return d.Label }
+func (d Decision) Type() string         { return "decision" }
+func (d Decision) Freeze()              {}
+func (d Decision) Truth() starlark.Bool { return starlark.Bool(d.Allow) }
+func (d Decision) Hash() (uint32, error) {
+	if d.Allow {
+		return 1, nil
+	}
+	return 2, nil
+}
+
+// EvalDecision translates a Starlark script return value (Decision, bool, or
+// None) into an allow/continue boolean.
+func EvalDecision(scriptName string, ret starlark.Value, expected string) (bool, error) {
+	switch v := ret.(type) {
+	case Decision:
+		return v.Allow, nil
+	case starlark.NoneType:
+		return true, nil
+	case starlark.Bool:
+		return bool(v), nil
+	default:
+		return false, fmt.Errorf("starlark %q: invalid return type %s (expected %s)", scriptName, ret.Type(), expected)
+	}
+}
+
+// TupleAttr resolves standard 5-tuple attributes (proto, src, src_ip,
+// src_port, dst, dst_ip, dst_port) shared by packet and flow Starlark proxies.
+func TupleAttr(name string, p proto.Proto, src, dst netip.AddrPort) (starlark.Value, bool) {
+	switch name {
+	case "proto":
+		return starlark.String(p.String()), true
+	case "src":
+		return starlark.String(addrPortString(src)), true
+	case "src_ip":
+		return starlark.String(addrString(src.Addr())), true
+	case "src_port":
+		return starlark.MakeInt(int(src.Port())), true
+	case "dst":
+		return starlark.String(addrPortString(dst)), true
+	case "dst_ip":
+		return starlark.String(addrString(dst.Addr())), true
+	case "dst_port":
+		return starlark.MakeInt(int(dst.Port())), true
+	default:
+		return nil, false
+	}
+}
+
+func addrPortString(ap netip.AddrPort) string {
+	if !ap.IsValid() {
+		return ""
+	}
+	return ap.String()
+}
+
+func addrString(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	return addr.String()
 }
 

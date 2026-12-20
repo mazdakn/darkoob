@@ -9,8 +9,8 @@ The entry function (default `transform`) receives a `pkt` proxy:
 - **Packet fields (read/write)**: `src`, `src_ip`, `src_port`, `dst`, `dst_ip`, `dst_port`, `proto`, `payload`, `size`, `ingress_iface`, `egress_iface`, `name`
 - **Packet metadata**: `meta` (frozen dict), `get_meta(key, default=None)`, `set_meta(key, value)`, `del_meta(key)`
 - **Flow (when tracked, else `None`)**: `pkt.flow.id`, `state`, `direction`, `fwd_packets`, `fwd_bytes`, `rev_packets`, `rev_bytes`, `meta`, `get_meta(key, default=None)`, `set_meta(key, value)`, `del_meta(key)`
-- **Predeclared constants & builtins**: `CONTINUE` (`ALLOW`), `DROP` (`DENY`), `hex_encode`, `hex_decode`, `byte_at`, `bytes`
-- **Return value**: `CONTINUE`, `ALLOW`, `True`, or `None` forwards the packet; `DROP`, `DENY`, or `False` drops it.
+- **Predeclared constants & builtins**: `CONTINUE`, `DROP`, `hex_encode`, `hex_decode`, `byte_at`, `bytes`
+- **Return value**: `CONTINUE`, `True`, or `None` forwards the packet; `DROP` or `False` drops it.
 
 ## Configuration
 

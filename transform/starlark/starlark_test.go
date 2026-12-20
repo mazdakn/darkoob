@@ -141,7 +141,7 @@ func TestStarlarkTransformFileConcurrentAndErrors(t *testing.T) {
 	src := `
 def run_pkt(pkt):
     pkt.payload = "ok:" + pkt.payload
-    return ALLOW
+    return CONTINUE
 `
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)

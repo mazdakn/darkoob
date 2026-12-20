@@ -41,16 +41,6 @@ func (c Config) Validate() error {
 	return err
 }
 
-type actionValue module.Action
-
-var _ starlark.Value = actionValue(0)
-
-func (a actionValue) String() string        { return module.Action(a).String() }
-func (a actionValue) Type() string          { return "transform_action" }
-func (a actionValue) Freeze()               {}
-func (a actionValue) Truth() starlark.Bool  { return starlark.Bool(module.Action(a) == module.Continue) }
-func (a actionValue) Hash() (uint32, error) { return uint32(a) + 1, nil }
-
 // Transformer runs a pre-compiled, frozen Starlark script on each packet.
 // It is safe for concurrent use by multiple goroutines.
 type Transformer struct {
@@ -87,10 +77,8 @@ func New(cfg Config) (*Transformer, error) {
 		MaxSteps: cfg.MaxSteps,
 		Logger:   cfg.Logger,
 		Predeclared: starlark.StringDict{
-			"CONTINUE": actionValue(module.Continue),
-			"ALLOW":    actionValue(module.Continue),
-			"DROP":     actionValue(module.Drop),
-			"DENY":     actionValue(module.Drop),
+			"CONTINUE": starutil.Decision{Label: "Continue", Allow: true},
+			"DROP":     starutil.Decision{Label: "Drop", Allow: false},
 		},
 	})
 	if err != nil {
@@ -121,22 +109,14 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, module.Drop, err
 	}
 
-	switch v := ret.(type) {
-	case actionValue:
-		if module.Action(v) == module.Drop {
-			return nil, module.Drop, nil
-		}
-		return pkt, module.Continue, nil
-	case starlark.NoneType:
-		return pkt, module.Continue, nil
-	case starlark.Bool:
-		if !bool(v) {
-			return nil, module.Drop, nil
-		}
-		return pkt, module.Continue, nil
-	default:
-		return nil, module.Drop, fmt.Errorf("starlark %q: invalid return type %s (expected CONTINUE, DROP, bool, or None)", t.name, ret.Type())
+	cont, err := starutil.EvalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
+	if err != nil {
+		return nil, module.Drop, err
 	}
+	if !cont {
+		return nil, module.Drop, nil
+	}
+	return pkt, module.Continue, nil
 }
 
 // packetProxy exposes *packet.Packet directly to Starlark scripts.
@@ -166,21 +146,10 @@ func (p *packetProxy) AttrNames() []string {
 }
 
 func (p *packetProxy) Attr(name string) (starlark.Value, error) {
+	if v, ok := starutil.TupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
+		return v, nil
+	}
 	switch name {
-	case "src":
-		return starlark.String(addrPortString(p.pkt.Src)), nil
-	case "src_ip":
-		return starlark.String(addrString(p.pkt.Src.Addr())), nil
-	case "src_port":
-		return starlark.MakeInt(int(p.pkt.Src.Port())), nil
-	case "dst":
-		return starlark.String(addrPortString(p.pkt.Dst)), nil
-	case "dst_ip":
-		return starlark.String(addrString(p.pkt.Dst.Addr())), nil
-	case "dst_port":
-		return starlark.MakeInt(int(p.pkt.Dst.Port())), nil
-	case "proto":
-		return starlark.String(p.pkt.Proto.String()), nil
 	case "payload":
 		return starlark.String(p.pkt.Payload), nil
 	case "size":
@@ -296,20 +265,6 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		return fmt.Errorf("packet attribute %q is not writable", name)
 	}
 	return nil
-}
-
-func addrPortString(ap netip.AddrPort) string {
-	if !ap.IsValid() {
-		return ""
-	}
-	return ap.String()
-}
-
-func addrString(addr netip.Addr) string {
-	if !addr.IsValid() {
-		return ""
-	}
-	return addr.String()
 }
 
 func toString(field string, val starlark.Value) (string, error) {

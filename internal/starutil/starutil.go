@@ -1,6 +1,6 @@
-// Package starutil provides shared Starlark interpreter options and
-// Starlark-to-Go value conversion helpers used by config/starlark and
-// hook/starlark.
+// Package starutil provides shared Starlark interpreter options, script
+// compilation/execution, and Starlark-to-Go conversion helpers used by config,
+// flow/starlark, and transform/starlark.
 package starutil
 
 import (
@@ -79,19 +79,16 @@ func UnpackUint32(name string, v starlark.Value) (uint32, error) {
 }
 
 // ToGo converts a Starlark value into plain Go types (nil, bool, int, float64,
-// string, []any, map[string]any). When custom is non-nil, it is consulted first
-// for caller-specific Starlark value types. Cyclic containers, excessive
-// nesting depth, and oversized container expansions return an error.
-func ToGo(v starlark.Value, custom func(starlark.Value) (any, bool)) (any, error) {
+// string, []any, map[string]any). Cyclic containers, excessive nesting depth,
+// and oversized container expansions return an error.
+func ToGo(v starlark.Value) (any, error) {
 	st := toGoState{
-		custom: custom,
 		active: make(map[any]struct{}),
 	}
 	return st.convert(v, 0)
 }
 
 type toGoState struct {
-	custom func(starlark.Value) (any, bool)
 	active map[any]struct{}
 	nodes  int
 }
@@ -106,12 +103,6 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 	s.nodes++
 	if s.nodes > maxToGoNodes {
 		return nil, fmt.Errorf("starlark value exceeds maximum conversion size (%d nodes)", maxToGoNodes)
-	}
-
-	if s.custom != nil {
-		if converted, ok := s.custom(v); ok {
-			return converted, nil
-		}
 	}
 
 	switch x := v.(type) {

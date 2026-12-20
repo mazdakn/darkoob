@@ -54,26 +54,6 @@ func ValidateOnExpire(opts Options) error {
 	return err
 }
 
-type verdictValue bool
-
-var _ starlark.Value = verdictValue(false)
-
-func (v verdictValue) String() string {
-	if v {
-		return "Allow"
-	}
-	return "Deny"
-}
-func (v verdictValue) Type() string         { return "flow_verdict" }
-func (v verdictValue) Freeze()              {}
-func (v verdictValue) Truth() starlark.Bool { return starlark.Bool(v) }
-func (v verdictValue) Hash() (uint32, error) {
-	if v {
-		return 1, nil
-	}
-	return 2, nil
-}
-
 // OnCreate compiles a Starlark flow_create hook.
 //
 // Entry defaults to "on_create". Returning ALLOW, True, or None admits the
@@ -94,8 +74,8 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 		MaxSteps: opts.MaxSteps,
 		Logger:   opts.Logger,
 		Predeclared: starlark.StringDict{
-			"ALLOW": verdictValue(true),
-			"DENY":  verdictValue(false),
+			"ALLOW": starutil.Decision{Label: "Allow", Allow: true},
+			"DENY":  starutil.Decision{Label: "Deny", Allow: false},
 		},
 	})
 	if err != nil {
@@ -107,16 +87,7 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 		if err != nil {
 			return false, err
 		}
-		switch v := ret.(type) {
-		case verdictValue:
-			return bool(v), nil
-		case starlark.NoneType:
-			return true, nil
-		case starlark.Bool:
-			return bool(v), nil
-		default:
-			return false, fmt.Errorf("starlark %q: invalid return type %s (expected ALLOW, DENY, bool, or None)", script.Name(), ret.Type())
-		}
+		return starutil.EvalDecision(script.Name(), ret, "ALLOW, DENY, bool, or None")
 	}, nil
 }
 
@@ -223,7 +194,7 @@ func (p *FlowView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable typ
 
 func (p *FlowView) AttrNames() []string {
 	attrs := []string{
-		"dst", "dst_ip", "dst_port", "flow_id", "fwd_bytes", "fwd_packets",
+		"dst", "dst_ip", "dst_port", "fwd_bytes", "fwd_packets",
 		"get_meta", "id", "meta", "proto", "rev_bytes", "rev_packets",
 		"src", "src_ip", "src_port", "state",
 	}
@@ -241,23 +212,12 @@ func (p *FlowView) AttrNames() []string {
 
 func (p *FlowView) Attr(name string) (starlark.Value, error) {
 	orig := p.Flow.OrigTuple()
+	if v, ok := starutil.TupleAttr(name, orig.Proto, orig.Src, orig.Dst); ok {
+		return v, nil
+	}
 	switch name {
-	case "id", "flow_id":
+	case "id":
 		return starlark.MakeUint64(uint64(p.Flow.ID())), nil
-	case "proto":
-		return starlark.String(orig.Proto.String()), nil
-	case "src":
-		return starlark.String(orig.Src.String()), nil
-	case "src_ip":
-		return starlark.String(orig.Src.Addr().String()), nil
-	case "src_port":
-		return starlark.MakeInt(int(orig.Src.Port())), nil
-	case "dst":
-		return starlark.String(orig.Dst.String()), nil
-	case "dst_ip":
-		return starlark.String(orig.Dst.Addr().String()), nil
-	case "dst_port":
-		return starlark.MakeInt(int(orig.Dst.Port())), nil
 	case "state":
 		return starlark.String(p.effectiveState().String()), nil
 	case "direction":
@@ -316,30 +276,19 @@ func (p *createEventProxy) Hash() (uint32, error) { return 0, fmt.Errorf("unhash
 
 func (p *createEventProxy) AttrNames() []string {
 	return []string{
-		"del_meta", "dst", "dst_ip", "dst_port", "flow_id", "get_meta",
+		"del_meta", "dst", "dst_ip", "dst_port", "get_meta",
 		"id", "meta", "payload", "proto", "set_meta", "size",
 		"src", "src_ip", "src_port",
 	}
 }
 
 func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
+	if v, ok := starutil.TupleAttr(name, p.ev.Tuple.Proto, p.ev.Tuple.Src, p.ev.Tuple.Dst); ok {
+		return v, nil
+	}
 	switch name {
-	case "id", "flow_id":
+	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
-	case "proto":
-		return starlark.String(p.ev.Tuple.Proto.String()), nil
-	case "src":
-		return starlark.String(p.ev.Tuple.Src.String()), nil
-	case "src_ip":
-		return starlark.String(p.ev.Tuple.Src.Addr().String()), nil
-	case "src_port":
-		return starlark.MakeInt(int(p.ev.Tuple.Src.Port())), nil
-	case "dst":
-		return starlark.String(p.ev.Tuple.Dst.String()), nil
-	case "dst_ip":
-		return starlark.String(p.ev.Tuple.Dst.Addr().String()), nil
-	case "dst_port":
-		return starlark.MakeInt(int(p.ev.Tuple.Dst.Port())), nil
 	case "payload":
 		return starlark.String(p.ev.Payload), nil
 	case "size":
