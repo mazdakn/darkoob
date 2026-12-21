@@ -248,17 +248,6 @@ func unpackDurationBound(name string, v starlark.Value, allowZero bool) (time.Du
 	}
 }
 
-func unpackFloat(name string, v starlark.Value) (float64, error) {
-	switch x := v.(type) {
-	case starlark.Float:
-		return float64(x), nil
-	case starlark.Int:
-		return float64(x.Float()), nil
-	default:
-		return 0, fmt.Errorf("%s must be a number, got %s", name, v.Type())
-	}
-}
-
 func unpackStringList(v starlark.Value) ([]string, error) {
 	return unpackSequence(v, true, "string or list of strings", func(item starlark.Value) (string, error) {
 		s, ok := item.(starlark.String)
