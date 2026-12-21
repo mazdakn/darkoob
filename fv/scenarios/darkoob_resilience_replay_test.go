@@ -11,13 +11,13 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobRateLimitImpairAndPCAPReplay verifies end-to-end across Docker
+// TestDarkoobRateLimitFaultAndPCAPReplay verifies end-to-end across Docker
 // containers:
 //   - transform.ratelimit (sliding window per src_ip dropping excess traffic)
-//   - transform.impair (deterministic single-bit corruption + latency injection)
-//   - live Prometheus /metrics counters for ratelimit and impair
+//   - transform.fault (deterministic single-bit corruption + latency injection)
+//   - live Prometheus /metrics counters for ratelimit and fault
 //   - io.pcap tap followed by offline io.pcap_reader -> transform.filter -> io.pcap replay
-func TestDarkoobRateLimitImpairAndPCAPReplay(t *testing.T) {
+func TestDarkoobRateLimitFaultAndPCAPReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -66,12 +66,12 @@ chain("rl_fwd", input = edge_rl, transforms = [rl], output = fwd_rl)
 chain("rl_rev", input = up_rl.reply, output = edge_rl.reply)
 
 # Port 9001: fault injector (100%% single-bit corruption + 15ms delay).
-edge_im = io.udp_server("edge_im", listen = "172.30.60.254:9001")
-up_im   = io.udp_client("up_im", remote = "172.30.60.20:9001", bidirectional = True)
-chaos   = transform.impair("chaos", corrupt_rate = 1.0, delay = "15ms", seed = 42)
+edge_fi = io.udp_server("edge_fi", listen = "172.30.60.254:9001")
+up_fi   = io.udp_client("up_fi", remote = "172.30.60.20:9001", bidirectional = True)
+chaos   = transform.fault("chaos", corrupt_rate = 1.0, delay = "15ms", seed = 42)
 
-chain("im_fwd", input = edge_im, transforms = [chaos], output = up_im)
-chain("im_rev", input = up_im.reply, output = edge_im.reply)
+chain("fi_fwd", input = edge_fi, transforms = [chaos], output = up_fi)
+chain("fi_rev", input = up_fi.reply, output = edge_fi.reply)
 `, capturedPath)
 
 	gwProc, err := gateway.StartDarkoob(ctx, "res-gateway", gatewayCfg, "darkoob started")
@@ -99,17 +99,17 @@ chain("im_rev", input = up_im.reply, output = edge_im.reply)
 	}
 
 	// 2. Fault injector delays and corrupts the payload.
-	impairOut, err := client.Exec(ctx, []string{
+	faultOut, err := client.Exec(ctx, []string{
 		"sh", "-c", "printf 'clean-payload' | nc -u -w 1 172.30.60.254 9001",
 	})
 	if err != nil {
-		t.Fatalf("impair UDP request failed: %v\n%s", err, impairOut)
+		t.Fatalf("fault UDP request failed: %v\n%s", err, faultOut)
 	}
-	if !strings.HasPrefix(impairOut, "up:") || impairOut == "up:clean-payload" {
-		t.Fatalf("expected corrupted echoed payload with up: prefix, got %q", impairOut)
+	if !strings.HasPrefix(faultOut, "up:") || faultOut == "up:clean-payload" {
+		t.Fatalf("expected corrupted echoed payload with up: prefix, got %q", faultOut)
 	}
 
-	// 3. Check Prometheus metrics for both ratelimit and impair.
+	// 3. Check Prometheus metrics for both ratelimit and fault.
 	metrics, err := client.Exec(ctx, []string{"wget", "-qO-", "http://172.30.60.254:9100/metrics"})
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
@@ -117,8 +117,8 @@ chain("im_rev", input = up_im.reply, output = edge_im.reply)
 	for _, want := range []string{
 		`darkoob_ratelimit_packets_allowed_total{ratelimit="lim",scope="src_ip"} 2`,
 		`darkoob_ratelimit_packets_dropped_total{ratelimit="lim",scope="src_ip"} 1`,
-		`darkoob_impair_packets_delayed_total{impair="chaos"} 1`,
-		`darkoob_impair_packets_corrupted_total{impair="chaos"} 1`,
+		`darkoob_fault_packets_delayed_total{fault="chaos"} 1`,
+		`darkoob_fault_packets_corrupted_total{fault="chaos"} 1`,
 	} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("/metrics missing %q:\n%s", want, metrics)

@@ -15,7 +15,7 @@ Functional verification (FV) lab for **darkoob**—an automated Docker-based net
 - **[`scenarios/darkoob_udp_routing_test.go`](scenarios/darkoob_udp_routing_test.go)**: End-to-end test (`TestDarkoobUDPRoutedFanOut`) verifying routed `fanout` (`routes`/`default`) dispatching UDP traffic across backend containers with a `fan_in` reverse chain.
 - **[`scenarios/darkoob_hooks_test.go`](scenarios/darkoob_hooks_test.go)**: End-to-end test (`TestDarkoobStarlarkHooks`) verifying `flows(on_create = ...)` admission/metadata hooks paired with `transform.starlark` packet drop/rewrite transformations.
 - **[`scenarios/darkoob_tcp_inspect_routing_test.go`](scenarios/darkoob_tcp_inspect_routing_test.go)**: End-to-end test (`TestDarkoobTCPInspectRoutingAndAdmin`) verifying `io.tcp_server`, bidirectional `io.tcp_client`, `transform.inspect` (HTTP Host flow tagging), `flow_meta` filtering & routed `fanout`, and live `/healthz`, `/metrics`, and `/debug/flows`.
-- **[`scenarios/darkoob_resilience_replay_test.go`](scenarios/darkoob_resilience_replay_test.go)**: End-to-end test (`TestDarkoobRateLimitImpairAndPCAPReplay`) verifying sliding-window `transform.ratelimit`, `transform.impair` corruption/delay + `/metrics`, and offline `io.pcap_reader` → `transform.filter` → `io.pcap` replay.
+- **[`scenarios/darkoob_resilience_replay_test.go`](scenarios/darkoob_resilience_replay_test.go)**: End-to-end test (`TestDarkoobRateLimitFaultAndPCAPReplay`) verifying sliding-window `transform.ratelimit`, `transform.fault` corruption/delay + `/metrics`, and offline `io.pcap_reader` → `transform.filter` → `io.pcap` replay.
 
 ## Running Tests
 

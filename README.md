@@ -5,7 +5,7 @@
 ## Architecture
 
 - **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udp` & `io/tcp` client reply ports).
-- **Transformers** (`module.Transformer`): inspects, filters, rate-limits, impairs, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/ratelimit`, `transform/impair`, `transform/echo`, `transform/starlark`).
+- **Transformers** (`module.Transformer`): inspects, filters, rate-limits, injects faults, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/ratelimit`, `transform/fault`, `transform/echo`, `transform/starlark`).
 - **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
@@ -158,7 +158,7 @@ Flags (`darkoob proxy`):
 | [`transform/filter`](transform/filter/README.md) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
 | [`transform/inspect`](transform/inspect/README.md) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
 | [`transform/ratelimit`](transform/ratelimit/README.md) | Sliding-window packet/byte rate limiter (`global`, `src_ip`, `dst_ip`, `flow` scopes, Prometheus metrics) |
-| [`transform/impair`](transform/impair/README.md) | Netem-style fault injector (probabilistic drops, delay + jitter, bit corruption, deterministic seed) |
+| [`transform/fault`](transform/fault/README.md) | Netem-style fault injector (probabilistic drops, delay + jitter, bit corruption, deterministic seed) |
 | [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`transform/starlark`](transform/starlark/README.md) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |

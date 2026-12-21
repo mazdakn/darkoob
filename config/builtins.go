@@ -25,8 +25,8 @@ import (
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
+	"github.com/mazdakn/darkoob/transform/fault"
 	"github.com/mazdakn/darkoob/transform/filter"
-	"github.com/mazdakn/darkoob/transform/impair"
 	"github.com/mazdakn/darkoob/transform/inspect"
 	"github.com/mazdakn/darkoob/transform/ratelimit"
 	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
@@ -60,7 +60,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		Members: starlark.StringDict{
 			"filter":    starlark.NewBuiltin("transform.filter", e.builtinFilter),
 			"echo":      starlark.NewBuiltin("transform.echo", e.builtinEcho),
-			"impair":    starlark.NewBuiltin("transform.impair", e.builtinImpair),
+			"fault":     starlark.NewBuiltin("transform.fault", e.builtinFault),
 			"inspect":   starlark.NewBuiltin("transform.inspect", e.builtinInspect),
 			"ratelimit": starlark.NewBuiltin("transform.ratelimit", e.builtinRateLimit),
 			"starlark":  starlark.NewBuiltin("transform.starlark", e.builtinStarlarkTransform),
@@ -946,7 +946,7 @@ func (e *scriptEnv) builtinRateLimit(_ *starlark.Thread, fn *starlark.Builtin, a
 	return &transformHandle{tx: tx}, nil
 }
 
-func (e *scriptEnv) builtinImpair(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (e *scriptEnv) builtinFault(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var (
 		name                                               string
 		dropRateV, corruptRateV, delayVal, jitterVal, seed starlark.Value
@@ -961,46 +961,46 @@ func (e *scriptEnv) builtinImpair(_ *starlark.Thread, fn *starlark.Builtin, args
 	); err != nil {
 		return nil, err
 	}
-	cfg := impair.Config{Name: name}
+	cfg := fault.Config{Name: name}
 	if isSet(dropRateV) {
 		f, err := unpackFloat("drop_rate", dropRateV)
 		if err != nil {
-			return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+			return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 		}
 		cfg.DropRate = f
 	}
 	if isSet(corruptRateV) {
 		f, err := unpackFloat("corrupt_rate", corruptRateV)
 		if err != nil {
-			return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+			return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 		}
 		cfg.CorruptRate = f
 	}
 	if isSet(delayVal) {
 		d, err := unpackNonNegDuration("delay", delayVal)
 		if err != nil {
-			return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+			return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 		}
 		cfg.Delay = d
 	}
 	if isSet(jitterVal) {
 		d, err := unpackNonNegDuration("jitter", jitterVal)
 		if err != nil {
-			return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+			return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 		}
 		cfg.Jitter = d
 	}
 	if isSet(seed) {
 		n, err := starutil.UnpackInt64("seed", seed)
 		if err != nil {
-			return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+			return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 		}
 		cfg.Seed = n
 		cfg.HasSeed = true
 	}
-	tx, err := impair.New(cfg)
+	tx, err := fault.New(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("transform.impair(%q): %w", name, err)
+		return nil, fmt.Errorf("transform.fault(%q): %w", name, err)
 	}
 	if err := e.registerTransform(name); err != nil {
 		return nil, err

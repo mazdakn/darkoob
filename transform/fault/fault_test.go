@@ -1,4 +1,4 @@
-package impair_test
+package fault_test
 
 import (
 	"bytes"
@@ -11,11 +11,11 @@ import (
 
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/transform/impair"
+	"github.com/mazdakn/darkoob/transform/fault"
 )
 
 func TestConfigValidation(t *testing.T) {
-	bad := []impair.Config{
+	bad := []fault.Config{
 		{DropRate: -0.1},
 		{DropRate: 1.1},
 		{DropRate: math.NaN()},
@@ -26,23 +26,23 @@ func TestConfigValidation(t *testing.T) {
 		{Jitter: -time.Millisecond},
 	}
 	for _, cfg := range bad {
-		if _, err := impair.New(cfg); err == nil {
+		if _, err := fault.New(cfg); err == nil {
 			t.Errorf("expected Validate error for %+v", cfg)
 		}
 	}
 	// Zero config is a valid passthrough.
-	im, err := impair.New(impair.Config{})
+	fi, err := fault.New(fault.Config{})
 	if err != nil {
 		t.Fatalf("New(zero): %v", err)
 	}
-	if im.Name() != "impair" {
-		t.Fatalf("Name = %q; want impair", im.Name())
+	if fi.Name() != "fault" {
+		t.Fatalf("Name = %q; want fault", fi.Name())
 	}
 }
 
 func TestDropRateDeterministicWithSeed(t *testing.T) {
 	run := func() (passed, dropped uint64) {
-		im, err := impair.New(impair.Config{
+		fi, err := fault.New(fault.Config{
 			Name:     "drop50",
 			DropRate: 0.5,
 			Seed:     42,
@@ -52,9 +52,9 @@ func TestDropRateDeterministicWithSeed(t *testing.T) {
 			t.Fatalf("New: %v", err)
 		}
 		for range 200 {
-			_, _, _ = im.Process(context.Background(), &packet.Packet{Payload: []byte("hi")})
+			_, _, _ = fi.Process(context.Background(), &packet.Packet{Payload: []byte("hi")})
 		}
-		return im.Passed(), im.Dropped()
+		return fi.Passed(), fi.Dropped()
 	}
 
 	p1, d1 := run()
@@ -68,7 +68,7 @@ func TestDropRateDeterministicWithSeed(t *testing.T) {
 }
 
 func TestCorruptFlipsSingleBitAndInvalidatesRaw(t *testing.T) {
-	im, err := impair.New(impair.Config{
+	fi, err := fault.New(fault.Config{
 		CorruptRate: 1.0,
 		Seed:        7,
 		HasSeed:     true,
@@ -85,7 +85,7 @@ func TestCorruptFlipsSingleBitAndInvalidatesRaw(t *testing.T) {
 			packet.MetaCaptureRaw: []byte{0x45, 0x00},
 		},
 	}
-	out, act, err := im.Process(context.Background(), pkt)
+	out, act, err := fi.Process(context.Background(), pkt)
 	if err != nil || act != module.Continue {
 		t.Fatalf("Process = (%v, %v, %v)", out, act, err)
 	}
@@ -107,13 +107,13 @@ func TestCorruptFlipsSingleBitAndInvalidatesRaw(t *testing.T) {
 	if _, ok := out.GetMeta(packet.MetaCaptureRaw); ok {
 		t.Fatal("expected MetaCaptureRaw to be invalidated after corruption")
 	}
-	if im.Corrupted() != 1 || len(im.Metrics()) != 4 {
-		t.Fatalf("corrupted=%d metrics=%d", im.Corrupted(), len(im.Metrics()))
+	if fi.Corrupted() != 1 || len(fi.Metrics()) != 4 {
+		t.Fatalf("corrupted=%d metrics=%d", fi.Corrupted(), len(fi.Metrics()))
 	}
 }
 
 func TestDelayJitterAndContextCancellation(t *testing.T) {
-	im, err := impair.New(impair.Config{
+	fi, err := fault.New(fault.Config{
 		Delay:   30 * time.Millisecond,
 		Jitter:  5 * time.Millisecond,
 		Seed:    1,
@@ -124,18 +124,18 @@ func TestDelayJitterAndContextCancellation(t *testing.T) {
 	}
 
 	start := time.Now()
-	if _, act, err := im.Process(context.Background(), &packet.Packet{Payload: []byte("ok")}); err != nil || act != module.Continue {
+	if _, act, err := fi.Process(context.Background(), &packet.Packet{Payload: []byte("ok")}); err != nil || act != module.Continue {
 		t.Fatalf("Process: (%v, %v)", act, err)
 	}
 	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
 		t.Fatalf("delay too short: %v", elapsed)
 	}
-	if im.Delayed() != 1 {
-		t.Fatalf("Delayed = %d; want 1", im.Delayed())
+	if fi.Delayed() != 1 {
+		t.Fatalf("Delayed = %d; want 1", fi.Delayed())
 	}
 
 	// Context cancellation aborts a long delay immediately.
-	slow, err := impair.New(impair.Config{Delay: 5 * time.Second})
+	slow, err := fault.New(fault.Config{Delay: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("New slow: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestDelayJitterAndContextCancellation(t *testing.T) {
 }
 
 func TestConcurrency(t *testing.T) {
-	im, err := impair.New(impair.Config{
+	fi, err := fault.New(fault.Config{
 		DropRate:    0.25,
 		CorruptRate: 0.25,
 		Seed:        99,
@@ -162,19 +162,19 @@ func TestConcurrency(t *testing.T) {
 		wg.Go(func() {
 			for range 25 {
 				p := &packet.Packet{Payload: []byte("concurrent")}
-				_, _, _ = im.Process(context.Background(), p)
+				_, _, _ = fi.Process(context.Background(), p)
 			}
 		})
 	}
 	wg.Wait()
 
-	if im.Passed()+im.Dropped() != 200 {
-		t.Fatalf("total = %d; want 200", im.Passed()+im.Dropped())
+	if fi.Passed()+fi.Dropped() != 200 {
+		t.Fatalf("total = %d; want 200", fi.Passed()+fi.Dropped())
 	}
 }
 
-func BenchmarkImpairPassthrough(b *testing.B) {
-	im, err := impair.New(impair.Config{})
+func BenchmarkFaultPassthrough(b *testing.B) {
+	fi, err := fault.New(fault.Config{})
 	if err != nil {
 		b.Fatalf("New: %v", err)
 	}
@@ -183,6 +183,6 @@ func BenchmarkImpairPassthrough(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _, _ = im.Process(ctx, pkt)
+		_, _, _ = fi.Process(ctx, pkt)
 	}
 }

@@ -1,12 +1,12 @@
-# transform/impair
+# transform/fault
 
-Package `impair` provides a `netem`-style fault-injection `module.Transformer` (`transform.impair`) supporting probabilistic packet drops, latency + uniform jitter, and single-bit payload corruption—without requiring Linux `tc netem` or root privileges.
+Package `fault` provides a `netem`-style fault-injection `module.Transformer` (`transform.fault`) supporting probabilistic packet drops, latency + uniform jitter, and single-bit payload corruption—without requiring Linux `tc netem` or root privileges.
 
 ## Configuration
 
-| Go Field (`impair.Config`) | Starlark Key | Default | Description |
+| Go Field (`fault.Config`) | Starlark Key | Default | Description |
 | --- | --- | --- | --- |
-| `Name` | 1st argument | `"impair"` | Transformer module name |
+| `Name` | 1st argument | `"fault"` | Transformer module name |
 | `DropRate` | `drop_rate` (float/int) | `0.0` | Probability in `[0.0, 1.0]` to drop each packet |
 | `CorruptRate` | `corrupt_rate` (float/int) | `0.0` | Probability in `[0.0, 1.0]` to flip 1 random bit in `pkt.Payload` |
 | `Delay` | `delay` (duration/sec) | `0s` | Base latency added to each surviving packet |
@@ -16,15 +16,15 @@ Package `impair` provides a `netem`-style fault-injection `module.Transformer` (
 ## Metrics
 
 Implements `module.MetricsReporter`, exposing:
-- `darkoob_impair_packets_passed_total{impair}`
-- `darkoob_impair_packets_dropped_total{impair}`
-- `darkoob_impair_packets_delayed_total{impair}`
-- `darkoob_impair_packets_corrupted_total{impair}`
+- `darkoob_fault_packets_passed_total{fault}`
+- `darkoob_fault_packets_dropped_total{fault}`
+- `darkoob_fault_packets_delayed_total{fault}`
+- `darkoob_fault_packets_corrupted_total{fault}`
 
 ## Usage
 
 ```python
-chaos = transform.impair(
+chaos = transform.fault(
     "chaos",
     drop_rate = 0.05,
     corrupt_rate = 0.01,

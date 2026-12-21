@@ -1,7 +1,7 @@
-// Package impair provides a netem-style fault-injection module.Transformer for
+// Package fault provides a netem-style fault-injection module.Transformer for
 // darkoob, supporting probabilistic packet drops, latency with uniform jitter,
 // and single-bit payload corruption without requiring Linux tc netem.
-package impair
+package fault
 
 import (
 	"bytes"
@@ -19,8 +19,8 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
-// Config configures a fault-injecting Impair transformer. Zero values pass all
-// packets unchanged.
+// Config configures a fault Injector transformer. Zero values pass all packets
+// unchanged.
 type Config struct {
 	Name        string
 	DropRate    float64
@@ -34,22 +34,22 @@ type Config struct {
 // Validate checks c for out-of-range probabilities or negative durations.
 func (c Config) Validate() error {
 	if math.IsNaN(c.DropRate) || math.IsInf(c.DropRate, 0) || c.DropRate < 0 || c.DropRate > 1 {
-		return fmt.Errorf("impair drop_rate must be in [0, 1], got %v", c.DropRate)
+		return fmt.Errorf("fault drop_rate must be in [0, 1], got %v", c.DropRate)
 	}
 	if math.IsNaN(c.CorruptRate) || math.IsInf(c.CorruptRate, 0) || c.CorruptRate < 0 || c.CorruptRate > 1 {
-		return fmt.Errorf("impair corrupt_rate must be in [0, 1], got %v", c.CorruptRate)
+		return fmt.Errorf("fault corrupt_rate must be in [0, 1], got %v", c.CorruptRate)
 	}
 	if c.Delay < 0 {
-		return fmt.Errorf("impair delay must be non-negative, got %v", c.Delay)
+		return fmt.Errorf("fault delay must be non-negative, got %v", c.Delay)
 	}
 	if c.Jitter < 0 {
-		return fmt.Errorf("impair jitter must be non-negative, got %v", c.Jitter)
+		return fmt.Errorf("fault jitter must be non-negative, got %v", c.Jitter)
 	}
 	return nil
 }
 
-// Impair is a concurrent fault-injection module.Transformer.
-type Impair struct {
+// Injector is a concurrent fault-injection module.Transformer.
+type Injector struct {
 	name        string
 	dropRate    float64
 	corruptRate float64
@@ -66,17 +66,17 @@ type Impair struct {
 }
 
 var (
-	_ module.Transformer     = (*Impair)(nil)
-	_ module.MetricsReporter = (*Impair)(nil)
+	_ module.Transformer     = (*Injector)(nil)
+	_ module.MetricsReporter = (*Injector)(nil)
 )
 
-// New constructs an Impair transformer from cfg.
-func New(cfg Config) (*Impair, error) {
+// New constructs a fault Injector transformer from cfg.
+func New(cfg Config) (*Injector, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if cfg.Name == "" {
-		cfg.Name = "impair"
+		cfg.Name = "fault"
 	}
 
 	var s1, s2 uint64
@@ -94,7 +94,7 @@ func New(cfg Config) (*Impair, error) {
 		}
 	}
 
-	return &Impair{
+	return &Injector{
 		name:        cfg.Name,
 		dropRate:    cfg.DropRate,
 		corruptRate: cfg.CorruptRate,
@@ -105,68 +105,68 @@ func New(cfg Config) (*Impair, error) {
 }
 
 // Name returns the transformer's module name.
-func (im *Impair) Name() string { return im.name }
+func (fi *Injector) Name() string { return fi.name }
 
 // Passed returns the total number of packets forwarded.
-func (im *Impair) Passed() uint64 { return im.passed.Load() }
+func (fi *Injector) Passed() uint64 { return fi.passed.Load() }
 
 // Dropped returns the total number of packets dropped by fault injection.
-func (im *Impair) Dropped() uint64 { return im.dropped.Load() }
+func (fi *Injector) Dropped() uint64 { return fi.dropped.Load() }
 
 // Delayed returns the total number of packets delayed.
-func (im *Impair) Delayed() uint64 { return im.delayed.Load() }
+func (fi *Injector) Delayed() uint64 { return fi.delayed.Load() }
 
 // Corrupted returns the total number of packets whose payload was corrupted.
-func (im *Impair) Corrupted() uint64 { return im.corrupted.Load() }
+func (fi *Injector) Corrupted() uint64 { return fi.corrupted.Load() }
 
 // Metrics implements module.MetricsReporter, exposing fault-injection counters.
-func (im *Impair) Metrics() []module.Metric {
-	lbl := map[string]string{"impair": im.name}
+func (fi *Injector) Metrics() []module.Metric {
+	lbl := map[string]string{"fault": fi.name}
 	return []module.Metric{
 		{
-			Name:   "darkoob_impair_packets_passed_total",
+			Name:   "darkoob_fault_packets_passed_total",
 			Help:   "Total packets passed through the fault injector.",
 			Type:   "counter",
 			Labels: lbl,
-			Value:  float64(im.passed.Load()),
+			Value:  float64(fi.passed.Load()),
 		},
 		{
-			Name:   "darkoob_impair_packets_dropped_total",
+			Name:   "darkoob_fault_packets_dropped_total",
 			Help:   "Total packets dropped by the fault injector.",
 			Type:   "counter",
 			Labels: lbl,
-			Value:  float64(im.dropped.Load()),
+			Value:  float64(fi.dropped.Load()),
 		},
 		{
-			Name:   "darkoob_impair_packets_delayed_total",
+			Name:   "darkoob_fault_packets_delayed_total",
 			Help:   "Total packets delayed by the fault injector.",
 			Type:   "counter",
 			Labels: lbl,
-			Value:  float64(im.delayed.Load()),
+			Value:  float64(fi.delayed.Load()),
 		},
 		{
-			Name:   "darkoob_impair_packets_corrupted_total",
+			Name:   "darkoob_fault_packets_corrupted_total",
 			Help:   "Total packets corrupted by the fault injector.",
 			Type:   "counter",
 			Labels: lbl,
-			Value:  float64(im.corrupted.Load()),
+			Value:  float64(fi.corrupted.Load()),
 		},
 	}
 }
 
 // Process applies configured drop, delay/jitter, and payload corruption faults
 // to pkt. Delay honors ctx cancellation cleanly.
-func (im *Impair) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+func (fi *Injector) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
 	if pkt == nil {
-		return nil, module.Drop, fmt.Errorf("impair %q: nil packet", im.name)
+		return nil, module.Drop, fmt.Errorf("fault %q: nil packet", fi.name)
 	}
 
-	if im.dropRate > 0 && (im.dropRate >= 1 || im.randFloat64() < im.dropRate) {
-		im.dropped.Add(1)
+	if fi.dropRate > 0 && (fi.dropRate >= 1 || fi.randFloat64() < fi.dropRate) {
+		fi.dropped.Add(1)
 		return nil, module.Drop, nil
 	}
 
-	if d := im.computeDelay(); d > 0 {
+	if d := fi.computeDelay(); d > 0 {
 		if ctx != nil && ctx.Done() != nil {
 			timer := time.NewTimer(d)
 			select {
@@ -178,47 +178,47 @@ func (im *Impair) Process(ctx context.Context, pkt *packet.Packet) (*packet.Pack
 		} else {
 			time.Sleep(d)
 		}
-		im.delayed.Add(1)
+		fi.delayed.Add(1)
 	}
 
-	if im.corruptRate > 0 && len(pkt.Payload) > 0 && (im.corruptRate >= 1 || im.randFloat64() < im.corruptRate) {
+	if fi.corruptRate > 0 && len(pkt.Payload) > 0 && (fi.corruptRate >= 1 || fi.randFloat64() < fi.corruptRate) {
 		buf := bytes.Clone(pkt.Payload)
-		byteIdx, bitIdx := im.randBitPos(len(buf))
+		byteIdx, bitIdx := fi.randBitPos(len(buf))
 		buf[byteIdx] ^= 1 << bitIdx
 		pkt.SetPayload(buf)
-		im.corrupted.Add(1)
+		fi.corrupted.Add(1)
 	}
 
-	im.passed.Add(1)
+	fi.passed.Add(1)
 	return pkt, module.Continue, nil
 }
 
-func (im *Impair) computeDelay() time.Duration {
-	if im.delay == 0 && im.jitter == 0 {
+func (fi *Injector) computeDelay() time.Duration {
+	if fi.delay == 0 && fi.jitter == 0 {
 		return 0
 	}
-	if im.jitter == 0 {
-		return im.delay
+	if fi.jitter == 0 {
+		return fi.delay
 	}
-	im.mu.Lock()
+	fi.mu.Lock()
 	// Uniform in [-jitter, +jitter].
-	span := int64(im.jitter)*2 + 1
-	offset := time.Duration(im.rng.Int64N(span)) - im.jitter
-	im.mu.Unlock()
-	return max(im.delay+offset, 0)
+	span := int64(fi.jitter)*2 + 1
+	offset := time.Duration(fi.rng.Int64N(span)) - fi.jitter
+	fi.mu.Unlock()
+	return max(fi.delay+offset, 0)
 }
 
-func (im *Impair) randFloat64() float64 {
-	im.mu.Lock()
-	v := im.rng.Float64()
-	im.mu.Unlock()
+func (fi *Injector) randFloat64() float64 {
+	fi.mu.Lock()
+	v := fi.rng.Float64()
+	fi.mu.Unlock()
 	return v
 }
 
-func (im *Impair) randBitPos(n int) (byteIdx int, bitIdx uint) {
-	im.mu.Lock()
-	byteIdx = im.rng.IntN(n)
-	bitIdx = uint(im.rng.IntN(8))
-	im.mu.Unlock()
+func (fi *Injector) randBitPos(n int) (byteIdx int, bitIdx uint) {
+	fi.mu.Lock()
+	byteIdx = fi.rng.IntN(n)
+	bitIdx = uint(fi.rng.IntN(8))
+	fi.mu.Unlock()
 	return byteIdx, bitIdx
 }

@@ -1145,14 +1145,14 @@ chain("c", input = edge, transforms = [rl])
 	}
 }
 
-func TestLoadImpairFaultInjector(t *testing.T) {
+func TestLoadFaultInjector(t *testing.T) {
 	script := `
 edge  = io.udp_server("edge", listen = "127.0.0.1:0")
-chaos = transform.impair("chaos", corrupt_rate = 1.0, delay = "5ms", jitter = "0s", seed = 42)
+chaos = transform.fault("chaos", corrupt_rate = 1.0, delay = "5ms", jitter = "0s", seed = 42)
 ec    = transform.echo("ec")
 chain("main", input = edge, transforms = [chaos, ec], output = edge.reply)
 `
-	res, err := config.Load("impair.star", script, config.LoadConfig{})
+	res, err := config.Load("fault.star", script, config.LoadConfig{})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -1186,9 +1186,9 @@ chain("main", input = edge, transforms = [chaos, ec], output = edge.reply)
 	}
 
 	// Out-of-range drop_rate rejected statically.
-	if err := config.Validate("bad_impair.star", `
+	if err := config.Validate("bad_fault.star", `
 edge = io.udp_server("edge", listen = "127.0.0.1:0")
-ch = transform.impair("ch", drop_rate = 1.5)
+ch = transform.fault("ch", drop_rate = 1.5)
 chain("c", input = edge, transforms = [ch])
 `, config.LoadConfig{}); err == nil {
 		t.Fatal("expected error for drop_rate > 1")
