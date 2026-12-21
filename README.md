@@ -4,7 +4,7 @@
 
 ## Architecture
 
-- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udp` & `io/tcp` client reply ports).
+- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/pktgen`, `io/udp` & `io/tcp` client reply ports).
 - **Transformers** (`module.Transformer`): inspects, filters, rate-limits, injects faults, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/ratelimit`, `transform/fault`, `transform/echo`, `transform/starlark`).
 - **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
@@ -164,6 +164,7 @@ Flags (`darkoob proxy`):
 | [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](io/pcap/README.md) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
+| [`io/pktgen`](io/pktgen/README.md) | Synthetic random TCP/UDP packet generator `Input` (`io.pktgen`) and deterministic unit-test packet source |
 | [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
 | [`io/tcp`](io/tcp/README.md) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
 | [`io/udp`](io/udp/README.md) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |

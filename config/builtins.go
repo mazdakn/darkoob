@@ -19,6 +19,7 @@ import (
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
+	"github.com/mazdakn/darkoob/io/pktgen"
 	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udp"
@@ -50,6 +51,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"file":        starlark.NewBuiltin("io.file", e.builtinFile),
 			"pcap":        starlark.NewBuiltin("io.pcap", e.builtinPCAP),
 			"pcap_reader": starlark.NewBuiltin("io.pcap_reader", e.builtinPCAPReader),
+			"pktgen":      starlark.NewBuiltin("io.pktgen", e.builtinPktGen),
 			"tun":         starlark.NewBuiltin("io.tun", e.builtinTUN),
 			"wireguard":   starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
 		},
@@ -742,6 +744,100 @@ func unpackPCAPLinkType(v starlark.Value) (uint32, error) {
 	default:
 		return 0, fmt.Errorf("link_type must be a name or int, got %s", v.Type())
 	}
+}
+
+func (e *scriptEnv) builtinPktGen(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var (
+		name, srcCIDR, dstCIDR, ingressIface                 string
+		protosV, srcPortMinV, srcPortMaxV                    starlark.Value
+		dstPortMinV, dstPortMaxV, minPayloadV, maxPayloadV   starlark.Value
+		maxPktsV, intervalV, seedV                           starlark.Value
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &name,
+		"protos?", &protosV,
+		"src_cidr?", &srcCIDR,
+		"dst_cidr?", &dstCIDR,
+		"src_port_min?", &srcPortMinV,
+		"src_port_max?", &srcPortMaxV,
+		"dst_port_min?", &dstPortMinV,
+		"dst_port_max?", &dstPortMaxV,
+		"min_payload?", &minPayloadV,
+		"max_payload?", &maxPayloadV,
+		"ingress_iface?", &ingressIface,
+		"max_packets?", &maxPktsV,
+		"interval?", &intervalV,
+		"seed?", &seedV,
+	); err != nil {
+		return nil, err
+	}
+	cfg := pktgen.Config{
+		Name:         name,
+		SrcCIDR:      srcCIDR,
+		DstCIDR:      dstCIDR,
+		IngressIface: ingressIface,
+	}
+	if isSet(protosV) {
+		ps, err := unpackProtoList(protosV)
+		if err != nil {
+			return nil, fmt.Errorf("io.pktgen(%q): protos: %w", name, err)
+		}
+		cfg.Protos = ps
+	}
+	for _, pf := range []struct {
+		dst   *uint16
+		field string
+		val   starlark.Value
+	}{
+		{&cfg.SrcPortMin, "src_port_min", srcPortMinV},
+		{&cfg.SrcPortMax, "src_port_max", srcPortMaxV},
+		{&cfg.DstPortMin, "dst_port_min", dstPortMinV},
+		{&cfg.DstPortMax, "dst_port_max", dstPortMaxV},
+	} {
+		if !isSet(pf.val) {
+			continue
+		}
+		p, err := starutil.UnpackUint16(pf.field, pf.val)
+		if err != nil {
+			return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+		}
+		if p == 0 {
+			return nil, fmt.Errorf("io.pktgen(%q): %s must be in [1, 65535], got 0", name, pf.field)
+		}
+		*pf.dst = p
+	}
+	if err := setNonNegInt(&cfg.MinPayload, "min_payload", minPayloadV); err != nil {
+		return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+	}
+	if err := setNonNegInt(&cfg.MaxPayload, "max_payload", maxPayloadV); err != nil {
+		return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+	}
+	if err := setNonNegInt(&cfg.MaxPackets, "max_packets", maxPktsV); err != nil {
+		return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+	}
+	if isSet(intervalV) {
+		d, err := unpackNonNegDuration("interval", intervalV)
+		if err != nil {
+			return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+		}
+		cfg.Interval = d
+	}
+	if isSet(seedV) {
+		n, err := starutil.UnpackInt64("seed", seedV)
+		if err != nil {
+			return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+		}
+		cfg.Seed = n
+		cfg.HasSeed = true
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("io.pktgen(%q): %w", name, err)
+	}
+	return e.addIO(name, ioCaps{isInput: true}, func(b *buildState) (any, error) {
+		c := cfg
+		c.Logger = b.logger
+		return pktgen.New(c)
+	})
 }
 
 func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

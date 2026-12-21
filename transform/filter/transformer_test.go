@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/io/pktgen"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -173,5 +174,57 @@ func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
 	}
 	if _, hasTrace := pkt.GetMeta(filter.TraceMetaKey); hasTrace {
 		t.Fatal("expected no trace metadata when tracing is disabled")
+	}
+}
+
+func TestFilterWithPktGenTCPAndUDP(t *testing.T) {
+	gen, err := pktgen.New(pktgen.Config{
+		Protos:  []proto.Proto{proto.TCP, proto.UDP},
+		SrcCIDR: "10.10.0.0/16",
+		DstCIDR: "198.51.100.0/24",
+		Seed:    7,
+		HasSeed: true,
+	})
+	if err != nil {
+		t.Fatalf("pktgen.New: %v", err)
+	}
+
+	allowTCP, err := filter.NewRule(filter.RuleConfig{
+		Name:   "allow-tcp",
+		Protos: []proto.Proto{proto.TCP},
+		Action: filter.Accept,
+	})
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+	f, err := filter.New(filter.Config{
+		DefaultAction: filter.Drop,
+		Rules:         []*filter.Rule{allowTCP},
+	})
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
+
+	var accepted, dropped int
+	for _, pkt := range gen.Generate(60) {
+		_, act, err := f.Process(context.Background(), pkt)
+		if err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		switch pkt.Proto {
+		case proto.TCP:
+			if act != module.Continue {
+				t.Fatalf("expected TCP packet to continue, got %v", act)
+			}
+			accepted++
+		case proto.UDP:
+			if act != module.Drop {
+				t.Fatalf("expected UDP packet to drop, got %v", act)
+			}
+			dropped++
+		}
+	}
+	if accepted == 0 || dropped == 0 || allowTCP.PacketCount() != uint64(accepted) {
+		t.Fatalf("accepted=%d dropped=%d ruleCount=%d", accepted, dropped, allowTCP.PacketCount())
 	}
 }

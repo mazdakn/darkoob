@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/io/pktgen"
 	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
@@ -207,5 +208,87 @@ type chanOutput struct {
 func (c *chanOutput) Name() string { return c.name }
 func (c *chanOutput) Write(_ context.Context, pkt *packet.Packet) error {
 	c.ch <- string(pkt.Payload)
+	return nil
+}
+
+func TestPktGenTCPAndUDPPipeline(t *testing.T) {
+	gen, err := pktgen.New(pktgen.Config{
+		Name:       "gen",
+		Protos:     []proto.Proto{proto.TCP, proto.UDP},
+		SrcCIDR:    "10.0.0.0/24",
+		DstCIDR:    "198.51.100.0/24",
+		MaxPackets: 40,
+		Seed:       42,
+		HasSeed:    true,
+	})
+	if err != nil {
+		t.Fatalf("pktgen.New: %v", err)
+	}
+
+	dropUDP, err := filter.NewRule(filter.RuleConfig{
+		Name:   "drop-udp",
+		Protos: []proto.Proto{proto.UDP},
+		Action: filter.Drop,
+	})
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+	flt, err := filter.New(filter.Config{
+		DefaultAction: filter.Accept,
+		Rules:         []*filter.Rule{dropUDP},
+	})
+	if err != nil {
+		t.Fatalf("filter.New: %v", err)
+	}
+
+	outCh := make(chan *packet.Packet, 40)
+	sink := &pktChanOutput{name: "tcp-sink", ch: outCh}
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "main",
+		Transformers: []module.Transformer{flt},
+		Output:       sink,
+	})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	eng := engine.New(engine.Config{})
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind(gen, "main"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Engine.Run: %v", err)
+	}
+	close(outCh)
+
+	var tcpSeen uint64
+	for pkt := range outCh {
+		if pkt.Proto != proto.TCP {
+			t.Fatalf("unexpected non-TCP packet reached sink: %v", pkt.Proto)
+		}
+		tcpSeen++
+	}
+
+	stats := eng.Stats().Chains["main"]
+	if stats.PacketsIn != 40 || tcpSeen == 0 || dropUDP.PacketCount() == 0 {
+		t.Fatalf("unexpected stats: in=%d tcp=%d udp_dropped=%d", stats.PacketsIn, tcpSeen, dropUDP.PacketCount())
+	}
+	if tcpSeen+dropUDP.PacketCount() != 40 {
+		t.Fatalf("tcp(%d) + udp_dropped(%d) != 40", tcpSeen, dropUDP.PacketCount())
+	}
+}
+
+type pktChanOutput struct {
+	name string
+	ch   chan<- *packet.Packet
+}
+
+func (p *pktChanOutput) Name() string { return p.name }
+func (p *pktChanOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	p.ch <- pkt
 	return nil
 }

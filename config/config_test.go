@@ -1295,3 +1295,63 @@ chain("c", input = edge, transforms = [l7])
 		t.Fatal("expected error for unknown inspect protocol")
 	}
 }
+
+func TestLoadPktGenSource(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "gen.bin")
+	script := fmt.Sprintf(`
+src = io.pktgen(
+    "gen",
+    protos = ["tcp", "udp"],
+    src_cidr = "10.1.0.0/24",
+    dst_cidr = "198.51.100.0/24",
+    src_port_min = 20000,
+    src_port_max = 20010,
+    dst_port_min = 443,
+    dst_port_max = 443,
+    min_payload = 8,
+    max_payload = 8,
+    max_packets = 12,
+    seed = 42,
+)
+flt = transform.filter(
+    "only_tcp",
+    default_action = "drop",
+    rules = [rule(name = "tcp", proto = "tcp", action = "accept")],
+)
+out = io.file("sink", path = %q, sync = True)
+chain("main", input = src, transforms = [flt], output = out)
+`, outPath)
+
+	res, err := config.Load("pktgen.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if err := res.Engine.Run(context.Background()); err != nil {
+		t.Fatalf("Engine.Run: %v", err)
+	}
+
+	stats := res.Engine.Stats().Chains["main"]
+	if stats.PacketsIn != 12 {
+		t.Fatalf("PacketsIn = %d; want 12", stats.PacketsIn)
+	}
+	if stats.PacketsOut == 0 || stats.PacketsDropped == 0 {
+		t.Fatalf("expected both TCP (accepted) and UDP (dropped) packets, got stats=%+v", stats)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if uint64(len(data)) != stats.PacketsOut*8 {
+		t.Fatalf("output bytes = %d; want %d", len(data), stats.PacketsOut*8)
+	}
+
+	// Unsupported protocol rejected statically.
+	if err := config.Validate("bad_pktgen.star", `
+src = io.pktgen("gen", protos = ["icmp"])
+chain("c", input = src)
+`, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error for unsupported pktgen protocol")
+	}
+}
