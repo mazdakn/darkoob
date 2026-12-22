@@ -21,10 +21,10 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-// UnlimitedSessions disables the concurrent bidirectional session cap in
+// Unlimited disables the concurrent bidirectional session cap in
 // ClientConfig.MaxSessions. Leaving MaxSessions at its zero value applies the
 // safe default cap (512).
-const UnlimitedSessions = session.Unlimited
+const Unlimited = session.Unlimited
 
 // ClientConfig configures a UDP Client. Zero values apply safe defaults.
 type ClientConfig struct {

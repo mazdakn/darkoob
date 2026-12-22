@@ -497,7 +497,7 @@ func TestFlowLastSeenMonotonicAndNonDecreasing(t *testing.T) {
 
 func TestTableConfigValidationAndUnlimited(t *testing.T) {
 	if _, err := flow.NewTable(flow.TableConfig{MaxFlows: -2}); err == nil {
-		t.Error("expected error for MaxFlows < UnlimitedFlows")
+		t.Error("expected error for MaxFlows < Unlimited")
 	}
 	if _, err := flow.NewTable(flow.TableConfig{UDPTimeout: -time.Second}); err == nil {
 		t.Error("expected error for negative UDPTimeout")
@@ -508,9 +508,9 @@ func TestTableConfigValidationAndUnlimited(t *testing.T) {
 	if _, err := flow.NewTable(flow.TableConfig{OnCreate: []flow.CreateHook{nil}}); err == nil {
 		t.Error("expected error for nil OnCreate hook")
 	}
-	tbl, err := flow.NewTable(flow.TableConfig{MaxFlows: flow.UnlimitedFlows})
+	tbl, err := flow.NewTable(flow.TableConfig{MaxFlows: flow.Unlimited})
 	if err != nil {
-		t.Fatalf("NewTable(UnlimitedFlows): %v", err)
+		t.Fatalf("NewTable(Unlimited): %v", err)
 	}
 	defer func() { _ = tbl.Close() }()
 	if _, _, ok, err := tbl.Track(context.Background(), mustTuple(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53"), 10, nil); err != nil || !ok {

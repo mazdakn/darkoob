@@ -33,10 +33,11 @@ const (
 	defaultIdleTimeout    = 60 * time.Second
 )
 
-// UnlimitedConnections disables the concurrent connection cap in
-// ServerConfig.MaxConnections. Leaving MaxConnections at its zero value applies
-// the safe default cap (1024).
-const UnlimitedConnections = session.Unlimited
+// Unlimited disables the concurrent connection cap in
+// ServerConfig.MaxConnections and the concurrent session cap in
+// ClientConfig.MaxSessions. Leaving either at its zero value applies its safe
+// default cap.
+const Unlimited = session.Unlimited
 
 // ServerConfig configures a TCP Server. Zero values apply safe defaults.
 type ServerConfig struct {
@@ -59,8 +60,8 @@ func (c ServerConfig) Validate() error {
 	if c.ReadBufferSize < 0 {
 		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
 	}
-	if c.MaxConnections < UnlimitedConnections {
-		return fmt.Errorf("max connections must be >= %d, got %d", UnlimitedConnections, c.MaxConnections)
+	if c.MaxConnections < Unlimited {
+		return fmt.Errorf("max connections must be >= %d, got %d", Unlimited, c.MaxConnections)
 	}
 	if c.IdleTimeout < 0 {
 		return fmt.Errorf("idle timeout must be positive, got %v", c.IdleTimeout)
@@ -127,7 +128,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	localAP := netutil.NormalizeAddrPort(ln.Addr().(*net.TCPAddr).AddrPort())
 
 	maxConns := cfg.MaxConnections
-	if maxConns == UnlimitedConnections {
+	if maxConns == Unlimited {
 		maxConns = 0
 	}
 

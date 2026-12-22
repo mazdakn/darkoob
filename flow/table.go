@@ -102,9 +102,9 @@ type EstablishedHook func(ctx context.Context, f *Flow) error
 // removed, or closed during Table shutdown.
 type ExpireHook func(ctx context.Context, ev ExpireEvent) error
 
-// UnlimitedFlows disables the active-flow capacity cap in TableConfig.MaxFlows.
+// Unlimited disables the active-flow capacity cap in TableConfig.MaxFlows.
 // Leaving MaxFlows at its zero value applies the safe default cap (65536).
-const UnlimitedFlows = -1
+const Unlimited = -1
 
 // TableConfig configures a flow Table. Zero values apply safe defaults.
 type TableConfig struct {
@@ -124,8 +124,8 @@ type TableConfig struct {
 
 // Validate checks c for invalid limits, timeouts, or nil hooks.
 func (c TableConfig) Validate() error {
-	if c.MaxFlows < UnlimitedFlows {
-		return fmt.Errorf("flow max_flows must be >= %d, got %d", UnlimitedFlows, c.MaxFlows)
+	if c.MaxFlows < Unlimited {
+		return fmt.Errorf("flow max_flows must be >= %d, got %d", Unlimited, c.MaxFlows)
 	}
 	for _, tc := range []struct {
 		name string
@@ -213,7 +213,7 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	switch maxFlows {
 	case 0:
 		maxFlows = defaultMaxFlows
-	case UnlimitedFlows:
+	case Unlimited:
 		maxFlows = 0
 	}
 	for _, tc := range []struct {

@@ -388,14 +388,18 @@ func optUint64(dst *uint64, minVal int64) starlark.Unpacker {
 	return optBounded(dst, minVal, math.MaxInt64)
 }
 
-func optLimitInt(dst *int, unlimited int) starlark.Unpacker {
+// optLimitInt unpacks a non-negative Starlark capacity cap into a Go config
+// field that uses 0 for its safe default and -1 for unlimited: Starlark 0 maps
+// to -1 (unlimited), while omitting the argument or passing None leaves *dst
+// at 0 (default).
+func optLimitInt(dst *int) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
 		n, err := starutil.UnpackBounded[int]("value", v, 0, math.MaxInt)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
-			*dst = unlimited
+			*dst = -1
 		} else {
 			*dst = n
 		}
