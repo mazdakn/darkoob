@@ -457,11 +457,11 @@ func TestNegatedRuleConfig(t *testing.T) {
 		NotSrcNets:  []string{"10.0.0.0/8"},
 		NotDstNets:  []string{"192.168.0.0/16"},
 	})
-	if rule.notProtos == nil || rule.notSrc == nil || rule.notSrc.ports == nil || rule.notSrc.ips == nil ||
-		rule.notDst == nil || rule.notDst.ports == nil || rule.notDst.ips == nil {
+	if rule.neg.protos == nil || rule.neg.src == nil || rule.neg.src.ports == nil || rule.neg.src.ips == nil ||
+		rule.neg.dst == nil || rule.neg.dst.ports == nil || rule.neg.dst.ips == nil {
 		t.Error("expected negated filter sets to be populated")
 	}
-	if rule.protos != nil || rule.src != nil || rule.dst != nil {
+	if rule.pos.protos != nil || rule.pos.src != nil || rule.pos.dst != nil {
 		t.Error("expected no positive filters when only negated criteria specified")
 	}
 
@@ -478,11 +478,11 @@ func TestNegatedRuleConfig(t *testing.T) {
 		DstNets:     []string{"1.1.1.0/24"},
 		NotDstNets:  []string{"1.1.1.100/32"},
 	})
-	if ruleCombined.protos == nil || ruleCombined.notProtos == nil ||
-		ruleCombined.src == nil || ruleCombined.src.ports == nil || ruleCombined.src.ips == nil ||
-		ruleCombined.notSrc == nil || ruleCombined.notSrc.ports == nil || ruleCombined.notSrc.ips == nil ||
-		ruleCombined.dst == nil || ruleCombined.dst.ports == nil || ruleCombined.dst.ips == nil ||
-		ruleCombined.notDst == nil || ruleCombined.notDst.ports == nil || ruleCombined.notDst.ips == nil {
+	if ruleCombined.pos.protos == nil || ruleCombined.neg.protos == nil ||
+		ruleCombined.pos.src == nil || ruleCombined.pos.src.ports == nil || ruleCombined.pos.src.ips == nil ||
+		ruleCombined.neg.src == nil || ruleCombined.neg.src.ports == nil || ruleCombined.neg.src.ips == nil ||
+		ruleCombined.pos.dst == nil || ruleCombined.pos.dst.ports == nil || ruleCombined.pos.dst.ips == nil ||
+		ruleCombined.neg.dst == nil || ruleCombined.neg.dst.ports == nil || ruleCombined.neg.dst.ips == nil {
 		t.Error("expected both positive and negated filters to be populated")
 	}
 }

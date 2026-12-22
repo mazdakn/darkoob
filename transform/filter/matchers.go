@@ -369,90 +369,30 @@ func metaEqual(a, b any) bool {
 		if y, ok := b.(int); ok {
 			return x == y
 		}
-		return numericEqual(int64(x), b)
-	case int8, int16, int32, int64:
-		return numericEqual(toInt64(x), b)
-	case uint, uint8, uint16, uint32, uint64:
-		return uintEqual(toUint64(x), b)
-	case float32:
-		switch y := b.(type) {
-		case float32:
-			return x == y
-		case float64:
-			return float64(x) == y
-		default:
-			return false
-		}
 	case float64:
-		switch y := b.(type) {
-		case float64:
+		if y, ok := b.(float64); ok {
 			return x == y
-		case float32:
-			return x == float64(y)
-		default:
-			return false
 		}
 	case []byte:
 		y, ok := b.([]byte)
 		return ok && bytes.Equal(x, y)
+	}
+
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	switch {
+	case va.CanInt() && vb.CanInt():
+		return va.Int() == vb.Int()
+	case va.CanUint() && vb.CanUint():
+		return va.Uint() == vb.Uint()
+	case va.CanInt() && vb.CanUint():
+		i := va.Int()
+		return i >= 0 && uint64(i) == vb.Uint()
+	case va.CanUint() && vb.CanInt():
+		i := vb.Int()
+		return i >= 0 && va.Uint() == uint64(i)
+	case va.CanFloat() && vb.CanFloat():
+		return va.Float() == vb.Float()
 	default:
 		return reflect.DeepEqual(a, b)
-	}
-}
-
-func toInt64(v any) int64 {
-	switch x := v.(type) {
-	case int:
-		return int64(x)
-	case int8:
-		return int64(x)
-	case int16:
-		return int64(x)
-	case int32:
-		return int64(x)
-	case int64:
-		return x
-	default:
-		return 0
-	}
-}
-
-func toUint64(v any) uint64 {
-	switch x := v.(type) {
-	case uint:
-		return uint64(x)
-	case uint8:
-		return uint64(x)
-	case uint16:
-		return uint64(x)
-	case uint32:
-		return uint64(x)
-	case uint64:
-		return x
-	default:
-		return 0
-	}
-}
-
-func numericEqual(x int64, b any) bool {
-	switch y := b.(type) {
-	case int, int8, int16, int32, int64:
-		return x == toInt64(y)
-	case uint, uint8, uint16, uint32, uint64:
-		return x >= 0 && uint64(x) == toUint64(y)
-	default:
-		return false
-	}
-}
-
-func uintEqual(x uint64, b any) bool {
-	switch y := b.(type) {
-	case uint, uint8, uint16, uint32, uint64:
-		return x == toUint64(y)
-	case int, int8, int16, int32, int64:
-		v := toInt64(y)
-		return v >= 0 && x == uint64(v)
-	default:
-		return false
 	}
 }

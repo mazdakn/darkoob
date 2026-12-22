@@ -161,7 +161,7 @@ func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 	result := &Result{}
 	for _, r := range f.rules {
 		result.Trace = append(result.Trace, r)
-		if r.match(pkt) && (r.action == Accept || r.action == Drop) {
+		if r.match(pkt) {
 			result.Verdict = r.action
 			break
 		}
@@ -192,7 +192,7 @@ func (f *Filter) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet,
 
 func (f *Filter) evaluateFast(pkt *packet.Packet) Action {
 	for _, r := range f.rules {
-		if r.match(pkt) && (r.action == Accept || r.action == Drop) {
+		if r.match(pkt) {
 			return r.action
 		}
 	}

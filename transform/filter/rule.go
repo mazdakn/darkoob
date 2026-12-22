@@ -123,6 +123,92 @@ type RuleConfig struct {
 	Payload         string
 }
 
+type criteriaInput struct {
+	protos       []proto.Proto
+	srcPorts     []uint16
+	srcNets      []string
+	srcAddrPorts []string
+	srcIfaces    []string
+	dstPorts     []uint16
+	dstNets      []string
+	dstAddrPorts []string
+	dstIfaces    []string
+	states       []flow.State
+	dirs         []flow.Direction
+	meta         map[string]any
+	flowMeta     map[string]any
+}
+
+// matchCriteria holds compiled match conditions for one polarity (either
+// positive or negated).
+type matchCriteria struct {
+	protos   *protoSet
+	src      *endpointFilter
+	dst      *endpointFilter
+	states   uint8
+	dirs     uint8
+	meta     metaMatcher
+	flowMeta metaMatcher
+}
+
+func compileCriteria(in criteriaInput) (matchCriteria, error) {
+	var (
+		c   matchCriteria
+		err error
+	)
+	c.protos = newProtoSet(in.protos)
+	if c.src, err = buildEndpoint(in.srcPorts, in.srcNets, in.srcAddrPorts, in.srcIfaces); err != nil {
+		return matchCriteria{}, err
+	}
+	if c.dst, err = buildEndpoint(in.dstPorts, in.dstNets, in.dstAddrPorts, in.dstIfaces); err != nil {
+		return matchCriteria{}, err
+	}
+	if c.states, err = buildBitmask("flow state", in.states, flow.StateClosed); err != nil {
+		return matchCriteria{}, err
+	}
+	if c.dirs, err = buildBitmask("flow direction", in.dirs, flow.DirReverse); err != nil {
+		return matchCriteria{}, err
+	}
+	if c.meta, err = newMetaMatcher(in.meta); err != nil {
+		return matchCriteria{}, err
+	}
+	if c.flowMeta, err = newMetaMatcher(in.flowMeta); err != nil {
+		return matchCriteria{}, err
+	}
+	return c, nil
+}
+
+func (c *matchCriteria) match(pkt *packet.Packet, negate bool) bool {
+	if c.protos != nil && c.protos.match(pkt.Proto) == negate {
+		return false
+	}
+	if !c.src.match(pkt.Src, pkt.IngressIface, negate) {
+		return false
+	}
+	if !c.dst.match(pkt.Dst, pkt.EgressIface, negate) {
+		return false
+	}
+	if c.states != 0 {
+		matched := pkt.Flow != nil && (c.states&(1<<uint(pkt.Flow.State()))) != 0
+		if matched == negate {
+			return false
+		}
+	}
+	if c.dirs != 0 {
+		matched := pkt.Flow != nil && (c.dirs&(1<<uint(pkt.Direction))) != 0
+		if matched == negate {
+			return false
+		}
+	}
+	if !c.meta.matchPacket(pkt, negate) {
+		return false
+	}
+	if !c.flowMeta.matchFlow(pkt.Flow, negate) {
+		return false
+	}
+	return true
+}
+
 func buildEndpoint(ports []uint16, nets, addrPorts, ifaces []string) (*endpointFilter, error) {
 	if len(ports) == 0 && len(nets) == 0 && len(addrPorts) == 0 && len(ifaces) == 0 {
 		return nil, nil
@@ -143,24 +229,13 @@ func buildEndpoint(ports []uint16, nets, addrPorts, ifaces []string) (*endpointF
 	return ef, nil
 }
 
-func buildStateMask(states []flow.State) (uint8, error) {
+func buildBitmask[T ~uint8](kind string, vals []T, maxVal T) (uint8, error) {
 	var mask uint8
-	for _, s := range states {
-		if s > flow.StateClosed {
-			return 0, fmt.Errorf("invalid flow state %v", s)
+	for _, v := range vals {
+		if v > maxVal {
+			return 0, fmt.Errorf("invalid %s %v", kind, v)
 		}
-		mask |= uint8(1 << uint(s))
-	}
-	return mask, nil
-}
-
-func buildDirMask(dirs []flow.Direction) (uint8, error) {
-	var mask uint8
-	for _, d := range dirs {
-		if d > flow.DirReverse {
-			return 0, fmt.Errorf("invalid flow direction %v", d)
-		}
-		mask |= uint8(1 << uint(d))
+		mask |= uint8(1 << uint(v))
 	}
 	return mask, nil
 }
@@ -187,43 +262,39 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 		r.payload = re
 	}
 
-	r.protos = newProtoSet(cfg.Protos)
-	r.notProtos = newProtoSet(cfg.NotProtos)
 	var err error
-	if r.src, err = buildEndpoint(cfg.SrcPorts, cfg.SrcNets, cfg.SrcAddrPorts, cfg.SrcIfaces); err != nil {
+	if r.pos, err = compileCriteria(criteriaInput{
+		protos:       cfg.Protos,
+		srcPorts:     cfg.SrcPorts,
+		srcNets:      cfg.SrcNets,
+		srcAddrPorts: cfg.SrcAddrPorts,
+		srcIfaces:    cfg.SrcIfaces,
+		dstPorts:     cfg.DstPorts,
+		dstNets:      cfg.DstNets,
+		dstAddrPorts: cfg.DstAddrPorts,
+		dstIfaces:    cfg.DstIfaces,
+		states:       cfg.States,
+		dirs:         cfg.Directions,
+		meta:         cfg.Meta,
+		flowMeta:     cfg.FlowMeta,
+	}); err != nil {
 		return nil, err
 	}
-	if r.notSrc, err = buildEndpoint(cfg.NotSrcPorts, cfg.NotSrcNets, cfg.NotSrcAddrPorts, cfg.NotSrcIfaces); err != nil {
-		return nil, err
-	}
-	if r.dst, err = buildEndpoint(cfg.DstPorts, cfg.DstNets, cfg.DstAddrPorts, cfg.DstIfaces); err != nil {
-		return nil, err
-	}
-	if r.notDst, err = buildEndpoint(cfg.NotDstPorts, cfg.NotDstNets, cfg.NotDstAddrPorts, cfg.NotDstIfaces); err != nil {
-		return nil, err
-	}
-	if r.states, err = buildStateMask(cfg.States); err != nil {
-		return nil, err
-	}
-	if r.notStates, err = buildStateMask(cfg.NotStates); err != nil {
-		return nil, err
-	}
-	if r.dirs, err = buildDirMask(cfg.Directions); err != nil {
-		return nil, err
-	}
-	if r.notDirs, err = buildDirMask(cfg.NotDirections); err != nil {
-		return nil, err
-	}
-	if r.meta, err = newMetaMatcher(cfg.Meta); err != nil {
-		return nil, err
-	}
-	if r.notMeta, err = newMetaMatcher(cfg.NotMeta); err != nil {
-		return nil, err
-	}
-	if r.flowMeta, err = newMetaMatcher(cfg.FlowMeta); err != nil {
-		return nil, err
-	}
-	if r.notFlowMeta, err = newMetaMatcher(cfg.NotFlowMeta); err != nil {
+	if r.neg, err = compileCriteria(criteriaInput{
+		protos:       cfg.NotProtos,
+		srcPorts:     cfg.NotSrcPorts,
+		srcNets:      cfg.NotSrcNets,
+		srcAddrPorts: cfg.NotSrcAddrPorts,
+		srcIfaces:    cfg.NotSrcIfaces,
+		dstPorts:     cfg.NotDstPorts,
+		dstNets:      cfg.NotDstNets,
+		dstAddrPorts: cfg.NotDstAddrPorts,
+		dstIfaces:    cfg.NotDstIfaces,
+		states:       cfg.NotStates,
+		dirs:         cfg.NotDirections,
+		meta:         cfg.NotMeta,
+		flowMeta:     cfg.NotFlowMeta,
+	}); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -236,21 +307,9 @@ type Rule struct {
 	order  uint64
 	action Action
 
-	protos      *protoSet
-	notProtos   *protoSet
-	src         *endpointFilter
-	notSrc      *endpointFilter
-	dst         *endpointFilter
-	notDst      *endpointFilter
-	payload     *regexp.Regexp
-	states      uint8
-	notStates   uint8
-	dirs        uint8
-	notDirs     uint8
-	meta        metaMatcher
-	notMeta     metaMatcher
-	flowMeta    metaMatcher
-	notFlowMeta metaMatcher
+	pos     matchCriteria
+	neg     matchCriteria
+	payload *regexp.Regexp
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
@@ -273,60 +332,10 @@ func (r *Rule) Match(pkt *packet.Packet) bool {
 }
 
 func (r *Rule) match(pkt *packet.Packet) bool {
-	if r.protos != nil && !r.protos.match(pkt.Proto) {
-		return false
-	}
-	if r.notProtos != nil && r.notProtos.match(pkt.Proto) {
-		return false
-	}
-	if !r.src.match(pkt.Src, pkt.IngressIface, false) {
-		return false
-	}
-	if !r.notSrc.match(pkt.Src, pkt.IngressIface, true) {
-		return false
-	}
-	if !r.dst.match(pkt.Dst, pkt.EgressIface, false) {
-		return false
-	}
-	if !r.notDst.match(pkt.Dst, pkt.EgressIface, true) {
+	if !r.pos.match(pkt, false) || !r.neg.match(pkt, true) {
 		return false
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
-		return false
-	}
-	if r.states != 0 || r.notStates != 0 {
-		if pkt.Flow == nil {
-			if r.states != 0 {
-				return false
-			}
-		} else {
-			stateBit := uint8(1 << uint(pkt.Flow.State()))
-			if r.states != 0 && (r.states&stateBit) == 0 {
-				return false
-			}
-			if r.notStates != 0 && (r.notStates&stateBit) != 0 {
-				return false
-			}
-		}
-	}
-	if r.dirs != 0 {
-		if pkt.Flow == nil || (r.dirs&(1<<uint(pkt.Direction))) == 0 {
-			return false
-		}
-	}
-	if r.notDirs != 0 && pkt.Flow != nil && (r.notDirs&(1<<uint(pkt.Direction))) != 0 {
-		return false
-	}
-	if !r.meta.matchPacket(pkt, false) {
-		return false
-	}
-	if !r.notMeta.matchPacket(pkt, true) {
-		return false
-	}
-	if !r.flowMeta.matchFlow(pkt.Flow, false) {
-		return false
-	}
-	if !r.notFlowMeta.matchFlow(pkt.Flow, true) {
 		return false
 	}
 	// All conditions passed - increment packet and byte counters

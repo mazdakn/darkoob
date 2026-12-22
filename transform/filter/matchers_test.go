@@ -134,3 +134,35 @@ func TestIfaceSetValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMetaEqual(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b any
+		want bool
+	}{
+		{"nil nil", nil, nil, true},
+		{"nil non-nil", nil, 1, false},
+		{"string eq", "a", "a", true},
+		{"string neq", "a", "b", false},
+		{"bool eq", true, true, true},
+		{"int eq", 7, 7, true},
+		{"int vs int64", 7, int64(7), true},
+		{"int8 vs uint32", int8(7), uint32(7), true},
+		{"uint64 vs int", uint64(7), 7, true},
+		{"neg int vs uint", int64(-1), uint64(1), false},
+		{"uint vs neg int", uint64(1), int64(-1), false},
+		{"float32 vs float64", float32(1.5), float64(1.5), true},
+		{"float vs int", float64(1), 1, false},
+		{"bytes eq", []byte("hi"), []byte("hi"), true},
+		{"bytes neq", []byte("hi"), []byte("no"), false},
+		{"slice deep eq", []string{"a", "b"}, []string{"a", "b"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := metaEqual(tt.a, tt.b); got != tt.want {
+				t.Errorf("metaEqual(%#v, %#v) = %v; want %v", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
