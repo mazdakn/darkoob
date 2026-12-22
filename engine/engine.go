@@ -34,8 +34,14 @@ type Config struct {
 }
 
 type inputBinding struct {
-	input     module.Input
+	name      string // non-empty for FanIn bindings
+	inputs    []module.Input
 	chainName string
+	bufSize   int // >0 for FanIn bindings; 0 for direct Bind
+}
+
+func (b inputBinding) isFanIn() bool {
+	return b.bufSize > 0
 }
 
 type runState struct {
@@ -59,12 +65,12 @@ type Engine struct {
 	defaultBufSize int
 	flows          *flow.Table
 
-	mu       sync.Mutex
-	chains   map[string]*Chain
-	bindings []inputBinding
-	fanIns   []fanInBinding
-	running  bool
-	run      *runState
+	mu            sync.Mutex
+	chains        map[string]*Chain
+	bindings      []inputBinding
+	running       bool
+	modulesClosed bool
+	run           *runState
 }
 
 var _ io.Closer = (*Engine)(nil)
@@ -105,6 +111,7 @@ func (e *Engine) AddChain(c *Chain) error {
 		return fmt.Errorf("chain %q already exists", c.name)
 	}
 	e.chains[c.name] = c
+	e.modulesClosed = false
 	return nil
 }
 
@@ -126,7 +133,11 @@ func (e *Engine) Bind(in module.Input, chainName string) error {
 	if e.hasBoundInputLocked(in) {
 		return fmt.Errorf("input %q is already bound", in.Name())
 	}
-	e.bindings = append(e.bindings, inputBinding{input: in, chainName: chainName})
+	e.bindings = append(e.bindings, inputBinding{
+		inputs:    []module.Input{in},
+		chainName: chainName,
+	})
+	e.modulesClosed = false
 	return nil
 }
 
@@ -155,7 +166,7 @@ func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string,
 	if e.running {
 		return fmt.Errorf("cannot bind fan-in %q while engine is running", name)
 	}
-	for _, existing := range e.fanIns {
+	for _, existing := range e.bindings {
 		if existing.name == name {
 			return fmt.Errorf("fan-in %q already exists", name)
 		}
@@ -171,12 +182,13 @@ func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string,
 	if bufSize <= 0 {
 		bufSize = e.defaultBufSize
 	}
-	e.fanIns = append(e.fanIns, fanInBinding{
+	e.bindings = append(e.bindings, inputBinding{
 		name:      name,
 		inputs:    slices.Clone(inputs),
 		chainName: chainName,
 		bufSize:   bufSize,
 	})
+	e.modulesClosed = false
 	return nil
 }
 
@@ -193,12 +205,7 @@ func sameModule(a, b any) bool {
 
 func (e *Engine) hasBoundInputLocked(in module.Input) bool {
 	for _, b := range e.bindings {
-		if sameModule(b.input, in) {
-			return true
-		}
-	}
-	for _, fi := range e.fanIns {
-		for _, existing := range fi.inputs {
+		for _, existing := range b.inputs {
 			if sameModule(existing, in) {
 				return true
 			}
@@ -239,7 +246,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return fmt.Errorf("engine is already running")
 	}
-	if len(e.bindings) == 0 && len(e.fanIns) == 0 {
+	if len(e.bindings) == 0 {
 		e.mu.Unlock()
 		return fmt.Errorf("engine has no bound inputs")
 	}
@@ -250,9 +257,8 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
-	fanIns := slices.Clone(e.fanIns)
 
-	fanOutLayers, closers, _, err := inspectGraph(chains, bindings, fanIns, false)
+	fanOutLayers, closers, _, err := inspectGraph(chains, bindings, false)
 	if err != nil {
 		e.mu.Unlock()
 		return err
@@ -265,6 +271,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 
 	e.running = true
+	e.modulesClosed = false
 	e.run = rs
 	e.mu.Unlock()
 
@@ -286,56 +293,41 @@ func (e *Engine) Start(ctx context.Context) error {
 	var inputWG sync.WaitGroup
 	var fanInWG sync.WaitGroup
 
-	// Start direct Input -> Chain goroutines (sequential evaluation per Input).
-	for _, b := range bindings {
-		in := b.input
-		chain := chains[b.chainName]
-		inputWG.Go(func() {
-			err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
-				if emitCtx == nil {
-					emitCtx = runCtx
-				}
-				if !e.trackPacket(emitCtx, chain, pkt) {
-					return nil
-				}
-				if writeErr := chain.Write(emitCtx, pkt); writeErr != nil {
-					if !isCtxDone(writeErr) {
-						e.handleError(chain.Name(), writeErr)
-					}
-				}
-				return nil
-			})
-			e.recordInputExit(rs, in.Name(), err, runCtx)
-		})
-	}
-
-	// Start FanIn bindings: each Input runs in its own goroutine feeding a
-	// shared bounded channel consumed by a dedicated worker feeding the Chain.
 	type fanInHandle struct {
 		ch      chan *packet.Packet
 		inputWG *sync.WaitGroup
 	}
-	fanInHandles := make([]fanInHandle, 0, len(fanIns))
-	for _, fi := range fanIns {
-		ch := make(chan *packet.Packet, fi.bufSize)
-		chain := chains[fi.chainName]
-		fiName := fi.name
+	var fanInHandles []fanInHandle
+
+	// Start direct Input -> Chain goroutines and FanIn multiplexers.
+	for _, b := range bindings {
+		chain := chains[b.chainName]
+		if !b.isFanIn() {
+			in := b.inputs[0]
+			inputWG.Go(func() {
+				err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
+					if emitCtx == nil {
+						emitCtx = runCtx
+					}
+					e.deliver(emitCtx, chain.Name(), chain, pkt)
+					return nil
+				})
+				e.recordInputExit(rs, in.Name(), err, runCtx)
+			})
+			continue
+		}
+
+		ch := make(chan *packet.Packet, b.bufSize)
+		stage := fmt.Sprintf("fanin:%s->%s", b.name, chain.Name())
 		fiInputWG := &sync.WaitGroup{}
 
 		fanInWG.Go(func() {
 			for pkt := range ch {
-				if !e.trackPacket(runCtx, chain, pkt) {
-					continue
-				}
-				if writeErr := chain.Write(runCtx, pkt); writeErr != nil {
-					if !isCtxDone(writeErr) {
-						e.handleError(fmt.Sprintf("fanin:%s->%s", fiName, chain.Name()), writeErr)
-					}
-				}
+				e.deliver(runCtx, stage, chain, pkt)
 			}
 		})
 
-		for _, input := range fi.inputs {
+		for _, input := range b.inputs {
 			in := input
 			fiInputWG.Go(func() {
 				err := in.Run(runCtx, func(emitCtx context.Context, pkt *packet.Packet) error {
@@ -393,6 +385,7 @@ func (e *Engine) Start(ctx context.Context) error {
 
 		e.mu.Lock()
 		e.running = false
+		e.modulesClosed = true
 		e.mu.Unlock()
 		close(rs.done)
 	}()
@@ -433,12 +426,16 @@ func (e *Engine) Close() error {
 	}
 
 	e.mu.Lock()
+	if e.modulesClosed {
+		e.mu.Unlock()
+		return nil
+	}
+	e.modulesClosed = true
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
-	fanIns := slices.Clone(e.fanIns)
 	e.mu.Unlock()
 
-	_, closers, _, _ := inspectGraph(chains, bindings, fanIns, true)
+	_, closers, _, _ := inspectGraph(chains, bindings, true)
 	var firstErr error
 	for _, c := range closers {
 		if err := c.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
@@ -466,7 +463,7 @@ func (e *Engine) Stats() Stats {
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
 	}
-	fanOutLayers, _, _, _ := inspectGraph(chains, nil, nil, true)
+	fanOutLayers, _, _, _ := inspectGraph(chains, nil, true)
 	for _, layer := range fanOutLayers {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
@@ -486,10 +483,9 @@ func (e *Engine) Metrics() []module.Metric {
 	e.mu.Lock()
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
-	fanIns := slices.Clone(e.fanIns)
 	e.mu.Unlock()
 
-	fanOutLayers, _, reporters, _ := inspectGraph(chains, bindings, fanIns, true)
+	fanOutLayers, _, reporters, _ := inspectGraph(chains, bindings, true)
 
 	var out []module.Metric
 	for _, name := range slices.Sorted(maps.Keys(chains)) {
@@ -535,6 +531,15 @@ func (e *Engine) Metrics() []module.Metric {
 		out = append(out, rep.Metrics()...)
 	}
 	return out
+}
+
+func (e *Engine) deliver(ctx context.Context, stage string, chain *Chain, pkt *packet.Packet) {
+	if !e.trackPacket(ctx, chain, pkt) {
+		return
+	}
+	if writeErr := chain.Write(ctx, pkt); writeErr != nil && !isCtxDone(writeErr) {
+		e.handleError(stage, writeErr)
+	}
 }
 
 func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Packet) bool {
@@ -588,7 +593,7 @@ func (e *Engine) handleError(stage string, err error) {
 // reachable FanOuts by maximum depth (shallowest first for safe ordered
 // teardown), and collect deduplicated io.Closer and module.MetricsReporter
 // instances.
-func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fanInBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []module.MetricsReporter, error) {
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []module.MetricsReporter, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
 	seen := make(map[any]bool)
@@ -614,10 +619,7 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, fanIns []fa
 	}
 
 	for _, b := range bindings {
-		inspectModule(b.input)
-	}
-	for _, fi := range fanIns {
-		for _, in := range fi.inputs {
+		for _, in := range b.inputs {
 			inspectModule(in)
 		}
 	}

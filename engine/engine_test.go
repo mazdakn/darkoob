@@ -808,9 +808,35 @@ func TestEngineCloseWithoutStartClosesModulesAndFlows(t *testing.T) {
 	if !tbl.IsClosed() {
 		t.Fatal("expected flow table to be closed by Engine.Close")
 	}
-	// Idempotent second Close.
+	// Idempotent second Close must not re-close modules.
 	if err := eng.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+	if in.closed.Load() != 1 || out.closed.Load() != 1 {
+		t.Fatalf("expected modules closed once after second Close: in=%d out=%d", in.closed.Load(), out.closed.Load())
+	}
+}
+
+func TestEngineCloseAfterRunDoesNotDoubleCloseModules(t *testing.T) {
+	in := &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("ok")}}
+	out := &captureOutput{name: "out"}
+
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: out})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	eng := engine.New(engine.Config{})
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(in, "c")
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if in.closed.Load() != 1 || out.closed.Load() != 1 {
+		t.Fatalf("expected modules closed once across Run+Close: in=%d out=%d", in.closed.Load(), out.closed.Load())
 	}
 }
 

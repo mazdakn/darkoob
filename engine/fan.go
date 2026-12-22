@@ -247,10 +247,3 @@ func (f *FanOut) Stats() FanOutStats {
 		Errors:     f.errors.Load(),
 	}
 }
-
-type fanInBinding struct {
-	name      string
-	inputs    []module.Input
-	chainName string
-	bufSize   int
-}
