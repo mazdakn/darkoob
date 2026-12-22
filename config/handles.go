@@ -11,7 +11,6 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
-	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -204,12 +203,20 @@ func unpackEndpoint(v starlark.Value) (*endpointHandle, error) {
 	return ep, nil
 }
 
-func unpackDuration(name string, v starlark.Value) (time.Duration, error) {
-	return unpackDurationBound(name, v, false)
+func unpackTransform(v starlark.Value) (module.Transformer, error) {
+	th, ok := v.(*transformHandle)
+	if !ok {
+		return nil, fmt.Errorf("expected transform, got %s", v.Type())
+	}
+	return th.tx, nil
 }
 
-func unpackNonNegDuration(name string, v starlark.Value) (time.Duration, error) {
-	return unpackDurationBound(name, v, true)
+func unpackString(v starlark.Value) (string, error) {
+	s, ok := v.(starlark.String)
+	if !ok {
+		return "", fmt.Errorf("must be a string, got %s", v.Type())
+	}
+	return string(s), nil
 }
 
 func unpackDurationBound(name string, v starlark.Value, allowZero bool) (time.Duration, error) {
@@ -249,13 +256,7 @@ func unpackDurationBound(name string, v starlark.Value, allowZero bool) (time.Du
 }
 
 func unpackStringList(v starlark.Value) ([]string, error) {
-	return unpackSequence(v, true, "string or list of strings", func(item starlark.Value) (string, error) {
-		s, ok := item.(starlark.String)
-		if !ok {
-			return "", fmt.Errorf("expected string, got %s", item.Type())
-		}
-		return string(s), nil
-	})
+	return unpackSequence(v, true, "string or list of strings", unpackString)
 }
 
 func unpackPortList(v starlark.Value) ([]uint16, error) {
@@ -297,14 +298,6 @@ func unpackParsedStrings[T any](v starlark.Value, parse func(string) (T, error))
 	return out, nil
 }
 
-func unpackFlowStateList(v starlark.Value) ([]flow.State, error) {
-	return unpackParsedStrings(v, flow.ParseState)
-}
-
-func unpackFlowDirectionList(v starlark.Value) ([]flow.Direction, error) {
-	return unpackParsedStrings(v, flow.ParseDirection)
-}
-
 func unpackMetaDict(v starlark.Value) (map[string]any, error) {
 	d, ok := v.(*starlark.Dict)
 	if !ok {
@@ -315,4 +308,144 @@ func unpackMetaDict(v starlark.Value) (map[string]any, error) {
 		return nil, err
 	}
 	return goVal.(map[string]any), nil
+}
+
+// optUnpacker adapts a function into a starlark.Unpacker that treats None as
+// unset (no-op).
+type optUnpacker func(starlark.Value) error
+
+func (u optUnpacker) Unpack(v starlark.Value) error {
+	if v == starlark.None {
+		return nil
+	}
+	return u(v)
+}
+
+func optParse[T any](dst *T, parse func(starlark.Value) (T, error)) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		val, err := parse(v)
+		if err != nil {
+			return err
+		}
+		*dst = val
+		return nil
+	})
+}
+
+func optList[T any](dst *[]T, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) ([]T, error) {
+		return unpackSequence(v, allowSingle, expected, parse)
+	})
+}
+
+func optOpaqueList[T any](dst *[]T, typ string) starlark.Unpacker {
+	return optList(dst, false, "list of "+typ+"(...)", func(item starlark.Value) (T, error) {
+		h, ok := item.(*opaqueHandle[T])
+		if !ok {
+			var zero T
+			return zero, fmt.Errorf("expected %s(...), got %s", typ, item.Type())
+		}
+		return h.val, nil
+	})
+}
+
+func optParsedStrings[T any](dst *[]T, parse func(string) (T, error)) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) ([]T, error) { return unpackParsedStrings(v, parse) })
+}
+
+func optString(dst *string) starlark.Unpacker { return optParse(dst, unpackString) }
+
+func optStringFlag(dst *string, set *bool) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		s, err := unpackString(v)
+		if err != nil {
+			return err
+		}
+		*dst = s
+		*set = true
+		return nil
+	})
+}
+
+func optBytes(dst *[]byte) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) ([]byte, error) {
+		s, err := unpackString(v)
+		return []byte(s), err
+	})
+}
+
+func optEndpoint(dst **endpointHandle) starlark.Unpacker { return optParse(dst, unpackEndpoint) }
+
+func optInt(dst *int, minVal, zeroVal int) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		n, err := starutil.UnpackInt("value", v)
+		if err != nil {
+			return err
+		}
+		if n < minVal {
+			return fmt.Errorf("must be >= %d, got %d", minVal, n)
+		}
+		if n == 0 && zeroVal != 0 {
+			*dst = zeroVal
+		} else {
+			*dst = n
+		}
+		return nil
+	})
+}
+
+func optPosInt(dst *int) starlark.Unpacker                  { return optInt(dst, 1, 0) }
+func optNonNegInt(dst *int) starlark.Unpacker               { return optInt(dst, 0, 0) }
+func optLimitInt(dst *int, unlimited int) starlark.Unpacker { return optInt(dst, 0, unlimited) }
+
+func optUint64(dst *uint64, minVal int64) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		n, err := starutil.UnpackInt64("value", v)
+		if err != nil {
+			return err
+		}
+		if n < minVal {
+			return fmt.Errorf("must be >= %d, got %d", minVal, n)
+		}
+		*dst = uint64(n)
+		return nil
+	})
+}
+
+func optPosUint16(dst *uint16) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		n, err := starutil.UnpackUint16("port", v)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("must be in [1, 65535], got 0")
+		}
+		*dst = n
+		return nil
+	})
+}
+
+func optInt64Flag(dst *int64, set *bool) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		n, err := starutil.UnpackInt64("value", v)
+		if err != nil {
+			return err
+		}
+		*dst = n
+		*set = true
+		return nil
+	})
+}
+
+func optPosDur(dst *time.Duration) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) (time.Duration, error) {
+		return unpackDurationBound("duration", v, false)
+	})
+}
+
+func optNonNegDur(dst *time.Duration) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) (time.Duration, error) {
+		return unpackDurationBound("duration", v, true)
+	})
 }
