@@ -59,10 +59,23 @@ type tcpConn struct {
 	writeMu sync.Mutex
 }
 
-// Client is a TCP Output I/O module. In stateless mode it forwards payloads
-// over a dial-on-demand TCP connection. In bidirectional mode it maintains
-// per-client upstream TCP connections and exposes ReplyInput() /
-// InputPort("reply") to feed upstream responses into a reverse Engine Chain.
+func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
+	tc.writeMu.Lock()
+	defer tc.writeMu.Unlock()
+	_ = tc.conn.SetWriteDeadline(time.Now().Add(timeout))
+	_, err := tc.conn.Write(payload)
+	return err
+}
+
+func closeTCPConn(tc *tcpConn) {
+	_ = tc.conn.Close()
+}
+
+// Client is a TCP Output I/O module. In one-way mode it forwards payloads over
+// idle-reaped, dial-on-demand TCP connections keyed by target address. In
+// bidirectional mode it maintains per-client upstream TCP connections and
+// exposes ReplyInput() / InputPort("reply") to feed upstream responses into a
+// reverse Engine Chain.
 type Client struct {
 	name           string
 	remoteAddr     netip.AddrPort
@@ -73,11 +86,6 @@ type Client struct {
 	readBuf        int
 	flows          *flow.Table
 	logger         *slog.Logger
-
-	// One-way mode connections keyed by target AddrPort.
-	oneWayMu    sync.Mutex
-	oneWayConns map[netip.AddrPort]*net.TCPConn
-	closed      bool
 
 	sessions  *session.Table[*tcpConn]
 	closeOnce sync.Once
@@ -133,20 +141,16 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		readBuf:        cfg.ReadBufferSize,
 		flows:          cfg.Flows,
 		logger:         cfg.Logger,
-	}
-
-	if cfg.Bidirectional {
-		c.sessions = session.New[*tcpConn](session.Options{
-			Label:       "tcp client",
-			Name:        cfg.Name,
-			Timeout:     cfg.SessionTimeout,
-			MaxSessions: cfg.MaxSessions,
-			ReplyBuffer: cfg.ReplyBufferSize,
-			MatchTarget: true,
-			Logger:      cfg.Logger,
-		})
-	} else {
-		c.oneWayConns = make(map[netip.AddrPort]*net.TCPConn)
+		sessions: session.New[*tcpConn](session.Options{
+			Label:          "tcp client",
+			Name:           cfg.Name,
+			Timeout:        cfg.SessionTimeout,
+			MaxSessions:    cfg.MaxSessions,
+			ReplyBuffer:    cfg.ReplyBufferSize,
+			DisableReplies: !cfg.Bidirectional,
+			MatchTarget:    cfg.Bidirectional,
+			Logger:         cfg.Logger,
+		}),
 	}
 	return c, nil
 }
@@ -194,14 +198,8 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	sess, err := c.sessions.GetOrCreate(
 		clientAddr,
 		target,
-		func() (*tcpConn, error) {
-			conn, err := c.dialTCP(ctx, target)
-			if err != nil {
-				return nil, err
-			}
-			return &tcpConn{conn: conn}, nil
-		},
-		func(tc *tcpConn) { _ = tc.conn.Close() },
+		func() (*tcpConn, error) { return c.dialTCP(ctx, target) },
+		closeTCPConn,
 		c.readUpstreamLoop,
 	)
 	if err != nil {
@@ -220,11 +218,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	sess.Value.writeMu.Lock()
-	_ = sess.Value.conn.SetWriteDeadline(time.Now().Add(c.sessionTimeout))
-	_, err = sess.Value.conn.Write(pkt.Payload)
-	sess.Value.writeMu.Unlock()
-	if err != nil {
+	if err := sess.Value.write(pkt.Payload, c.sessionTimeout); err != nil {
 		c.sessions.Remove(sess)
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
 	}
@@ -232,7 +226,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	return nil
 }
 
-func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*net.TCPConn, error) {
+func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*tcpConn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -241,48 +235,51 @@ func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*net.TCPCo
 	if err != nil {
 		return nil, fmt.Errorf("tcp client %q dial %s: %w", c.name, target, err)
 	}
-	tcpConn, ok := conn.(*net.TCPConn)
+	tc, ok := conn.(*net.TCPConn)
 	if !ok {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tcp client %q dial %s: unexpected conn type %T", c.name, target, conn)
 	}
-	return tcpConn, nil
+	return &tcpConn{conn: tc}, nil
 }
 
 func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload []byte) error {
-	c.oneWayMu.Lock()
-	defer c.oneWayMu.Unlock()
-	if c.closed {
-		return net.ErrClosed
-	}
-
-	conn := c.oneWayConns[target]
-	if conn != nil {
-		_ = conn.SetWriteDeadline(time.Now().Add(c.sessionTimeout))
-		if _, err := conn.Write(payload); err == nil {
-			return nil
+	for attempt := range 2 {
+		dialed := false
+		sess, err := c.sessions.GetOrCreate(
+			target,
+			target,
+			func() (*tcpConn, error) {
+				dialed = true
+				return c.dialTCP(ctx, target)
+			},
+			closeTCPConn,
+			nil,
+		)
+		if err != nil {
+			return err
 		}
-		_ = conn.Close()
-		delete(c.oneWayConns, target)
+		if err := sess.Value.write(payload, c.sessionTimeout); err != nil {
+			c.sessions.Remove(sess)
+			if !dialed && attempt == 0 {
+				continue
+			}
+			return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
+		}
+		sess.Touch()
+		return nil
 	}
-
-	newConn, err := c.dialTCP(ctx, target)
-	if err != nil {
-		return err
-	}
-	_ = newConn.SetWriteDeadline(time.Now().Add(c.sessionTimeout))
-	if _, err := newConn.Write(payload); err != nil {
-		_ = newConn.Close()
-		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
-	}
-	c.oneWayConns[target] = newConn
 	return nil
 }
 
 // ReplyInput returns a module.Input that emits upstream TCP stream chunks in
 // bidirectional mode.
 func (c *Client) ReplyInput() module.Input {
-	return session.NewReplyInput("tcp client", c.name, c.sessions, c, c.logger)
+	var tbl *session.Table[*tcpConn]
+	if c.bidirectional {
+		tbl = c.sessions
+	}
+	return session.NewReplyInput("tcp client", c.name, tbl, c, c.logger)
 }
 
 // InputPort resolves a named secondary Input endpoint on the client.
@@ -295,16 +292,6 @@ func (c *Client) InputPort(name string) (module.Input, error) {
 // goroutines to exit. Safe to call multiple times.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
-		if !c.bidirectional {
-			c.oneWayMu.Lock()
-			c.closed = true
-			for k, conn := range c.oneWayConns {
-				_ = conn.Close()
-				delete(c.oneWayConns, k)
-			}
-			c.oneWayMu.Unlock()
-			return
-		}
 		_ = c.sessions.Close()
 	})
 	return nil

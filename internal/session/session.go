@@ -1,6 +1,5 @@
-// Package session provides a generic, bounded, idle-reaped bidirectional
-// client session table and reply module.Input adapter shared by io/tcp and
-// io/udp clients.
+// Package session provides a generic, bounded, idle-reaped session table and
+// reply module.Input adapter shared by io/tcp and io/udp.
 package session
 
 import (
@@ -93,15 +92,16 @@ func InputPort(label, modName string, bidirectional bool, portName string, reply
 	}
 }
 
-// Options configures a bidirectional session Table.
+// Options configures a session Table.
 type Options struct {
-	Label       string
-	Name        string
-	Timeout     time.Duration
-	MaxSessions int
-	ReplyBuffer int
-	MatchTarget bool
-	Logger      *slog.Logger
+	Label          string
+	Name           string
+	Timeout        time.Duration
+	MaxSessions    int
+	ReplyBuffer    int
+	DisableReplies bool
+	MatchTarget    bool
+	Logger         *slog.Logger
 }
 
 // Session represents a single active bidirectional client session.
@@ -162,7 +162,7 @@ type Table[T any] struct {
 	closeOnce sync.Once
 }
 
-// New constructs a bidirectional session Table.
+// New constructs a session Table.
 func New[T any](opts Options) *Table[T] {
 	timeout := opts.Timeout
 	if timeout == 0 {
@@ -175,13 +175,17 @@ func New[T any](opts Options) *Table[T] {
 	case Unlimited:
 		maxSessions = 0
 	}
-	replyBuf := opts.ReplyBuffer
-	if replyBuf == 0 {
-		replyBuf = DefaultReplyBufferSize
-	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	var replies chan *packet.Packet
+	if !opts.DisableReplies {
+		replyBuf := opts.ReplyBuffer
+		if replyBuf == 0 {
+			replyBuf = DefaultReplyBufferSize
+		}
+		replies = make(chan *packet.Packet, replyBuf)
 	}
 	return &Table[T]{
 		label:       opts.Label,
@@ -192,9 +196,84 @@ func New[T any](opts Options) *Table[T] {
 		logger:      logger,
 		epoch:       time.Now(),
 		sessions:    make(map[netip.AddrPort]*Session[T]),
-		replies:     make(chan *packet.Packet, replyBuf),
+		replies:     replies,
 		done:        make(chan struct{}),
 	}
+}
+
+// Get returns the active session registered for key, if any.
+func (t *Table[T]) Get(key netip.AddrPort) (*Session[T], bool) {
+	if t == nil {
+		return nil, false
+	}
+	t.mu.Lock()
+	sess, ok := t.sessions[key]
+	t.mu.Unlock()
+	return sess, ok
+}
+
+// Add registers a pre-created session value under key, replacing any previous
+// session for key and evicting expired sessions if at capacity. If Add fails,
+// onClose is invoked on val.
+func (t *Table[T]) Add(key, target netip.AddrPort, val T, onClose func(T)) (*Session[T], error) {
+	return t.insert(t.newSession(key, target, val, onClose), false, nil)
+}
+
+func (t *Table[T]) newSession(key, target netip.AddrPort, val T, onClose func(T)) *Session[T] {
+	sess := &Session[T]{
+		Key:     key,
+		Target:  target,
+		Value:   val,
+		epoch:   t.epoch,
+		closed:  make(chan struct{}),
+		onClose: onClose,
+	}
+	sess.Touch()
+	return sess
+}
+
+func (t *Table[T]) insert(sess *Session[T], reuseExisting bool, readLoop func(*Session[T])) (*Session[T], error) {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		sess.Close()
+		return nil, net.ErrClosed
+	}
+	var replaced *Session[T]
+	if existing, ok := t.sessions[sess.Key]; ok {
+		if reuseExisting && (!t.matchTarget || existing.Target == sess.Target) {
+			t.mu.Unlock()
+			sess.Close()
+			existing.Touch()
+			return existing, nil
+		}
+		replaced = existing
+		delete(t.sessions, sess.Key)
+	}
+	expired, capErr := t.ensureCapacityLocked()
+	if capErr != nil {
+		t.mu.Unlock()
+		sess.Close()
+		if replaced != nil {
+			replaced.Close()
+		}
+		closeAll(expired)
+		return nil, capErr
+	}
+	t.sessions[sess.Key] = sess
+	t.ensureReaperLocked()
+	if readLoop != nil {
+		t.wg.Go(func() {
+			defer t.Remove(sess)
+			readLoop(sess)
+		})
+	}
+	t.mu.Unlock()
+	if replaced != nil {
+		replaced.Close()
+	}
+	closeAll(expired)
+	return sess, nil
 }
 
 // Done returns a channel closed when the Table is shutting down.
@@ -248,59 +327,7 @@ func (t *Table[T]) GetOrCreate(
 		return nil, err
 	}
 
-	sess := &Session[T]{
-		Key:     key,
-		Target:  target,
-		Value:   val,
-		epoch:   t.epoch,
-		closed:  make(chan struct{}),
-		onClose: onClose,
-	}
-	sess.Touch()
-
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		sess.Close()
-		return nil, net.ErrClosed
-	}
-	var replaced *Session[T]
-	if existing, ok := t.sessions[key]; ok {
-		if !t.matchTarget || existing.Target == target {
-			t.mu.Unlock()
-			sess.Close()
-			existing.Touch()
-			return existing, nil
-		}
-		replaced = existing
-		delete(t.sessions, key)
-	}
-	expired2, capErr := t.ensureCapacityLocked()
-	if capErr != nil {
-		t.mu.Unlock()
-		sess.Close()
-		if replaced != nil {
-			replaced.Close()
-		}
-		closeAll(expired2)
-		return nil, capErr
-	}
-	t.sessions[key] = sess
-	if !t.reaperStarted {
-		t.reaperStarted = true
-		t.wg.Go(t.reapIdle)
-	}
-	t.wg.Go(func() {
-		defer t.Remove(sess)
-		readLoop(sess)
-	})
-	t.mu.Unlock()
-	if replaced != nil {
-		replaced.Close()
-	}
-	closeAll(expired2)
-
-	return sess, nil
+	return t.insert(t.newSession(key, target, val, onClose), true, readLoop)
 }
 
 // Remove closes sess and removes it from the table if still registered.
@@ -313,9 +340,12 @@ func (t *Table[T]) Remove(sess *Session[T]) {
 	t.mu.Unlock()
 }
 
-// EmitReply delivers pkt to the reply channel, returning false if either sess
-// or the table has been closed.
+// EmitReply delivers pkt to the reply channel, returning false if replies are
+// disabled or either sess or the table has been closed.
 func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
+	if t.replies == nil {
+		return false
+	}
 	select {
 	case t.replies <- pkt:
 		return true
@@ -324,6 +354,18 @@ func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
 	case <-t.done:
 		return false
 	}
+}
+
+// CloseAll closes and removes all currently active sessions without closing
+// the Table itself.
+func (t *Table[T]) CloseAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	sessions := t.drainLocked()
+	t.mu.Unlock()
+	closeAll(sessions)
 }
 
 // Close shuts down all active sessions and waits for reader and reaper
@@ -337,17 +379,29 @@ func (t *Table[T]) Close() error {
 
 		t.mu.Lock()
 		t.closed = true
-		sessions := make([]*Session[T], 0, len(t.sessions))
-		for k, s := range t.sessions {
-			sessions = append(sessions, s)
-			delete(t.sessions, k)
-		}
+		sessions := t.drainLocked()
 		t.mu.Unlock()
 
 		closeAll(sessions)
 		t.wg.Wait()
 	})
 	return nil
+}
+
+func (t *Table[T]) drainLocked() []*Session[T] {
+	sessions := make([]*Session[T], 0, len(t.sessions))
+	for k, s := range t.sessions {
+		sessions = append(sessions, s)
+		delete(t.sessions, k)
+	}
+	return sessions
+}
+
+func (t *Table[T]) ensureReaperLocked() {
+	if !t.reaperStarted {
+		t.reaperStarted = true
+		t.wg.Go(t.reapIdle)
+	}
 }
 
 func (t *Table[T]) evictExpiredLocked() []*Session[T] {
@@ -429,7 +483,7 @@ func (r ReplyInput[T]) Name() string { return r.name + "-replies" }
 func (r ReplyInput[T]) Close() error { return r.closer.Close() }
 
 func (r ReplyInput[T]) Run(ctx context.Context, emit module.EmitFunc) error {
-	if r.table == nil {
+	if r.table == nil || r.table.replies == nil {
 		return fmt.Errorf("%s %q: ReplyInput requires Bidirectional: true", r.label, r.name)
 	}
 	if emit == nil {

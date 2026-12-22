@@ -214,3 +214,71 @@ func TestMaxSessionsCap(t *testing.T) {
 		t.Fatal("expected second session to fail due to MaxSessions=1")
 	}
 }
+
+func TestOneWayReconnectsAfterUpstreamClose(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	received := make(chan string, 2)
+	go func() {
+		for range 2 {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 64)
+			n, _ := conn.Read(buf)
+			received <- string(buf[:n])
+			// Close immediately after first payload so the client's cached
+			// one-way connection becomes stale before the second Write.
+			_ = conn.Close()
+		}
+	}()
+
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:           "oneway-reconn",
+		RemoteAddr:     ln.Addr().String(),
+		SessionTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	if err := cli.Write(context.Background(), &packet.Packet{
+		Proto:   proto.TCP,
+		Payload: []byte("first"),
+	}); err != nil {
+		t.Fatalf("first Write: %v", err)
+	}
+	if got := <-received; got != "first" {
+		t.Fatalf("first received = %q; want first", got)
+	}
+
+	// Give the kernel a moment to deliver FIN/RST on loopback, then write
+	// again; one-way client must redial transparently if the first write fails.
+	time.Sleep(30 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := cli.Write(context.Background(), &packet.Packet{
+			Proto:   proto.TCP,
+			Payload: []byte("second"),
+		}); err != nil {
+			t.Fatalf("second Write: %v", err)
+		}
+		select {
+		case got := <-received:
+			if got != "second" {
+				t.Fatalf("second received = %q; want second", got)
+			}
+			return
+		case <-time.After(50 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for second payload after reconnect")
+			}
+		}
+	}
+}

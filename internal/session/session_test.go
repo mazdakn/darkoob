@@ -77,4 +77,83 @@ func TestReplyInputComparabilityAndValidation(t *testing.T) {
 	if err := nilReply.Run(context.Background(), func(context.Context, *packet.Packet) error { return nil }); err == nil {
 		t.Fatal("expected error when table is nil")
 	}
+
+	noRepliesTbl := session.New[int](session.Options{
+		Label:          "test",
+		Name:           "mod",
+		DisableReplies: true,
+	})
+	defer func() { _ = noRepliesTbl.Close() }()
+	disabledReply := session.NewReplyInput("test", "mod", noRepliesTbl, noRepliesTbl, nil)
+	if err := disabledReply.Run(context.Background(), func(context.Context, *packet.Packet) error { return nil }); err == nil {
+		t.Fatal("expected error when replies are disabled")
+	}
+}
+
+func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
+	tbl := session.New[*atomic.Bool](session.Options{
+		Label:          "test",
+		Name:           "t",
+		Timeout:        40 * time.Millisecond,
+		MaxSessions:    1,
+		DisableReplies: true,
+	})
+	defer func() { _ = tbl.Close() }()
+
+	k1 := netip.MustParseAddrPort("10.0.0.1:1001")
+	k2 := netip.MustParseAddrPort("10.0.0.2:1002")
+	onClose := func(b *atomic.Bool) { b.Store(true) }
+
+	v1 := new(atomic.Bool)
+	s1, err := tbl.Add(k1, k1, v1, onClose)
+	if err != nil {
+		t.Fatalf("Add k1: %v", err)
+	}
+	if got, ok := tbl.Get(k1); !ok || got != s1 {
+		t.Fatalf("Get(k1) = (%v, %v); want (%v, true)", got, ok, s1)
+	}
+	if tbl.EmitReply(s1, &packet.Packet{}) {
+		t.Fatal("expected EmitReply to return false when DisableReplies is true")
+	}
+
+	// Capacity cap rejects k2 while k1 is active and invokes onClose on v2.
+	v2 := new(atomic.Bool)
+	if _, err := tbl.Add(k2, k2, v2, onClose); err == nil {
+		t.Fatal("expected Add k2 to fail while k1 is active at MaxSessions=1")
+	}
+	if !v2.Load() {
+		t.Fatal("expected rejected session value to be closed via onClose")
+	}
+
+	// Wait past timeout: Add evicts expired k1 and admits k2.
+	time.Sleep(60 * time.Millisecond)
+	v2Retry := new(atomic.Bool)
+	s2, err := tbl.Add(k2, k2, v2Retry, onClose)
+	if err != nil {
+		t.Fatalf("Add k2 after k1 expiry: %v", err)
+	}
+	if !v1.Load() {
+		t.Fatal("expected expired k1 to be closed")
+	}
+
+	// CloseAll closes active sessions while keeping the table usable.
+	tbl.CloseAll()
+	if !v2Retry.Load() || tbl.Len() != 0 {
+		t.Fatalf("after CloseAll: closed=%v len=%d", v2Retry.Load(), tbl.Len())
+	}
+	_ = s2
+
+	// GetOrCreate with nil readLoop (one-way mode) creates and reuses sessions.
+	v3 := new(atomic.Bool)
+	s3, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) { return v3, nil }, onClose, nil)
+	if err != nil {
+		t.Fatalf("GetOrCreate nil readLoop: %v", err)
+	}
+	s3Again, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) {
+		t.Fatal("dial should not be called on reuse")
+		return nil, nil
+	}, onClose, nil)
+	if err != nil || s3Again != s3 {
+		t.Fatalf("expected reuse of s3, got (%v, %v)", s3Again, err)
+	}
 }

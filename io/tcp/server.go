@@ -18,10 +18,10 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/internal/session"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -36,7 +36,7 @@ const (
 // UnlimitedConnections disables the concurrent connection cap in
 // ServerConfig.MaxConnections. Leaving MaxConnections at its zero value applies
 // the safe default cap (1024).
-const UnlimitedConnections = -1
+const UnlimitedConnections = session.Unlimited
 
 // ServerConfig configures a TCP Server. Zero values apply safe defaults.
 type ServerConfig struct {
@@ -68,25 +68,6 @@ func (c ServerConfig) Validate() error {
 	return nil
 }
 
-type clientConn struct {
-	addr       netip.AddrPort
-	conn       *net.TCPConn
-	writeMu    sync.Mutex
-	lastActive atomic.Int64 // monotonic ns since Server.epoch
-	readDone   atomic.Bool
-	closeOnce  sync.Once
-}
-
-func (cc *clientConn) touch(epoch time.Time) {
-	cc.lastActive.Store(int64(time.Since(epoch)))
-}
-
-func (cc *clientConn) close() {
-	cc.closeOnce.Do(func() {
-		_ = cc.conn.Close()
-	})
-}
-
 // Server is a TCP Input I/O module that accepts connections, reads stream
 // chunks, and emits darkoob Packets. It exposes ReplyOutput() /
 // OutputPort("reply") for writing reverse-chain packets back to connected
@@ -99,13 +80,8 @@ type Server struct {
 	maxConns    int
 	idleTimeout time.Duration
 	logger      *slog.Logger
-	epoch       time.Time
 
-	mu      sync.Mutex
-	conns   map[netip.AddrPort]*clientConn
-	closed  bool
-	connWG  sync.WaitGroup
-	done    chan struct{}
+	conns   *session.Table[*tcpConn]
 	onceCls sync.Once
 }
 
@@ -129,12 +105,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
 	}
-	maxConns := cfg.MaxConnections
-	switch maxConns {
-	case 0:
-		maxConns = defaultMaxConnections
-	case UnlimitedConnections:
-		maxConns = 0
+	if cfg.MaxConnections == 0 {
+		cfg.MaxConnections = defaultMaxConnections
 	}
 	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = defaultIdleTimeout
@@ -154,6 +126,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	localAP := netutil.NormalizeAddrPort(ln.Addr().(*net.TCPAddr).AddrPort())
 
+	maxConns := cfg.MaxConnections
+	if maxConns == UnlimitedConnections {
+		maxConns = 0
+	}
+
 	return &Server{
 		name:        cfg.Name,
 		ln:          ln,
@@ -162,9 +139,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		maxConns:    maxConns,
 		idleTimeout: cfg.IdleTimeout,
 		logger:      cfg.Logger,
-		epoch:       time.Now(),
-		conns:       make(map[netip.AddrPort]*clientConn),
-		done:        make(chan struct{}),
+		conns: session.New[*tcpConn](session.Options{
+			Label:          "tcp server",
+			Name:           cfg.Name,
+			Timeout:        cfg.IdleTimeout,
+			MaxSessions:    cfg.MaxConnections,
+			DisableReplies: true,
+			Logger:         cfg.Logger,
+		}),
 	}, nil
 }
 
@@ -197,15 +179,11 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	)
 	defer stopWake()
 
-	var reaperWG sync.WaitGroup
-	reaperWG.Go(func() {
-		s.reapIdleConns(runCtx)
-	})
+	var connWG sync.WaitGroup
 	defer func() {
 		cancelRun()
-		reaperWG.Wait()
-		s.closeAllConns()
-		s.connWG.Wait()
+		s.conns.CloseAll()
+		connWG.Wait()
 	}()
 
 	for {
@@ -227,129 +205,59 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 		}
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
-		cc := &clientConn{
-			addr: remoteAP,
-			conn: conn,
-		}
-		cc.touch(s.epoch)
-
-		if !s.registerConn(cc) {
-			cc.close()
+		sess, err := s.conns.Add(remoteAP, s.localAddr, &tcpConn{conn: conn}, closeTCPConn)
+		if err != nil {
+			_ = conn.Close()
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
 			s.logger.Warn("tcp server max connections reached; rejecting client",
 				"module", s.name, "client", remoteAP, "max_connections", s.maxConns)
 			continue
 		}
 
-		s.connWG.Go(func() {
-			s.readConnLoop(runCtx, cc, emit)
+		connWG.Go(func() {
+			s.readConnLoop(runCtx, sess, emit)
 		})
 	}
 }
 
-func (s *Server) registerConn(cc *clientConn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return false
-	}
-	if s.maxConns > 0 && len(s.conns) >= s.maxConns {
-		return false
-	}
-	if prev, exists := s.conns[cc.addr]; exists {
-		prev.close()
-	}
-	s.conns[cc.addr] = cc
-	return true
-}
-
-func (s *Server) removeConn(cc *clientConn) {
-	cc.close()
-	s.mu.Lock()
-	if cur, ok := s.conns[cc.addr]; ok && cur == cc {
-		delete(s.conns, cc.addr)
-	}
-	s.mu.Unlock()
-}
-
-func (s *Server) closeAllConns() {
-	s.mu.Lock()
-	conns := make([]*clientConn, 0, len(s.conns))
-	for k, cc := range s.conns {
-		conns = append(conns, cc)
-		delete(s.conns, k)
-	}
-	s.mu.Unlock()
-	for _, cc := range conns {
-		cc.close()
-	}
-}
-
-func (s *Server) readConnLoop(ctx context.Context, cc *clientConn, emit module.EmitFunc) {
+func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit module.EmitFunc) {
 	buf := make([]byte, s.readBuf)
 	for {
 		if ctx.Err() != nil {
-			s.removeConn(cc)
+			s.conns.Remove(sess)
 			return
 		}
-		_ = cc.conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
-		n, err := cc.conn.Read(buf)
+		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
+		n, err := sess.Value.conn.Read(buf)
 		if n > 0 {
-			cc.touch(s.epoch)
+			sess.Touch()
 			pkt := &packet.Packet{
-				Src:     cc.addr,
+				Src:     sess.Key,
 				Dst:     s.localAddr,
 				Proto:   proto.TCP,
 				Payload: bytes.Clone(buf[:n]),
 				Size:    uint32(n),
 			}
 			if emitErr := emit(ctx, pkt); emitErr != nil && ctx.Err() == nil {
-				s.logger.Error("tcp server emit error", "module", s.name, "client", cc.addr, "err", emitErr)
+				s.logger.Error("tcp server emit error", "module", s.name, "client", sess.Key, "err", emitErr)
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				// Client half-closed its write side; keep the connection open
 				// for reverse-chain replies until idle timeout or close.
-				cc.readDone.Store(true)
 				return
 			}
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
-				if time.Since(s.epoch)-time.Duration(cc.lastActive.Load()) < s.idleTimeout {
+				if sess.IdleFor() < s.idleTimeout {
 					continue
 				}
 			}
-			s.removeConn(cc)
+			s.conns.Remove(sess)
 			return
-		}
-	}
-}
-
-func (s *Server) reapIdleConns(ctx context.Context) {
-	interval := max(s.idleTimeout/2, 20*time.Millisecond)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.done:
-			return
-		case <-ticker.C:
-			cutoff := int64(time.Since(s.epoch) - s.idleTimeout)
-			var expired []*clientConn
-			s.mu.Lock()
-			for addr, cc := range s.conns {
-				if cc.lastActive.Load() < cutoff {
-					expired = append(expired, cc)
-					delete(s.conns, addr)
-				}
-			}
-			s.mu.Unlock()
-			for _, cc := range expired {
-				cc.close()
-			}
 		}
 	}
 }
@@ -376,13 +284,8 @@ func (s *Server) OutputPort(name string) (module.Output, error) {
 func (s *Server) Close() error {
 	var closeErr error
 	s.onceCls.Do(func() {
-		close(s.done)
-		s.mu.Lock()
-		s.closed = true
-		s.mu.Unlock()
 		closeErr = s.ln.Close()
-		s.closeAllConns()
-		s.connWG.Wait()
+		_ = s.conns.Close()
 	})
 	return closeErr
 }
@@ -409,9 +312,7 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	dst := netutil.NormalizeAddrPort(pkt.Dst)
-	r.server.mu.Lock()
-	cc, ok := r.server.conns[dst]
-	r.server.mu.Unlock()
+	sess, ok := r.server.conns.Get(dst)
 	if !ok {
 		return fmt.Errorf("tcp server %q reply: no active connection for %s", r.server.name, dst)
 	}
@@ -420,14 +321,10 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	cc.writeMu.Lock()
-	_ = cc.conn.SetWriteDeadline(time.Now().Add(r.server.idleTimeout))
-	_, err := cc.conn.Write(pkt.Payload)
-	cc.writeMu.Unlock()
-	if err != nil {
-		r.server.removeConn(cc)
+	if err := sess.Value.write(pkt.Payload, r.server.idleTimeout); err != nil {
+		r.server.conns.Remove(sess)
 		return fmt.Errorf("tcp server %q reply write to %s: %w", r.server.name, dst, err)
 	}
-	cc.touch(r.server.epoch)
+	sess.Touch()
 	return nil
 }

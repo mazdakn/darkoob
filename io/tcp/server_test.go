@@ -137,3 +137,58 @@ func TestServerMaxConnectionsCap(t *testing.T) {
 		t.Fatalf("Run error: %v", err)
 	}
 }
+
+func TestServerEvictsIdleConnAtMaxConnections(t *testing.T) {
+	srv, err := tcp.NewServer(tcp.ServerConfig{
+		ListenAddr:     "127.0.0.1:0",
+		MaxConnections: 1,
+		IdleTimeout:    50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	received := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			received <- string(pkt.Payload)
+			return nil
+		})
+	}()
+
+	c1, err := net.DialTimeout("tcp", srv.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("Dial c1: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+
+	// Wait past IdleTimeout so c1 is eligible for eviction.
+	time.Sleep(80 * time.Millisecond)
+
+	c2, err := net.DialTimeout("tcp", srv.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("Dial c2: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	if _, err := c2.Write([]byte("after-evict")); err != nil {
+		t.Fatalf("c2 Write: %v", err)
+	}
+
+	select {
+	case got := <-received:
+		if got != "after-evict" {
+			t.Fatalf("received = %q; want after-evict", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for payload from c2 after idle eviction")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+}
