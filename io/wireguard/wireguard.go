@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -102,7 +101,7 @@ func (c Config) validateSettings() error {
 		return fmt.Errorf("wireguard mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
 	}
 	if c.UAPI != "" {
-		if err := validateUAPIInterface(c.UAPI); err != nil {
+		if err := netutil.ValidateIfaceName(c.UAPI); err != nil {
 			return fmt.Errorf("wireguard uapi interface: %w", err)
 		}
 	}
@@ -462,30 +461,6 @@ func validateEndpoint(endpoint string) (netip.AddrPort, error) {
 		return netip.AddrPort{}, fmt.Errorf("endpoint %q must specify a non-zero port", endpoint)
 	}
 	return ap, nil
-}
-
-// maxUAPIIfaceLen matches Linux IFNAMSIZ (16) minus the NUL terminator.
-const maxUAPIIfaceLen = 15
-
-func validateUAPIInterface(iface string) error {
-	if iface == "" {
-		return fmt.Errorf("interface name must not be empty")
-	}
-	if len(iface) > maxUAPIIfaceLen {
-		return fmt.Errorf("interface name %q exceeds %d bytes", iface, maxUAPIIfaceLen)
-	}
-	if iface == "." || iface == ".." {
-		return fmt.Errorf("invalid interface name %q", iface)
-	}
-	if strings.ContainsAny(iface, "/\\") {
-		return fmt.Errorf("interface name %q must not contain path separators", iface)
-	}
-	if strings.IndexFunc(iface, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) >= 0 {
-		return fmt.Errorf("interface name %q must not contain whitespace or control characters", iface)
-	}
-	return nil
 }
 
 func keyToHex(k string, allowZero bool) (string, error) {

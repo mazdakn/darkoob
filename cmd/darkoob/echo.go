@@ -2,48 +2,13 @@ package main
 
 import (
 	"context"
-	"io"
-	"log/slog"
-	"net/netip"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/internal/logutil"
-	"github.com/mazdakn/darkoob/io/tcp"
-	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
-
-type listenerServer interface {
-	module.Input
-	io.Closer
-	Addr() netip.AddrPort
-	ReplyOutput() module.Output
-}
-
-func listenServer(listenAddr string, useUDP bool, logger *slog.Logger) (listenerServer, string, error) {
-	if useUDP {
-		srv, err := udp.NewServer(udp.ServerConfig{
-			Name:       "udp-in",
-			ListenAddr: listenAddr,
-			Logger:     logger,
-		})
-		if err != nil {
-			return nil, "", err
-		}
-		return srv, "udp", nil
-	}
-	srv, err := tcp.NewServer(tcp.ServerConfig{
-		Name:       "tcp-in",
-		ListenAddr: listenAddr,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return srv, "tcp", nil
-}
 
 type echoConfig struct {
 	listenAddr string

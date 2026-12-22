@@ -12,6 +12,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/ipc"
+
+	"github.com/mazdakn/darkoob/internal/netutil"
 )
 
 const (
@@ -89,7 +91,7 @@ func (s *uapiServer) Close() error {
 }
 
 func openUAPIListener(iface string, dev *device.Device) (io.Closer, error) {
-	if err := validateUAPIInterface(iface); err != nil {
+	if err := netutil.ValidateIfaceName(iface); err != nil {
 		return nil, fmt.Errorf("open UAPI socket %q: %w", iface, err)
 	}
 	fileUAPI, err := ipc.UAPIOpen(iface)
@@ -110,7 +112,7 @@ func QueryUAPI(iface string) (string, error) {
 	if iface == "" {
 		iface = "wg0"
 	}
-	if err := validateUAPIInterface(iface); err != nil {
+	if err := netutil.ValidateIfaceName(iface); err != nil {
 		return "", fmt.Errorf("invalid UAPI interface: %w", err)
 	}
 	return QueryUAPISocket(fmt.Sprintf("/var/run/wireguard/%s.sock", iface))

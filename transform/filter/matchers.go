@@ -9,16 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-// maxIfaceNameLen is Linux IFNAMSIZ (16) minus the trailing NUL terminator.
-const maxIfaceNameLen = 15
 
 // protoSet is an immutable 256-bit lookup table for IP protocol numbers.
 type protoSet [4]uint64
@@ -66,7 +63,7 @@ func newIfaceSet(ifaces []string) (ifaceSet, error) {
 	}
 	s := make(ifaceSet, len(ifaces))
 	for _, name := range ifaces {
-		if err := validateIfaceName(name); err != nil {
+		if err := netutil.ValidateIfaceName(name); err != nil {
 			return nil, err
 		}
 		s[name] = struct{}{}
@@ -77,22 +74,6 @@ func newIfaceSet(ifaces []string) (ifaceSet, error) {
 func (s ifaceSet) match(iface string) bool {
 	_, ok := s[iface]
 	return ok
-}
-
-func validateIfaceName(name string) error {
-	if name == "" {
-		return fmt.Errorf("interface name must not be empty")
-	}
-	if len(name) > maxIfaceNameLen {
-		return fmt.Errorf("interface name %q exceeds %d bytes", name, maxIfaceNameLen)
-	}
-	if strings.ContainsRune(name, '/') {
-		return fmt.Errorf("interface name %q must not contain '/'", name)
-	}
-	if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
-		return fmt.Errorf("interface name %q must not contain whitespace", name)
-	}
-	return nil
 }
 
 func normalizeAddr(a netip.Addr) netip.Addr {

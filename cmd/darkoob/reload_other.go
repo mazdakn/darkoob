@@ -2,6 +2,8 @@
 
 package main
 
-func notifyReload() (<-chan struct{}, func()) {
+import "os"
+
+func notifyReload() (<-chan os.Signal, func()) {
 	return nil, func() {}
 }

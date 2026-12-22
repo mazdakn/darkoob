@@ -8,12 +8,18 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -75,6 +81,101 @@ func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
 		return fmt.Errorf("invalid address %q: port %q out of range", addr, portStr)
 	}
 	return nil
+}
+
+// maxIfaceNameLen matches Linux IFNAMSIZ (16) minus the trailing NUL terminator.
+const maxIfaceNameLen = 15
+
+// ValidateIfaceName checks that name is a syntactically valid Linux network
+// interface name (non-empty, <= 15 bytes, no path separators, traversal
+// segments, whitespace, or control characters).
+func ValidateIfaceName(name string) error {
+	if name == "" {
+		return fmt.Errorf("interface name must not be empty")
+	}
+	if len(name) > maxIfaceNameLen {
+		return fmt.Errorf("interface name %q exceeds %d bytes", name, maxIfaceNameLen)
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("invalid interface name %q", name)
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("interface name %q must not contain path separators", name)
+	}
+	if strings.IndexFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return fmt.Errorf("interface name %q must not contain whitespace or control characters", name)
+	}
+	return nil
+}
+
+// RawIPLoopConfig configures RunRawIPLoop for raw L3 packet inputs (io/afpacket,
+// io/tun).
+type RawIPLoopConfig struct {
+	Label         string
+	Name          string
+	BufSize       int
+	MaxPackets    int
+	Logger        *slog.Logger
+	ResetDeadline func()
+	Wake          func()
+	Read          func(buf []byte) (capLen int, origLen uint32, iface string, err error)
+}
+
+// RunRawIPLoop runs the standard raw IPv4/IPv6 read-decode-emit loop until
+// ctx is canceled, EOF/close occurs, MaxPackets is reached, or a fatal read
+// error is returned.
+func RunRawIPLoop(ctx context.Context, emit module.EmitFunc, cfg RawIPLoopConfig) error {
+	if emit == nil {
+		return fmt.Errorf("%s %q: emit function must not be nil", cfg.Label, cfg.Name)
+	}
+
+	stopWake := WakeOnCancel(ctx, cfg.ResetDeadline, cfg.Wake)
+	defer stopWake()
+
+	buf := make([]byte, cfg.BufSize)
+	captured := 0
+
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		capLen, origLen, iface, err := cfg.Read(buf)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				if cfg.ResetDeadline != nil {
+					cfg.ResetDeadline()
+				}
+				continue
+			}
+			return fmt.Errorf("%s %q read: %w", cfg.Label, cfg.Name, err)
+		}
+		if capLen <= 0 {
+			continue
+		}
+
+		pkt, ok := DecodeRawIP(buf[:capLen], origLen, iface, time.Now())
+		if !ok {
+			continue
+		}
+
+		if err := emit(ctx, pkt); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			cfg.Logger.Error(cfg.Label+" emit error", "module", cfg.Name, "err", err)
+		}
+
+		captured++
+		if cfg.MaxPackets > 0 && captured >= cfg.MaxPackets {
+			return nil
+		}
+	}
 }
 
 // LinkTypeRaw is the libpcap LINKTYPE/DLT value for Raw IP (IPv4/IPv6 without

@@ -7,15 +7,11 @@ package tun
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/netip"
-	"os"
 	"sync"
-	"time"
 
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/module"
@@ -44,6 +40,11 @@ type Config struct {
 
 // Validate checks c for invalid field values without opening a TUN device.
 func (c Config) Validate() error {
+	if c.Interface != "" {
+		if err := netutil.ValidateIfaceName(c.Interface); err != nil {
+			return fmt.Errorf("tun iface: %w", err)
+		}
+	}
 	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
 		return fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
 	}
@@ -94,8 +95,7 @@ var (
 	_ module.OutputPorts    = (*Device)(nil)
 	_ module.StatusReporter = (*Device)(nil)
 	_ io.Closer             = (*Device)(nil)
-	_ module.Output         = replyOutput{}
-	_ io.Closer             = replyOutput{}
+	_ netutil.ReplyWriter   = (*Device)(nil)
 )
 
 // New opens and configures a Linux TUN interface (or adopts an injected test
@@ -179,63 +179,30 @@ func (d *Device) Status() (string, []slog.Attr) {
 // Run reads raw IPv4/IPv6 packets from the TUN device and emits them into the
 // engine until ctx is canceled or a fatal device error occurs.
 func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
-	if emit == nil {
-		return fmt.Errorf("tun %q: emit function must not be nil", d.name)
-	}
-
-	stopWake := netutil.WakeOnCancel(ctx, d.dev.resetDeadline, d.dev.wake)
-	defer stopWake()
-
-	buf := make([]byte, max(d.mtu+64, readBufferSize))
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-
-		n, err := d.dev.readPacket(buf)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				d.dev.resetDeadline()
-				continue
-			}
-			return fmt.Errorf("tun %q read: %w", d.name, err)
-		}
-		if n <= 0 {
-			continue
-		}
-
-		pkt, ok := netutil.DecodeRawIP(buf[:n], uint32(n), d.iface, time.Now())
-		if !ok {
-			continue
-		}
-
-		if err := emit(ctx, pkt); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			d.logger.Error("tun emit error", "module", d.name, "iface", d.iface, "err", err)
-		}
-	}
+	return netutil.RunRawIPLoop(ctx, emit, netutil.RawIPLoopConfig{
+		Label:         "tun",
+		Name:          d.name,
+		BufSize:       max(d.mtu+64, readBufferSize),
+		Logger:        d.logger,
+		ResetDeadline: d.dev.resetDeadline,
+		Wake:          d.dev.wake,
+		Read: func(buf []byte) (int, uint32, string, error) {
+			n, err := d.dev.readPacket(buf)
+			return n, uint32(max(n, 0)), d.iface, err
+		},
+	})
 }
 
 // ReplyOutput returns a module.Output that writes raw L3 IP packets back into
 // the TUN interface.
 func (d *Device) ReplyOutput() module.Output {
-	return replyOutput{dev: d}
+	return netutil.ReplyOutput[*Device]{Parent: d}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the TUN device.
 // Supported ports: "reply".
 func (d *Device) OutputPort(name string) (module.Output, error) {
-	switch name {
-	case "reply":
-		return d.ReplyOutput(), nil
-	default:
-		return nil, fmt.Errorf("tun %q: unknown output port %q (supported: reply)", d.name, name)
-	}
+	return netutil.ReplyOutputPort("tun", d, name)
 }
 
 // Close closes the underlying TUN device. Safe to call multiple times.
@@ -247,19 +214,8 @@ func (d *Device) Close() error {
 	return err
 }
 
-type replyOutput struct {
-	dev *Device
-}
-
-func (r replyOutput) Name() string {
-	return r.dev.name + "-reply"
-}
-
-func (r replyOutput) Close() error {
-	return r.dev.Close()
-}
-
-func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+// WriteReply writes a raw L3 IP packet back into the TUN device.
+func (d *Device) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -267,10 +223,10 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 	raw, err := netutil.ExtractRawIP(pkt)
 	if err != nil {
-		return fmt.Errorf("tun %q reply: %w", r.dev.name, err)
+		return fmt.Errorf("tun %q reply: %w", d.name, err)
 	}
-	if err := r.dev.dev.writePacket(raw); err != nil {
-		return fmt.Errorf("tun %q write: %w", r.dev.name, err)
+	if err := d.dev.writePacket(raw); err != nil {
+		return fmt.Errorf("tun %q write: %w", d.name, err)
 	}
 	return nil
 }

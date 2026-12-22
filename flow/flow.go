@@ -170,19 +170,17 @@ type Flow struct {
 	revBytes   atomic.Uint64
 	state      atomic.Uint32
 
-	mu         sync.RWMutex
-	replyTuple Tuple
-	aliases    []Tuple
-	meta       map[string]any
+	mu      sync.RWMutex
+	aliases []Tuple
+	meta    map[string]any
 }
 
-func newFlow(id ID, orig, reply Tuple, now time.Time, initialMeta map[string]any) *Flow {
+func newFlow(id ID, orig Tuple, now time.Time, initialMeta map[string]any) *Flow {
 	f := &Flow{
-		id:         id,
-		origTuple:  orig,
-		replyTuple: reply,
-		createdAt:  now,
-		meta:       clone.Map(initialMeta),
+		id:        id,
+		origTuple: orig,
+		createdAt: now,
+		meta:      clone.Map(initialMeta),
 	}
 	f.lastSeenOff.Store(0)
 	f.state.Store(uint32(StateNew))
@@ -213,7 +211,12 @@ func (f *Flow) ReplyTuple() Tuple {
 		return Tuple{}
 	}
 	f.mu.RLock()
-	rt := f.replyTuple
+	var rt Tuple
+	if n := len(f.aliases); n > 0 {
+		rt = f.aliases[n-1]
+	} else {
+		rt = f.origTuple.Reverse()
+	}
 	f.mu.RUnlock()
 	return rt
 }
@@ -395,7 +398,7 @@ func (f *Flow) addAlias(reply Tuple) bool {
 	if State(f.state.Load()) == StateClosed {
 		return false
 	}
-	if reply == f.origTuple || reply == f.replyTuple {
+	if reply == f.origTuple || reply == f.origTuple.Reverse() {
 		return false
 	}
 	for _, a := range f.aliases {
@@ -406,7 +409,6 @@ func (f *Flow) addAlias(reply Tuple) bool {
 	if len(f.aliases) >= maxFlowAliases {
 		return false
 	}
-	f.replyTuple = reply
 	f.aliases = append(f.aliases, reply)
 	return true
 }

@@ -371,7 +371,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	reply := norm.Reverse()
 	idxReply := t.shardIdx(reply)
 
-	f := newFlow(id, norm, reply, now, initialMeta)
+	f := newFlow(id, norm, now, initialMeta)
 	f.recordPacket(DirForward, packetBytes, now)
 
 	t.lockTwoShards(idxOrig, idxReply)
@@ -438,25 +438,30 @@ func (t *Table) Remove(ctx context.Context, f *Flow) {
 	t.expireFlow(ctx, f, time.Now())
 }
 
-// ReapExpired removes all flows idle past their protocol/state timeout as of
-// now and returns the number of expired flows.
-func (t *Table) ReapExpired(ctx context.Context, now time.Time) int {
-	var expired []*Flow
-
+func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
+	var flows []*Flow
 	for i := range t.shards {
 		s := &t.shards[i]
 		s.mu.RLock()
 		for _, entry := range s.entries {
-			// Collect each flow once (from its DirForward primary entry).
 			if entry.dir != DirForward {
 				continue
 			}
-			if now.Sub(entry.flow.LastSeen()) > t.timeoutFor(entry.flow) {
-				expired = append(expired, entry.flow)
+			if pred == nil || pred(entry.flow) {
+				flows = append(flows, entry.flow)
 			}
 		}
 		s.mu.RUnlock()
 	}
+	return flows
+}
+
+// ReapExpired removes all flows idle past their protocol/state timeout as of
+// now and returns the number of expired flows.
+func (t *Table) ReapExpired(ctx context.Context, now time.Time) int {
+	expired := t.collectFlows(func(f *Flow) bool {
+		return now.Sub(f.LastSeen()) > t.timeoutFor(f)
+	})
 
 	reaped := 0
 	for _, f := range expired {
@@ -537,18 +542,9 @@ func (t *Table) Snapshot(limit int) []FlowSnapshot {
 	if t == nil {
 		return nil
 	}
-	var flows []*Flow
-	for i := range t.shards {
-		s := &t.shards[i]
-		s.mu.RLock()
-		for _, entry := range s.entries {
-			if entry.dir != DirForward || entry.flow.State() == StateClosed {
-				continue
-			}
-			flows = append(flows, entry.flow)
-		}
-		s.mu.RUnlock()
-	}
+	flows := t.collectFlows(func(f *Flow) bool {
+		return f.State() != StateClosed
+	})
 	slices.SortFunc(flows, func(a, b *Flow) int {
 		return cmp.Compare(a.id, b.id)
 	})
@@ -593,18 +589,7 @@ func (t *Table) Close() error {
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
 		now := time.Now()
-		var remaining []*Flow
-		for i := range t.shards {
-			s := &t.shards[i]
-			s.mu.RLock()
-			for _, entry := range s.entries {
-				if entry.dir == DirForward {
-					remaining = append(remaining, entry.flow)
-				}
-			}
-			s.mu.RUnlock()
-		}
-		for _, f := range remaining {
+		for _, f := range t.collectFlows(nil) {
 			t.expireFlow(context.Background(), f, now)
 		}
 	})

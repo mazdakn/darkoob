@@ -586,7 +586,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 		metricsAddr string
 	}
 	started := make(chan startInfo, 4)
-	reloadCh := make(chan struct{}, 1)
+	reloadCh := make(chan os.Signal, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -647,7 +647,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 	if err := os.WriteFile(cfgPath, []byte(`this is not valid starlark ((`), 0o600); err != nil {
 		t.Fatalf("write invalid config: %v", err)
 	}
-	reloadCh <- struct{}{}
+	reloadCh <- os.Interrupt
 	time.Sleep(40 * time.Millisecond)
 	if got := probeEcho(s1.udpAddr, "still-v1"); got != "v1:still-v1" {
 		t.Fatalf("post-failed-reload reply = %q; want v1:still-v1", got)
@@ -655,7 +655,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 
 	// Valid updated config triggers a clean reload to v2.
 	writeEchoCfg("v2:")
-	reloadCh <- struct{}{}
+	reloadCh <- os.Interrupt
 
 	var s2 startInfo
 	select {

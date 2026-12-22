@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
-	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/admin"
 	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/module"
@@ -33,13 +33,9 @@ func newRunCmd(logLevel *string) *cobra.Command {
 		Short: "Run a darkoob pipeline from a Starlark configuration script",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := resolveConfigPath(cfg.configPath, args)
-			if err != nil {
+			if err := prepareRunConfig(cmd, args, &cfg, *logLevel); err != nil {
 				return err
 			}
-			cfg.configPath = path
-			cfg.logLevel = *logLevel
-			cfg.logLevelSet = cmd.Flags().Changed("log-level")
 			return runConfigFile(cmd.Context(), cfg)
 		},
 	}
@@ -57,15 +53,7 @@ func newValidateCmd(logLevel *string) *cobra.Command {
 		Short: "Statically validate a Starlark configuration script without opening sockets or files",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := resolveConfigPath(cfg.configPath, args)
-			if err != nil {
-				return err
-			}
-			cfg.configPath = path
-			cfg.logLevel = *logLevel
-			cfg.logLevelSet = cmd.Flags().Changed("log-level")
-
-			loadCfg, err := buildLoadConfig(cfg)
+			loadCfg, err := prepareLoadConfig(cmd, args, &cfg, *logLevel)
 			if err != nil {
 				return err
 			}
@@ -90,15 +78,7 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 		Short: "Render a Starlark pipeline topology as a Mermaid or Graphviz DOT diagram",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, err := resolveConfigPath(cfg.configPath, args)
-			if err != nil {
-				return err
-			}
-			cfg.configPath = path
-			cfg.logLevel = *logLevel
-			cfg.logLevelSet = cmd.Flags().Changed("log-level")
-
-			loadCfg, err := buildLoadConfig(cfg)
+			loadCfg, err := prepareLoadConfig(cmd, args, &cfg, *logLevel)
 			if err != nil {
 				return err
 			}
@@ -114,6 +94,24 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 	addConfigFlags(cmd, &cfg.configPath, &cfg.vars)
 	cmd.Flags().StringVarP(&format, "format", "f", "mermaid", "Output diagram format (mermaid|dot)")
 	return cmd
+}
+
+func prepareRunConfig(cmd *cobra.Command, args []string, cfg *runConfig, logLevel string) error {
+	path, err := resolveConfigPath(cfg.configPath, args)
+	if err != nil {
+		return err
+	}
+	cfg.configPath = path
+	cfg.logLevel = logLevel
+	cfg.logLevelSet = cmd.Flags().Changed("log-level")
+	return nil
+}
+
+func prepareLoadConfig(cmd *cobra.Command, args []string, cfg *runConfig, logLevel string) (config.LoadConfig, error) {
+	if err := prepareRunConfig(cmd, args, cfg, logLevel); err != nil {
+		return config.LoadConfig{}, err
+	}
+	return buildLoadConfig(*cfg)
 }
 
 func addConfigFlags(cmd *cobra.Command, configPath *string, vars *[]string) {
@@ -167,7 +165,7 @@ func runConfigFile(ctx context.Context, cfg runConfig) error {
 func runConfigFileWithReload(
 	ctx context.Context,
 	cfg runConfig,
-	reloadCh <-chan struct{},
+	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
 ) error {
 	loadCfg, err := buildLoadConfig(cfg)
@@ -250,70 +248,6 @@ func runConfigFileWithReload(
 			return runErr
 		}
 	}
-}
-
-type chainSpec struct {
-	name         string
-	input        module.Input
-	transformers []module.Transformer
-	output       module.Output
-}
-
-func buildEngine(logger *slog.Logger, chains ...chainSpec) (*engine.Engine, error) {
-	eng := engine.New(engine.Config{Logger: logger})
-	for _, cs := range chains {
-		ch, err := engine.NewChain(engine.ChainConfig{
-			Name:         cs.name,
-			Transformers: cs.transformers,
-			Output:       cs.output,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := eng.AddChain(ch); err != nil {
-			return nil, err
-		}
-		if err := eng.Bind(cs.input, cs.name); err != nil {
-			return nil, err
-		}
-	}
-	return eng, nil
-}
-
-func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {
-	runErr := eng.Run(ctx)
-
-	stats := eng.Stats()
-	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
-		cs := stats.Chains[name]
-		logger.Info("chain stats",
-			"chain", name,
-			"in", cs.PacketsIn,
-			"out", cs.PacketsOut,
-			"dropped", cs.PacketsDropped,
-			"errors", cs.Errors,
-		)
-	}
-	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
-		fs := stats.FanOuts[name]
-		logger.Info("fanout stats",
-			"fanout", name,
-			"in", fs.PacketsIn,
-			"dispatched", fs.Dispatched,
-			"dropped", fs.Dropped,
-			"errors", fs.Errors,
-		)
-	}
-	if stats.Flows != nil {
-		logger.Info("flow stats",
-			"active", stats.Flows.Active,
-			"created", stats.Flows.Created,
-			"expired", stats.Flows.Expired,
-			"denied", stats.Flows.Denied,
-			"rejected", stats.Flows.Rejected,
-		)
-	}
-	return runErr
 }
 
 func parseVars(entries []string) (map[string]string, error) {

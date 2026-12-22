@@ -365,8 +365,8 @@ func TestBuildUAPIConfigRejectsInjectionAndInvalidPeerFields(t *testing.T) {
 
 func TestUAPIInterfaceValidation(t *testing.T) {
 	for _, valid := range []string{"wg0", "wg-test_1", "abcdefghijklmno"} {
-		if err := validateUAPIInterface(valid); err != nil {
-			t.Errorf("validateUAPIInterface(%q) unexpected error: %v", valid, err)
+		if err := netutil.ValidateIfaceName(valid); err != nil {
+			t.Errorf("ValidateIfaceName(%q) unexpected error: %v", valid, err)
 		}
 	}
 

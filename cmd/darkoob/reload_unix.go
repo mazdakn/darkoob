@@ -8,30 +8,8 @@ import (
 	"syscall"
 )
 
-func notifyReload() (<-chan struct{}, func()) {
+func notifyReload() (<-chan os.Signal, func()) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGHUP)
-
-	reloadCh := make(chan struct{}, 1)
-	done := make(chan struct{})
-
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case <-sigCh:
-				select {
-				case reloadCh <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-
-	stop := func() {
-		signal.Stop(sigCh)
-		close(done)
-	}
-	return reloadCh, stop
+	return sigCh, func() { signal.Stop(sigCh) }
 }

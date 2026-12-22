@@ -75,8 +75,7 @@ var (
 	_ module.OutputPorts    = (*Server)(nil)
 	_ module.StatusReporter = (*Server)(nil)
 	_ io.Closer             = (*Server)(nil)
-	_ module.Output         = replyOutput{}
-	_ io.Closer             = replyOutput{}
+	_ netutil.ReplyWriter   = (*Server)(nil)
 )
 
 // NewServer binds a UDP listener and returns a ready-to-run Server.
@@ -228,18 +227,13 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 // writes each packet's Payload to pkt.Dst, enabling bidirectional UDP proxies
 // via a reverse Chain.
 func (s *Server) ReplyOutput() module.Output {
-	return replyOutput{server: s}
+	return netutil.ReplyOutput[*Server]{Parent: s}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the server.
 // Supported ports: "reply".
 func (s *Server) OutputPort(name string) (module.Output, error) {
-	switch name {
-	case "reply":
-		return s.ReplyOutput(), nil
-	default:
-		return nil, fmt.Errorf("udp server %q: unknown output port %q (supported: reply)", s.name, name)
-	}
+	return netutil.ReplyOutputPort("udp server", s, name)
 }
 
 // Close closes the underlying UDP socket(s). Safe to call multiple times.
@@ -255,21 +249,10 @@ func (s *Server) Close() error {
 	return err
 }
 
-type replyOutput struct {
-	server *Server
-}
-
-func (r replyOutput) Name() string {
-	return r.server.name + "-reply"
-}
-
-func (r replyOutput) Close() error {
-	return r.server.Close()
-}
-
-func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
+// WriteReply sends pkt.Payload to pkt.Dst using the server's bound UDP socket.
+func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
-		return fmt.Errorf("udp server %q reply: nil packet", r.server.name)
+		return fmt.Errorf("udp server %q reply: nil packet", s.name)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -277,12 +260,12 @@ func (r replyOutput) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 	if !pkt.Dst.IsValid() {
-		return fmt.Errorf("udp server %q reply: invalid destination address", r.server.name)
+		return fmt.Errorf("udp server %q reply: invalid destination address", s.name)
 	}
-	conn := r.server.conns[0]
-	if len(r.server.conns) > 1 {
-		idx := r.server.replyIdx.Add(1) % uint64(len(r.server.conns))
-		conn = r.server.conns[idx]
+	conn := s.conns[0]
+	if len(s.conns) > 1 {
+		idx := s.replyIdx.Add(1) % uint64(len(s.conns))
+		conn = s.conns[idx]
 	}
 	_, err := conn.WriteToUDPAddrPort(pkt.Payload, netutil.NormalizeAddrPort(pkt.Dst))
 	return err

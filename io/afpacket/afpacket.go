@@ -7,12 +7,10 @@ package afpacket
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -49,6 +47,11 @@ type Config struct {
 
 // Validate checks c for invalid field values without opening sockets.
 func (c Config) Validate() error {
+	if c.Interface != "" {
+		if err := netutil.ValidateIfaceName(c.Interface); err != nil {
+			return fmt.Errorf("afpacket iface: %w", err)
+		}
+	}
 	if c.SnapLen < 0 {
 		return fmt.Errorf("afpacket snaplen must be positive, got %d", c.SnapLen)
 	}
@@ -150,54 +153,22 @@ func (c *Capture) Status() (string, []slog.Attr) {
 // Run captures raw IP packets and emits them into the engine until ctx is
 // canceled, maxPackets is reached, or a fatal socket error occurs.
 func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
-	if emit == nil {
-		return fmt.Errorf("afpacket %q: emit function must not be nil", c.name)
-	}
-
-	stopWake := netutil.WakeOnCancel(ctx, c.src.resetDeadline, c.src.wake)
-	defer stopWake()
-
-	buf := make([]byte, c.snapLen)
-	captured := 0
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-
-		capLen, origLen, ifIndex, err := c.src.readPacket(buf)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
-				return nil
+	return netutil.RunRawIPLoop(ctx, emit, netutil.RawIPLoopConfig{
+		Label:         "afpacket",
+		Name:          c.name,
+		BufSize:       c.snapLen,
+		MaxPackets:    c.maxPackets,
+		Logger:        c.logger,
+		ResetDeadline: c.src.resetDeadline,
+		Wake:          c.src.wake,
+		Read: func(buf []byte) (int, uint32, string, error) {
+			capLen, origLen, ifIndex, err := c.src.readPacket(buf)
+			if err != nil || capLen <= 0 {
+				return capLen, origLen, "", err
 			}
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				c.src.resetDeadline()
-				continue
-			}
-			return fmt.Errorf("afpacket %q read: %w", c.name, err)
-		}
-		if capLen <= 0 {
-			continue
-		}
-
-		ifaceName := c.resolveIface(ifIndex)
-		pkt, ok := netutil.DecodeRawIP(buf[:capLen], origLen, ifaceName, time.Now())
-		if !ok {
-			continue
-		}
-
-		if err := emit(ctx, pkt); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			c.logger.Error("afpacket emit error", "module", c.name, "err", err)
-		}
-
-		captured++
-		if c.maxPackets > 0 && captured >= c.maxPackets {
-			return nil
-		}
-	}
+			return capLen, origLen, c.resolveIface(ifIndex), nil
+		},
+	})
 }
 
 // Close closes the underlying AF_PACKET socket. Safe to call multiple times.
