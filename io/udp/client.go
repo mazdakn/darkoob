@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,27 +10,21 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/internal/session"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-const (
-	defaultReplyBufferSize = 256
-	defaultSessionTimeout  = 60 * time.Second
-	defaultMaxSessions     = 512
-)
-
 // UnlimitedSessions disables the concurrent bidirectional session cap in
 // ClientConfig.MaxSessions. Leaving MaxSessions at its zero value applies the
 // safe default cap (512).
-const UnlimitedSessions = -1
+const UnlimitedSessions = session.Unlimited
 
 // ClientConfig configures a UDP Client. Zero values apply safe defaults.
 type ClientConfig struct {
@@ -48,47 +43,12 @@ type ClientConfig struct {
 // Validate checks c for invalid field values without resolving DNS or opening
 // sockets.
 func (c ClientConfig) Validate() error {
-	if c.RemoteAddr == "" && !c.UsePacketDst {
-		return fmt.Errorf("udp client requires RemoteAddr or UsePacketDst")
-	}
-	if c.RemoteAddr != "" {
-		if err := netutil.ValidateHostPort(c.RemoteAddr, false, false); err != nil {
-			return fmt.Errorf("udp client remote: %w", err)
-		}
-	}
-	if c.SessionTimeout < 0 {
-		return fmt.Errorf("session timeout must be positive, got %v", c.SessionTimeout)
-	}
-	if c.MaxSessions < UnlimitedSessions {
-		return fmt.Errorf("max sessions must be >= %d, got %d", UnlimitedSessions, c.MaxSessions)
-	}
-	if c.ReadBufferSize < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
-	}
-	if c.ReplyBufferSize < 0 {
-		return fmt.Errorf("reply buffer size must be positive, got %d", c.ReplyBufferSize)
-	}
-	return nil
+	return session.ValidateClientConfig("udp client", c.RemoteAddr, c.UsePacketDst, c.SessionTimeout, c.MaxSessions, c.ReadBufferSize, c.ReplyBufferSize)
 }
 
-type udpSession struct {
-	clientAddr     netip.AddrPort
+type udpConn struct {
+	conn           *net.UDPConn
 	expectedRemote netip.AddrPort
-	upstreamConn   *net.UDPConn
-	lastActive     atomic.Int64 // monotonic nanoseconds since Client.epoch
-	closed         chan struct{}
-	closeOnce      sync.Once
-}
-
-func (s *udpSession) touch(epoch time.Time) {
-	s.lastActive.Store(int64(time.Since(epoch)))
-}
-
-func (s *udpSession) close() {
-	s.closeOnce.Do(func() {
-		close(s.closed)
-		_ = s.upstreamConn.Close()
-	})
 }
 
 // Client is a UDP Output I/O module. In stateless mode it forwards packets
@@ -96,29 +56,18 @@ func (s *udpSession) close() {
 // upstream sockets and exposes ReplyInput() to feed upstream responses into a
 // reverse Engine Chain.
 type Client struct {
-	name           string
-	remoteAddr     netip.AddrPort
-	usePacketDst   bool
-	bidirectional  bool
-	sessionTimeout time.Duration
-	maxSessions    int
-	readBuf        int
-	flows          *flow.Table
-	logger         *slog.Logger
-	epoch          time.Time
+	name          string
+	remoteAddr    netip.AddrPort
+	usePacketDst  bool
+	bidirectional bool
+	readBuf       int
+	flows         *flow.Table
+	logger        *slog.Logger
 
 	// Stateless mode socket.
 	conn *net.UDPConn
 
-	// Bidirectional session state.
-	sessionsMu    sync.Mutex
-	sessions      map[netip.AddrPort]*udpSession
-	closed        bool
-	reaperStarted bool
-	replies       chan *packet.Packet
-	done          chan struct{}
-	sessionWG     sync.WaitGroup
-
+	sessions  *session.Table[udpConn]
 	closeOnce sync.Once
 }
 
@@ -127,8 +76,6 @@ var (
 	_ module.InputPorts     = (*Client)(nil)
 	_ module.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
-	_ module.Input          = replyInput{}
-	_ io.Closer             = replyInput{}
 )
 
 // NewClient creates a UDP Client Output module.
@@ -139,21 +86,8 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.Name == "" {
 		cfg.Name = "udp-client"
 	}
-	if cfg.SessionTimeout == 0 {
-		cfg.SessionTimeout = defaultSessionTimeout
-	}
-	maxSessions := cfg.MaxSessions
-	switch maxSessions {
-	case 0:
-		maxSessions = defaultMaxSessions
-	case UnlimitedSessions:
-		maxSessions = 0
-	}
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
-	}
-	if cfg.ReplyBufferSize == 0 {
-		cfg.ReplyBufferSize = defaultReplyBufferSize
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -172,22 +106,24 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 
 	c := &Client{
-		name:           cfg.Name,
-		remoteAddr:     remoteAP,
-		usePacketDst:   cfg.UsePacketDst,
-		bidirectional:  cfg.Bidirectional,
-		sessionTimeout: cfg.SessionTimeout,
-		maxSessions:    maxSessions,
-		readBuf:        cfg.ReadBufferSize,
-		flows:          cfg.Flows,
-		logger:         cfg.Logger,
-		epoch:          time.Now(),
-		done:           make(chan struct{}),
+		name:          cfg.Name,
+		remoteAddr:    remoteAP,
+		usePacketDst:  cfg.UsePacketDst,
+		bidirectional: cfg.Bidirectional,
+		readBuf:       cfg.ReadBufferSize,
+		flows:         cfg.Flows,
+		logger:        cfg.Logger,
 	}
 
 	if cfg.Bidirectional {
-		c.sessions = make(map[netip.AddrPort]*udpSession)
-		c.replies = make(chan *packet.Packet, cfg.ReplyBufferSize)
+		c.sessions = session.New[udpConn](session.Options{
+			Label:       "udp client",
+			Name:        cfg.Name,
+			Timeout:     cfg.SessionTimeout,
+			MaxSessions: cfg.MaxSessions,
+			ReplyBuffer: cfg.ReplyBufferSize,
+			Logger:      cfg.Logger,
+		})
 	} else {
 		network := "udp"
 		if remoteAP.IsValid() && !cfg.UsePacketDst {
@@ -204,31 +140,18 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 }
 
 // Name returns the module name.
-func (c *Client) Name() string {
-	return c.name
-}
+func (c *Client) Name() string { return c.name }
 
 // RemoteAddr returns the configured static upstream address, or an invalid
 // AddrPort when routing dynamically via pkt.Dst.
-func (c *Client) RemoteAddr() netip.AddrPort {
-	return c.remoteAddr
-}
+func (c *Client) RemoteAddr() netip.AddrPort { return c.remoteAddr }
 
 // Bidirectional reports whether session-aware reply tracking is enabled.
-func (c *Client) Bidirectional() bool {
-	return c.bidirectional
-}
+func (c *Client) Bidirectional() bool { return c.bidirectional }
 
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
-	remote := "packet_dst"
-	if c.remoteAddr.IsValid() {
-		remote = c.remoteAddr.String()
-	}
-	return "udp client active", []slog.Attr{
-		slog.String("remote", remote),
-		slog.Bool("bidirectional", c.bidirectional),
-	}
+	return session.ClientStatus("udp client active", c.remoteAddr, c.bidirectional)
 }
 
 // Write sends pkt.Payload to the resolved target UDP address.
@@ -242,7 +165,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 
-	target, err := c.resolveTarget(pkt)
+	target, err := session.ResolveTarget("udp client", c.name, c.usePacketDst, c.remoteAddr, pkt)
 	if err != nil {
 		return err
 	}
@@ -257,7 +180,25 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.getOrCreateSession(clientAddr, target)
+	sess, err := c.sessions.GetOrCreate(
+		clientAddr,
+		target,
+		func() (udpConn, error) {
+			network := "udp"
+			var expectedRemote netip.AddrPort
+			if !c.usePacketDst && target.IsValid() {
+				network = udpNetworkForAddr(target)
+				expectedRemote = target
+			}
+			conn, err := net.ListenUDP(network, nil)
+			if err != nil {
+				return udpConn{}, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
+			}
+			return udpConn{conn: conn, expectedRemote: expectedRemote}, nil
+		},
+		func(u udpConn) { _ = u.conn.Close() },
+		c.readUpstreamLoop,
+	)
 	if err != nil {
 		return err
 	}
@@ -270,28 +211,20 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		})
 	}
 
-	_, err = sess.upstreamConn.WriteToUDPAddrPort(pkt.Payload, target)
+	_, err = sess.Value.conn.WriteToUDPAddrPort(pkt.Payload, target)
 	return err
 }
 
 // ReplyInput returns a module.Input that emits upstream reply datagrams in
-// bidirectional mode. It also runs idle-session reaping while active.
+// bidirectional mode.
 func (c *Client) ReplyInput() module.Input {
-	return replyInput{client: c}
+	return session.NewReplyInput("udp client", c.name, c.sessions, c, c.logger)
 }
 
 // InputPort resolves a named secondary Input endpoint on the client.
 // Supported ports: "reply" (requires bidirectional mode).
 func (c *Client) InputPort(name string) (module.Input, error) {
-	switch name {
-	case "reply":
-		if !c.bidirectional {
-			return nil, fmt.Errorf("udp client %q: input port %q requires bidirectional mode", c.name, name)
-		}
-		return c.ReplyInput(), nil
-	default:
-		return nil, fmt.Errorf("udp client %q: unknown input port %q (supported: reply)", c.name, name)
-	}
+	return session.InputPort("udp client", c.name, c.bidirectional, name, c.ReplyInput())
 }
 
 // Close shuts down the Client's socket(s) and waits for any upstream session
@@ -299,40 +232,15 @@ func (c *Client) InputPort(name string) (module.Input, error) {
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		close(c.done)
-
 		if !c.bidirectional {
 			if c.conn != nil {
 				closeErr = c.conn.Close()
 			}
 			return
 		}
-
-		c.sessionsMu.Lock()
-		c.closed = true
-		sessions := make([]*udpSession, 0, len(c.sessions))
-		for k, s := range c.sessions {
-			sessions = append(sessions, s)
-			delete(c.sessions, k)
-		}
-		c.sessionsMu.Unlock()
-
-		for _, s := range sessions {
-			s.close()
-		}
-		c.sessionWG.Wait()
+		closeErr = c.sessions.Close()
 	})
 	return closeErr
-}
-
-func (c *Client) resolveTarget(pkt *packet.Packet) (netip.AddrPort, error) {
-	if c.usePacketDst && pkt.Dst.IsValid() {
-		return netutil.NormalizeAddrPort(pkt.Dst), nil
-	}
-	if c.remoteAddr.IsValid() {
-		return c.remoteAddr, nil
-	}
-	return netip.AddrPort{}, fmt.Errorf("udp client %q: no valid destination address", c.name)
 }
 
 func udpNetworkForAddr(ap netip.AddrPort) string {
@@ -359,216 +267,44 @@ func isTransientReadErr(err error) bool {
 		errors.Is(err, syscall.ENETUNREACH)
 }
 
-func (c *Client) evictExpiredLocked() []*udpSession {
-	cutoff := int64(time.Since(c.epoch) - c.sessionTimeout)
-	var expired []*udpSession
-	for addr, sess := range c.sessions {
-		if sess.lastActive.Load() < cutoff {
-			expired = append(expired, sess)
-			delete(c.sessions, addr)
-		}
-	}
-	return expired
-}
-
-func closeSessions(sessions []*udpSession) {
-	for _, s := range sessions {
-		s.close()
-	}
-}
-
-func (c *Client) ensureSessionCapacityLocked() ([]*udpSession, error) {
-	if c.maxSessions <= 0 || len(c.sessions) < c.maxSessions {
-		return nil, nil
-	}
-	expired := c.evictExpiredLocked()
-	if len(c.sessions) >= c.maxSessions {
-		return expired, fmt.Errorf("udp client %q: max sessions limit (%d) reached", c.name, c.maxSessions)
-	}
-	return expired, nil
-}
-
-func (c *Client) getOrCreateSession(clientAddr, target netip.AddrPort) (*udpSession, error) {
-	c.sessionsMu.Lock()
-	if c.closed {
-		c.sessionsMu.Unlock()
-		return nil, net.ErrClosed
-	}
-	if sess, ok := c.sessions[clientAddr]; ok {
-		c.sessionsMu.Unlock()
-		sess.touch(c.epoch)
-		return sess, nil
-	}
-	expired, capErr := c.ensureSessionCapacityLocked()
-	c.sessionsMu.Unlock()
-	closeSessions(expired)
-	if capErr != nil {
-		return nil, capErr
-	}
-
-	network := "udp"
-	var expectedRemote netip.AddrPort
-	if !c.usePacketDst && target.IsValid() {
-		network = udpNetworkForAddr(target)
-		expectedRemote = target
-	}
-	upstreamConn, err := net.ListenUDP(network, nil)
-	if err != nil {
-		return nil, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
-	}
-
-	sess := &udpSession{
-		clientAddr:     clientAddr,
-		expectedRemote: expectedRemote,
-		upstreamConn:   upstreamConn,
-		closed:         make(chan struct{}),
-	}
-	sess.touch(c.epoch)
-
-	c.sessionsMu.Lock()
-	if c.closed {
-		c.sessionsMu.Unlock()
-		sess.close()
-		return nil, net.ErrClosed
-	}
-	if existing, ok := c.sessions[clientAddr]; ok {
-		c.sessionsMu.Unlock()
-		sess.close()
-		existing.touch(c.epoch)
-		return existing, nil
-	}
-	expired2, capErr := c.ensureSessionCapacityLocked()
-	if capErr != nil {
-		c.sessionsMu.Unlock()
-		sess.close()
-		closeSessions(expired2)
-		return nil, capErr
-	}
-	c.sessions[clientAddr] = sess
-	if !c.reaperStarted {
-		c.reaperStarted = true
-		c.sessionWG.Go(c.reapIdleSessions)
-	}
-	c.sessionWG.Go(func() {
-		defer c.removeSession(sess)
-		c.readUpstreamLoop(sess)
-	})
-	c.sessionsMu.Unlock()
-	closeSessions(expired2)
-
-	return sess, nil
-}
-
-func (c *Client) removeSession(sess *udpSession) {
-	sess.close()
-	c.sessionsMu.Lock()
-	if cur, ok := c.sessions[sess.clientAddr]; ok && cur == sess {
-		delete(c.sessions, sess.clientAddr)
-	}
-	c.sessionsMu.Unlock()
-}
-
-func (c *Client) readUpstreamLoop(sess *udpSession) {
+func (c *Client) readUpstreamLoop(sess *session.Session[udpConn]) {
 	buf := make([]byte, c.readBuf)
 	for {
-		n, remoteAddr, err := sess.upstreamConn.ReadFromUDPAddrPort(buf)
+		n, remoteAddr, err := sess.Value.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
 			select {
-			case <-sess.closed:
+			case <-sess.Closed():
 				return
-			case <-c.done:
+			case <-c.sessions.Done():
 				return
 			default:
 			}
 			if isTransientReadErr(err) {
-				c.logger.Debug("udp client transient upstream read error", "module", c.name, "client", sess.clientAddr, "err", err)
+				c.logger.Debug("udp client transient upstream read error", "module", c.name, "client", sess.Key, "err", err)
 				continue
 			}
-			c.logger.Error("udp client upstream read error", "module", c.name, "client", sess.clientAddr, "err", err)
+			c.logger.Error("udp client upstream read error", "module", c.name, "client", sess.Key, "err", err)
 			return
 		}
 
 		remote := netutil.NormalizeAddrPort(remoteAddr)
-		if sess.expectedRemote.IsValid() && remote != sess.expectedRemote {
+		if sess.Value.expectedRemote.IsValid() && remote != sess.Value.expectedRemote {
 			continue
 		}
 
-		sess.touch(c.epoch)
-		payload := make([]byte, n)
-		copy(payload, buf[:n])
-
+		sess.Touch()
 		pkt := &packet.Packet{
 			Src:     remote,
-			Dst:     sess.clientAddr,
+			Dst:     sess.Key,
 			Proto:   proto.UDP,
-			Payload: payload,
+			Payload: bytes.Clone(buf[:n]),
 			Size:    uint32(n),
 		}
-
-		select {
-		case c.replies <- pkt:
-		case <-sess.closed:
+		if !c.sessions.EmitReply(sess, pkt) {
 			return
-		case <-c.done:
-			return
-		}
-	}
-}
-
-func (c *Client) reapIdleSessions() {
-	interval := max(c.sessionTimeout/2, 20*time.Millisecond)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.done:
-			return
-		case <-ticker.C:
-			c.sessionsMu.Lock()
-			expired := c.evictExpiredLocked()
-			c.sessionsMu.Unlock()
-
-			for _, sess := range expired {
-				sess.close()
-			}
-		}
-	}
-}
-
-type replyInput struct {
-	client *Client
-}
-
-func (r replyInput) Name() string {
-	return r.client.name + "-replies"
-}
-
-func (r replyInput) Close() error {
-	return r.client.Close()
-}
-
-func (r replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
-	if !r.client.bidirectional {
-		return fmt.Errorf("udp client %q: ReplyInput requires Bidirectional: true", r.client.name)
-	}
-	if emit == nil {
-		return fmt.Errorf("udp client %q: emit function must not be nil", r.client.name)
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-r.client.done:
-			return nil
-		case pkt := <-r.client.replies:
-			if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
-				r.client.logger.Error("udp client reply emit error", "module", r.client.name, "err", err)
-			}
 		}
 	}
 }

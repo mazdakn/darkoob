@@ -10,27 +10,22 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/internal/session"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-const (
-	defaultReplyBufferSize = 256
-	defaultDialTimeout     = 5 * time.Second
-	defaultSessionTimeout  = 60 * time.Second
-	defaultMaxSessions     = 512
-)
+const defaultDialTimeout = 5 * time.Second
 
 // UnlimitedSessions disables the concurrent bidirectional session cap in
 // ClientConfig.MaxSessions. Leaving MaxSessions at its zero value applies the
 // safe default cap (512).
-const UnlimitedSessions = -1
+const UnlimitedSessions = session.Unlimited
 
 // ClientConfig configures a TCP Client. Zero values apply safe defaults.
 type ClientConfig struct {
@@ -50,51 +45,18 @@ type ClientConfig struct {
 // Validate checks c for invalid field values without resolving DNS or opening
 // sockets.
 func (c ClientConfig) Validate() error {
-	if c.RemoteAddr == "" && !c.UsePacketDst {
-		return fmt.Errorf("tcp client requires RemoteAddr or UsePacketDst")
-	}
-	if c.RemoteAddr != "" {
-		if err := netutil.ValidateHostPort(c.RemoteAddr, false, false); err != nil {
-			return fmt.Errorf("tcp client remote: %w", err)
-		}
+	if err := session.ValidateClientConfig("tcp client", c.RemoteAddr, c.UsePacketDst, c.SessionTimeout, c.MaxSessions, c.ReadBufferSize, c.ReplyBufferSize); err != nil {
+		return err
 	}
 	if c.DialTimeout < 0 {
 		return fmt.Errorf("dial timeout must be positive, got %v", c.DialTimeout)
 	}
-	if c.SessionTimeout < 0 {
-		return fmt.Errorf("session timeout must be positive, got %v", c.SessionTimeout)
-	}
-	if c.MaxSessions < UnlimitedSessions {
-		return fmt.Errorf("max sessions must be >= %d, got %d", UnlimitedSessions, c.MaxSessions)
-	}
-	if c.ReadBufferSize < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
-	}
-	if c.ReplyBufferSize < 0 {
-		return fmt.Errorf("reply buffer size must be positive, got %d", c.ReplyBufferSize)
-	}
 	return nil
 }
 
-type tcpSession struct {
-	clientAddr netip.AddrPort
-	targetAddr netip.AddrPort
-	conn       *net.TCPConn
-	writeMu    sync.Mutex
-	lastActive atomic.Int64 // monotonic ns since Client.epoch
-	closed     chan struct{}
-	closeOnce  sync.Once
-}
-
-func (s *tcpSession) touch(epoch time.Time) {
-	s.lastActive.Store(int64(time.Since(epoch)))
-}
-
-func (s *tcpSession) close() {
-	s.closeOnce.Do(func() {
-		close(s.closed)
-		_ = s.conn.Close()
-	})
+type tcpConn struct {
+	conn    *net.TCPConn
+	writeMu sync.Mutex
 }
 
 // Client is a TCP Output I/O module. In stateless mode it forwards payloads
@@ -108,25 +70,16 @@ type Client struct {
 	bidirectional  bool
 	dialTimeout    time.Duration
 	sessionTimeout time.Duration
-	maxSessions    int
 	readBuf        int
 	flows          *flow.Table
 	logger         *slog.Logger
-	epoch          time.Time
 
 	// One-way mode connections keyed by target AddrPort.
 	oneWayMu    sync.Mutex
 	oneWayConns map[netip.AddrPort]*net.TCPConn
+	closed      bool
 
-	// Bidirectional session state.
-	sessionsMu    sync.Mutex
-	sessions      map[netip.AddrPort]*tcpSession
-	closed        bool
-	reaperStarted bool
-	replies       chan *packet.Packet
-	done          chan struct{}
-	sessionWG     sync.WaitGroup
-
+	sessions  *session.Table[*tcpConn]
 	closeOnce sync.Once
 }
 
@@ -135,8 +88,6 @@ var (
 	_ module.InputPorts     = (*Client)(nil)
 	_ module.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
-	_ module.Input          = replyInput{}
-	_ io.Closer             = replyInput{}
 )
 
 // NewClient creates a TCP Client Output module.
@@ -151,20 +102,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		cfg.DialTimeout = defaultDialTimeout
 	}
 	if cfg.SessionTimeout == 0 {
-		cfg.SessionTimeout = defaultSessionTimeout
-	}
-	maxSessions := cfg.MaxSessions
-	switch maxSessions {
-	case 0:
-		maxSessions = defaultMaxSessions
-	case UnlimitedSessions:
-		maxSessions = 0
+		cfg.SessionTimeout = session.DefaultSessionTimeout
 	}
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
-	}
-	if cfg.ReplyBufferSize == 0 {
-		cfg.ReplyBufferSize = defaultReplyBufferSize
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -189,17 +130,21 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		bidirectional:  cfg.Bidirectional,
 		dialTimeout:    cfg.DialTimeout,
 		sessionTimeout: cfg.SessionTimeout,
-		maxSessions:    maxSessions,
 		readBuf:        cfg.ReadBufferSize,
 		flows:          cfg.Flows,
 		logger:         cfg.Logger,
-		epoch:          time.Now(),
-		done:           make(chan struct{}),
 	}
 
 	if cfg.Bidirectional {
-		c.sessions = make(map[netip.AddrPort]*tcpSession)
-		c.replies = make(chan *packet.Packet, cfg.ReplyBufferSize)
+		c.sessions = session.New[*tcpConn](session.Options{
+			Label:       "tcp client",
+			Name:        cfg.Name,
+			Timeout:     cfg.SessionTimeout,
+			MaxSessions: cfg.MaxSessions,
+			ReplyBuffer: cfg.ReplyBufferSize,
+			MatchTarget: true,
+			Logger:      cfg.Logger,
+		})
 	} else {
 		c.oneWayConns = make(map[netip.AddrPort]*net.TCPConn)
 	}
@@ -218,14 +163,7 @@ func (c *Client) Bidirectional() bool { return c.bidirectional }
 
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
-	remote := "packet_dst"
-	if c.remoteAddr.IsValid() {
-		remote = c.remoteAddr.String()
-	}
-	return "tcp client active", []slog.Attr{
-		slog.String("remote", remote),
-		slog.Bool("bidirectional", c.bidirectional),
-	}
+	return session.ClientStatus("tcp client active", c.remoteAddr, c.bidirectional)
 }
 
 // Write sends pkt.Payload to the resolved upstream TCP address.
@@ -239,7 +177,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 
-	target, err := c.resolveTarget(pkt)
+	target, err := session.ResolveTarget("tcp client", c.name, c.usePacketDst, c.remoteAddr, pkt)
 	if err != nil {
 		return err
 	}
@@ -253,7 +191,19 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.getOrCreateSession(ctx, clientAddr, target)
+	sess, err := c.sessions.GetOrCreate(
+		clientAddr,
+		target,
+		func() (*tcpConn, error) {
+			conn, err := c.dialTCP(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			return &tcpConn{conn: conn}, nil
+		},
+		func(tc *tcpConn) { _ = tc.conn.Close() },
+		c.readUpstreamLoop,
+	)
 	if err != nil {
 		return err
 	}
@@ -270,15 +220,15 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	sess.writeMu.Lock()
-	_ = sess.conn.SetWriteDeadline(time.Now().Add(c.sessionTimeout))
-	_, err = sess.conn.Write(pkt.Payload)
-	sess.writeMu.Unlock()
+	sess.Value.writeMu.Lock()
+	_ = sess.Value.conn.SetWriteDeadline(time.Now().Add(c.sessionTimeout))
+	_, err = sess.Value.conn.Write(pkt.Payload)
+	sess.Value.writeMu.Unlock()
 	if err != nil {
-		c.removeSession(sess)
+		c.sessions.Remove(sess)
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
 	}
-	sess.touch(c.epoch)
+	sess.Touch()
 	return nil
 }
 
@@ -332,29 +282,19 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 // ReplyInput returns a module.Input that emits upstream TCP stream chunks in
 // bidirectional mode.
 func (c *Client) ReplyInput() module.Input {
-	return replyInput{client: c}
+	return session.NewReplyInput("tcp client", c.name, c.sessions, c, c.logger)
 }
 
 // InputPort resolves a named secondary Input endpoint on the client.
 // Supported ports: "reply" (requires bidirectional mode).
 func (c *Client) InputPort(name string) (module.Input, error) {
-	switch name {
-	case "reply":
-		if !c.bidirectional {
-			return nil, fmt.Errorf("tcp client %q: input port %q requires bidirectional mode", c.name, name)
-		}
-		return c.ReplyInput(), nil
-	default:
-		return nil, fmt.Errorf("tcp client %q: unknown input port %q (supported: reply)", c.name, name)
-	}
+	return session.InputPort("tcp client", c.name, c.bidirectional, name, c.ReplyInput())
 }
 
 // Close shuts down all TCP connections and waits for upstream reader
 // goroutines to exit. Safe to call multiple times.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
-		close(c.done)
-
 		if !c.bidirectional {
 			c.oneWayMu.Lock()
 			c.closed = true
@@ -365,161 +305,26 @@ func (c *Client) Close() error {
 			c.oneWayMu.Unlock()
 			return
 		}
-
-		c.sessionsMu.Lock()
-		c.closed = true
-		sessions := make([]*tcpSession, 0, len(c.sessions))
-		for k, s := range c.sessions {
-			sessions = append(sessions, s)
-			delete(c.sessions, k)
-		}
-		c.sessionsMu.Unlock()
-
-		closeSessions(sessions)
-		c.sessionWG.Wait()
+		_ = c.sessions.Close()
 	})
 	return nil
 }
 
-func (c *Client) resolveTarget(pkt *packet.Packet) (netip.AddrPort, error) {
-	if c.usePacketDst && pkt.Dst.IsValid() {
-		return netutil.NormalizeAddrPort(pkt.Dst), nil
-	}
-	if c.remoteAddr.IsValid() {
-		return c.remoteAddr, nil
-	}
-	return netip.AddrPort{}, fmt.Errorf("tcp client %q: no valid destination address", c.name)
-}
-
-func (c *Client) evictExpiredLocked() []*tcpSession {
-	cutoff := int64(time.Since(c.epoch) - c.sessionTimeout)
-	var expired []*tcpSession
-	for addr, sess := range c.sessions {
-		if sess.lastActive.Load() < cutoff {
-			expired = append(expired, sess)
-			delete(c.sessions, addr)
-		}
-	}
-	return expired
-}
-
-func closeSessions(sessions []*tcpSession) {
-	for _, s := range sessions {
-		s.close()
-	}
-}
-
-func (c *Client) ensureSessionCapacityLocked() ([]*tcpSession, error) {
-	if c.maxSessions <= 0 || len(c.sessions) < c.maxSessions {
-		return nil, nil
-	}
-	expired := c.evictExpiredLocked()
-	if len(c.sessions) >= c.maxSessions {
-		return expired, fmt.Errorf("tcp client %q: max sessions limit (%d) reached", c.name, c.maxSessions)
-	}
-	return expired, nil
-}
-
-func (c *Client) getOrCreateSession(ctx context.Context, clientAddr, target netip.AddrPort) (*tcpSession, error) {
-	c.sessionsMu.Lock()
-	if c.closed {
-		c.sessionsMu.Unlock()
-		return nil, net.ErrClosed
-	}
-	if sess, ok := c.sessions[clientAddr]; ok {
-		if sess.targetAddr == target {
-			c.sessionsMu.Unlock()
-			sess.touch(c.epoch)
-			return sess, nil
-		}
-		// Target changed (e.g. dynamic routing): replace old session.
-		delete(c.sessions, clientAddr)
-		c.sessionsMu.Unlock()
-		sess.close()
-	} else {
-		expired, capErr := c.ensureSessionCapacityLocked()
-		c.sessionsMu.Unlock()
-		closeSessions(expired)
-		if capErr != nil {
-			return nil, capErr
-		}
-	}
-
-	conn, err := c.dialTCP(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-
-	sess := &tcpSession{
-		clientAddr: clientAddr,
-		targetAddr: target,
-		conn:       conn,
-		closed:     make(chan struct{}),
-	}
-	sess.touch(c.epoch)
-
-	c.sessionsMu.Lock()
-	if c.closed {
-		c.sessionsMu.Unlock()
-		sess.close()
-		return nil, net.ErrClosed
-	}
-	if existing, ok := c.sessions[clientAddr]; ok && existing.targetAddr == target {
-		c.sessionsMu.Unlock()
-		sess.close()
-		existing.touch(c.epoch)
-		return existing, nil
-	}
-	expired2, capErr := c.ensureSessionCapacityLocked()
-	if capErr != nil {
-		c.sessionsMu.Unlock()
-		sess.close()
-		closeSessions(expired2)
-		return nil, capErr
-	}
-	c.sessions[clientAddr] = sess
-	if !c.reaperStarted {
-		c.reaperStarted = true
-		c.sessionWG.Go(c.reapIdleSessions)
-	}
-	c.sessionWG.Go(func() {
-		defer c.removeSession(sess)
-		c.readUpstreamLoop(sess)
-	})
-	c.sessionsMu.Unlock()
-	closeSessions(expired2)
-
-	return sess, nil
-}
-
-func (c *Client) removeSession(sess *tcpSession) {
-	sess.close()
-	c.sessionsMu.Lock()
-	if cur, ok := c.sessions[sess.clientAddr]; ok && cur == sess {
-		delete(c.sessions, sess.clientAddr)
-	}
-	c.sessionsMu.Unlock()
-}
-
-func (c *Client) readUpstreamLoop(sess *tcpSession) {
+func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 	buf := make([]byte, c.readBuf)
 	for {
-		_ = sess.conn.SetReadDeadline(time.Now().Add(c.sessionTimeout))
-		n, err := sess.conn.Read(buf)
+		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(c.sessionTimeout))
+		n, err := sess.Value.conn.Read(buf)
 		if n > 0 {
-			sess.touch(c.epoch)
+			sess.Touch()
 			pkt := &packet.Packet{
-				Src:     sess.targetAddr,
-				Dst:     sess.clientAddr,
+				Src:     sess.Target,
+				Dst:     sess.Key,
 				Proto:   proto.TCP,
 				Payload: bytes.Clone(buf[:n]),
 				Size:    uint32(n),
 			}
-			select {
-			case c.replies <- pkt:
-			case <-sess.closed:
-				return
-			case <-c.done:
+			if !c.sessions.EmitReply(sess, pkt) {
 				return
 			}
 		}
@@ -528,69 +333,21 @@ func (c *Client) readUpstreamLoop(sess *tcpSession) {
 				return
 			}
 			select {
-			case <-sess.closed:
+			case <-sess.Closed():
 				return
-			case <-c.done:
+			case <-c.sessions.Done():
 				return
 			default:
 			}
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
-				if time.Since(c.epoch)-time.Duration(sess.lastActive.Load()) < c.sessionTimeout {
+				if sess.IdleFor() < c.sessionTimeout {
 					continue
 				}
 				return
 			}
-			c.logger.Debug("tcp client upstream read error", "module", c.name, "client", sess.clientAddr, "err", err)
+			c.logger.Debug("tcp client upstream read error", "module", c.name, "client", sess.Key, "err", err)
 			return
-		}
-	}
-}
-
-func (c *Client) reapIdleSessions() {
-	interval := max(c.sessionTimeout/2, 20*time.Millisecond)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.done:
-			return
-		case <-ticker.C:
-			c.sessionsMu.Lock()
-			expired := c.evictExpiredLocked()
-			c.sessionsMu.Unlock()
-			closeSessions(expired)
-		}
-	}
-}
-
-type replyInput struct {
-	client *Client
-}
-
-func (r replyInput) Name() string { return r.client.name + "-replies" }
-
-func (r replyInput) Close() error { return r.client.Close() }
-
-func (r replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
-	if !r.client.bidirectional {
-		return fmt.Errorf("tcp client %q: ReplyInput requires Bidirectional: true", r.client.name)
-	}
-	if emit == nil {
-		return fmt.Errorf("tcp client %q: emit function must not be nil", r.client.name)
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-r.client.done:
-			return nil
-		case pkt := <-r.client.replies:
-			if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
-				r.client.logger.Error("tcp client reply emit error", "module", r.client.name, "err", err)
-			}
 		}
 	}
 }
