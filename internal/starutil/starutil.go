@@ -9,6 +9,8 @@ import (
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
+
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const (
@@ -29,6 +31,12 @@ func FileOptions() *syntax.FileOptions {
 	}
 }
 
+// Integer is the type constraint for integer targets accepted by UnpackBounded.
+type Integer interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 |
+		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
+}
+
 // UnpackInt64 converts a Starlark int to int64, rejecting non-ints and overflows.
 func UnpackInt64(name string, v starlark.Value) (int64, error) {
 	iv, ok := v.(starlark.Int)
@@ -42,40 +50,48 @@ func UnpackInt64(name string, v starlark.Value) (int64, error) {
 	return n, nil
 }
 
-// UnpackInt converts a Starlark int to a Go int, rejecting non-ints and overflows.
-func UnpackInt(name string, v starlark.Value) (int, error) {
+// UnpackBounded converts a Starlark int to T and verifies minVal <= n <= maxVal.
+func UnpackBounded[T Integer](name string, v starlark.Value, minVal, maxVal int64) (T, error) {
 	n, err := UnpackInt64(name, v)
 	if err != nil {
 		return 0, err
 	}
-	if n < math.MinInt || n > math.MaxInt {
-		return 0, fmt.Errorf("%s integer overflow: %s", name, v.String())
+	if n < minVal || n > maxVal {
+		return 0, fmt.Errorf("%s value %d out of range [%d, %d]", name, n, minVal, maxVal)
 	}
-	return int(n), nil
+	return T(n), nil
+}
+
+// UnpackInt converts a Starlark int to a Go int, rejecting non-ints and overflows.
+func UnpackInt(name string, v starlark.Value) (int, error) {
+	return UnpackBounded[int](name, v, math.MinInt, math.MaxInt)
 }
 
 // UnpackUint16 converts a Starlark int to uint16, validating [0, 65535].
 func UnpackUint16(name string, v starlark.Value) (uint16, error) {
-	n, err := UnpackInt64(name, v)
-	if err != nil {
-		return 0, err
-	}
-	if n < 0 || n > math.MaxUint16 {
-		return 0, fmt.Errorf("%s value %d out of range [0, 65535]", name, n)
-	}
-	return uint16(n), nil
+	return UnpackBounded[uint16](name, v, 0, math.MaxUint16)
 }
 
 // UnpackUint32 converts a Starlark int to uint32, validating [0, MaxUint32].
 func UnpackUint32(name string, v starlark.Value) (uint32, error) {
-	n, err := UnpackInt64(name, v)
-	if err != nil {
-		return 0, err
+	return UnpackBounded[uint32](name, v, 0, math.MaxUint32)
+}
+
+// UnpackProto converts a Starlark protocol name string ("tcp", "udp", ...) or
+// integer [0, 255] into a proto.Proto.
+func UnpackProto(name string, v starlark.Value) (proto.Proto, error) {
+	switch x := v.(type) {
+	case starlark.String:
+		p, err := proto.Parse(string(x))
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", name, err)
+		}
+		return p, nil
+	case starlark.Int:
+		return UnpackBounded[proto.Proto](name, x, 0, math.MaxUint8)
+	default:
+		return 0, fmt.Errorf("%s must be a protocol name or int, got %s", name, v.Type())
 	}
-	if n < 0 || n > math.MaxUint32 {
-		return 0, fmt.Errorf("%s value %d out of uint32 range", name, n)
-	}
-	return uint32(n), nil
 }
 
 // ToGo converts a Starlark value into plain Go types (nil, bool, int, float64,

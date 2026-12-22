@@ -24,29 +24,33 @@ type Options struct {
 	Logger   *slog.Logger
 }
 
+func compileHook(opts Options, defaultName, defaultEntry string, predeclared starlark.StringDict) (*starutil.Script, error) {
+	if opts.Name == "" {
+		opts.Name = defaultName
+	}
+	if opts.Entry == "" {
+		opts.Entry = defaultEntry
+	}
+	return starutil.CompileScript(starutil.ScriptConfig{
+		Name:        opts.Name,
+		Code:        opts.Code,
+		HasCode:     opts.HasCode,
+		File:        opts.File,
+		Entry:       opts.Entry,
+		MaxSteps:    opts.MaxSteps,
+		Logger:      opts.Logger,
+		Predeclared: predeclared,
+	})
+}
+
 // OnCreate compiles a Starlark flow_create hook.
 //
 // Entry defaults to "on_create". Returning ALLOW, True, or None admits the
 // flow; returning DENY or False drops the packet without creating the flow.
 func OnCreate(opts Options) (flow.CreateHook, error) {
-	if opts.Name == "" {
-		opts.Name = "flow:on_create"
-	}
-	if opts.Entry == "" {
-		opts.Entry = "on_create"
-	}
-	script, err := starutil.CompileScript(starutil.ScriptConfig{
-		Name:     opts.Name,
-		Code:     opts.Code,
-		HasCode:  opts.HasCode,
-		File:     opts.File,
-		Entry:    opts.Entry,
-		MaxSteps: opts.MaxSteps,
-		Logger:   opts.Logger,
-		Predeclared: starlark.StringDict{
-			"ALLOW": starutil.Decision{Label: "Allow", Allow: true},
-			"DENY":  starutil.Decision{Label: "Deny", Allow: false},
-		},
+	script, err := compileHook(opts, "flow:on_create", "on_create", starlark.StringDict{
+		"ALLOW": starutil.Decision{Label: "Allow", Allow: true},
+		"DENY":  starutil.Decision{Label: "Deny", Allow: false},
 	})
 	if err != nil {
 		return nil, err
@@ -64,21 +68,7 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 // OnEstablished compiles a Starlark flow_established hook.
 // Entry defaults to "on_established".
 func OnEstablished(opts Options) (flow.EstablishedHook, error) {
-	if opts.Name == "" {
-		opts.Name = "flow:on_established"
-	}
-	if opts.Entry == "" {
-		opts.Entry = "on_established"
-	}
-	script, err := starutil.CompileScript(starutil.ScriptConfig{
-		Name:     opts.Name,
-		Code:     opts.Code,
-		HasCode:  opts.HasCode,
-		File:     opts.File,
-		Entry:    opts.Entry,
-		MaxSteps: opts.MaxSteps,
-		Logger:   opts.Logger,
-	})
+	script, err := compileHook(opts, "flow:on_established", "on_established", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -92,21 +82,7 @@ func OnEstablished(opts Options) (flow.EstablishedHook, error) {
 // OnExpire compiles a Starlark flow_expire hook.
 // Entry defaults to "on_expire".
 func OnExpire(opts Options) (flow.ExpireHook, error) {
-	if opts.Name == "" {
-		opts.Name = "flow:on_expire"
-	}
-	if opts.Entry == "" {
-		opts.Entry = "on_expire"
-	}
-	script, err := starutil.CompileScript(starutil.ScriptConfig{
-		Name:     opts.Name,
-		Code:     opts.Code,
-		HasCode:  opts.HasCode,
-		File:     opts.File,
-		Entry:    opts.Entry,
-		MaxSteps: opts.MaxSteps,
-		Logger:   opts.Logger,
-	})
+	script, err := compileHook(opts, "flow:on_expire", "on_expire", nil)
 	if err != nil {
 		return nil, err
 	}

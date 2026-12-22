@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -267,18 +266,7 @@ func unpackPortList(v starlark.Value) ([]uint16, error) {
 
 func unpackProtoList(v starlark.Value) ([]proto.Proto, error) {
 	return unpackSequence(v, true, "protocol or list of protocols", func(item starlark.Value) (proto.Proto, error) {
-		switch x := item.(type) {
-		case starlark.String:
-			return proto.Parse(string(x))
-		case starlark.Int:
-			n, err := starutil.UnpackInt("proto", x)
-			if err != nil {
-				return 0, err
-			}
-			return proto.Parse(strconv.Itoa(n))
-		default:
-			return 0, fmt.Errorf("expected protocol name or number, got %s", item.Type())
-		}
+		return starutil.UnpackProto("proto", item)
 	})
 }
 
@@ -355,15 +343,25 @@ func optParsedStrings[T any](dst *[]T, parse func(string) (T, error)) starlark.U
 
 func optString(dst *string) starlark.Unpacker { return optParse(dst, unpackString) }
 
-func optStringFlag(dst *string, set *bool) starlark.Unpacker {
+func optFlag[T any](dst *T, set *bool, parse func(starlark.Value) (T, error)) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
-		s, err := unpackString(v)
+		val, err := parse(v)
 		if err != nil {
 			return err
 		}
-		*dst = s
+		*dst = val
 		*set = true
 		return nil
+	})
+}
+
+func optStringFlag(dst *string, set *bool) starlark.Unpacker {
+	return optFlag(dst, set, unpackString)
+}
+
+func optInt64Flag(dst *int64, set *bool) starlark.Unpacker {
+	return optFlag(dst, set, func(v starlark.Value) (int64, error) {
+		return starutil.UnpackInt64("value", v)
 	})
 }
 
@@ -376,64 +374,31 @@ func optBytes(dst *[]byte) starlark.Unpacker {
 
 func optEndpoint(dst **endpointHandle) starlark.Unpacker { return optParse(dst, unpackEndpoint) }
 
-func optInt(dst *int, minVal, zeroVal int) starlark.Unpacker {
-	return optUnpacker(func(v starlark.Value) error {
-		n, err := starutil.UnpackInt("value", v)
-		if err != nil {
-			return err
-		}
-		if n < minVal {
-			return fmt.Errorf("must be >= %d, got %d", minVal, n)
-		}
-		if n == 0 && zeroVal != 0 {
-			*dst = zeroVal
-		} else {
-			*dst = n
-		}
-		return nil
+func optBounded[T starutil.Integer](dst *T, minVal, maxVal int64) starlark.Unpacker {
+	return optParse(dst, func(v starlark.Value) (T, error) {
+		return starutil.UnpackBounded[T]("value", v, minVal, maxVal)
 	})
 }
 
-func optPosInt(dst *int) starlark.Unpacker                  { return optInt(dst, 1, 0) }
-func optNonNegInt(dst *int) starlark.Unpacker               { return optInt(dst, 0, 0) }
-func optLimitInt(dst *int, unlimited int) starlark.Unpacker { return optInt(dst, 0, unlimited) }
-
+func optPosInt(dst *int) starlark.Unpacker       { return optBounded(dst, 1, math.MaxInt) }
+func optNonNegInt(dst *int) starlark.Unpacker    { return optBounded(dst, 0, math.MaxInt) }
+func optPosUint16(dst *uint16) starlark.Unpacker { return optBounded(dst, 1, math.MaxUint16) }
+func optPosUint32(dst *uint32) starlark.Unpacker { return optBounded(dst, 1, math.MaxUint32) }
 func optUint64(dst *uint64, minVal int64) starlark.Unpacker {
-	return optUnpacker(func(v starlark.Value) error {
-		n, err := starutil.UnpackInt64("value", v)
-		if err != nil {
-			return err
-		}
-		if n < minVal {
-			return fmt.Errorf("must be >= %d, got %d", minVal, n)
-		}
-		*dst = uint64(n)
-		return nil
-	})
+	return optBounded(dst, minVal, math.MaxInt64)
 }
 
-func optPosUint16(dst *uint16) starlark.Unpacker {
+func optLimitInt(dst *int, unlimited int) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
-		n, err := starutil.UnpackUint16("port", v)
+		n, err := starutil.UnpackBounded[int]("value", v, 0, math.MaxInt)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("must be in [1, 65535], got 0")
+			*dst = unlimited
+		} else {
+			*dst = n
 		}
-		*dst = n
-		return nil
-	})
-}
-
-func optInt64Flag(dst *int64, set *bool) starlark.Unpacker {
-	return optUnpacker(func(v starlark.Value) error {
-		n, err := starutil.UnpackInt64("value", v)
-		if err != nil {
-			return err
-		}
-		*dst = n
-		*set = true
 		return nil
 	})
 }

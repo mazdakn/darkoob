@@ -133,6 +133,36 @@ func TestUnpackInts(t *testing.T) {
 			t.Errorf("expected error for UnpackUint32(%v)", bad)
 		}
 	}
+	if got, err := starutil.UnpackBounded[uint16]("p", starlark.MakeInt(80), 1, 65535); err != nil || got != 80 {
+		t.Fatalf("UnpackBounded(80) = (%d, %v)", got, err)
+	}
+	if _, err := starutil.UnpackBounded[uint16]("p", starlark.MakeInt(0), 1, 65535); err == nil {
+		t.Fatal("expected lower-bound error for UnpackBounded(0)")
+	}
+}
+
+func TestUnpackProtoAndCompileScriptValidation(t *testing.T) {
+	if got, err := starutil.UnpackProto("proto", starlark.String("tcp")); err != nil || got != proto.TCP {
+		t.Fatalf("UnpackProto(tcp) = (%v, %v)", got, err)
+	}
+	if got, err := starutil.UnpackProto("proto", starlark.MakeInt(17)); err != nil || got != proto.UDP {
+		t.Fatalf("UnpackProto(17) = (%v, %v)", got, err)
+	}
+	for _, bad := range []starlark.Value{starlark.String("bogus"), starlark.MakeInt(-1), starlark.MakeInt(256), starlark.Bool(true)} {
+		if _, err := starutil.UnpackProto("proto", bad); err == nil {
+			t.Errorf("expected error for UnpackProto(%v)", bad)
+		}
+	}
+
+	if _, err := starutil.CompileScript(starutil.ScriptConfig{Entry: "fn", HasCode: true, Code: ""}); err == nil || !strings.Contains(err.Error(), "code must not be empty") {
+		t.Fatalf("expected empty code error, got %v", err)
+	}
+	if _, err := starutil.CompileScript(starutil.ScriptConfig{Entry: "fn", Code: "def fn(x): pass", File: "a.star"}); err == nil || !strings.Contains(err.Error(), "either code or file") {
+		t.Fatalf("expected code+file conflict error, got %v", err)
+	}
+	if _, err := starutil.CompileScript(starutil.ScriptConfig{Entry: "fn"}); err == nil || !strings.Contains(err.Error(), "either code or file") {
+		t.Fatalf("expected missing code/file error, got %v", err)
+	}
 }
 
 func TestTupleAttrAndDecision(t *testing.T) {

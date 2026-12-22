@@ -179,23 +179,15 @@ type scriptSpec struct {
 	maxSteps uint64
 }
 
-func (e *scriptEnv) finalizeScriptSpec(sc *scriptSpec) error {
-	if sc.hasCode && sc.code == "" {
-		return fmt.Errorf("code must not be empty")
+func (e *scriptEnv) resolveScriptFile(sc *scriptSpec) error {
+	if !sc.hasFile {
+		return nil
 	}
-	if sc.hasFile {
-		resolved, err := e.resolveSandboxedPath(sc.file)
-		if err != nil {
-			return err
-		}
-		sc.file = resolved
+	resolved, err := e.resolveSandboxedPath(sc.file)
+	if err != nil {
+		return err
 	}
-	if sc.hasCode && sc.hasFile {
-		return fmt.Errorf("specify either code or file, not both")
-	}
-	if !sc.hasCode && !sc.hasFile {
-		return fmt.Errorf("either code or file is required")
-	}
+	sc.file = resolved
 	return nil
 }
 
@@ -261,8 +253,7 @@ func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]scriptSpec, error) {
 	return unpackSequence(v, true, "script string, dict, or list", func(item starlark.Value) (scriptSpec, error) {
 		switch x := item.(type) {
 		case starlark.String:
-			sc := scriptSpec{code: string(x), hasCode: true}
-			return sc, e.finalizeScriptSpec(&sc)
+			return scriptSpec{code: string(x), hasCode: true}, nil
 		case *starlark.Dict:
 			var sc scriptSpec
 			for _, kv := range x.Items() {
@@ -289,7 +280,7 @@ func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]scriptSpec, error) {
 					return sc, fmt.Errorf("%s: %w", k, err)
 				}
 			}
-			return sc, e.finalizeScriptSpec(&sc)
+			return sc, e.resolveScriptFile(&sc)
 		default:
 			return scriptSpec{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
 		}
@@ -417,17 +408,7 @@ func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args s
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"path", &cfg.Path,
-		"snaplen?", optUnpacker(func(v starlark.Value) error {
-			n, err := starutil.UnpackUint32("snaplen", v)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return fmt.Errorf("snaplen must be positive, got 0")
-			}
-			cfg.SnapLen = n
-			return nil
-		}),
+		"snaplen?", optPosUint32(&cfg.SnapLen),
 		"link_type?", optParse(&cfg.LinkType, unpackPCAPLinkType),
 		"sync?", &cfg.Sync,
 		"max_packets?", optNonNegInt(&cfg.MaxPackets),
@@ -591,12 +572,13 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 	); err != nil {
 		return nil, err
 	}
-	if err := e.finalizeScriptSpec(&sc); err != nil {
+	if err := e.resolveScriptFile(&sc); err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
 	tx, err := starlarktx.New(starlarktx.Config{
 		Name:     name,
 		Code:     sc.code,
+		HasCode:  sc.hasCode,
 		File:     sc.file,
 		Entry:    sc.entry,
 		MaxSteps: sc.maxSteps,

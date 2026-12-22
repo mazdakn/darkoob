@@ -27,10 +27,7 @@ import (
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
-const (
-	defaultMaxSteps uint64 = 1_000_000
-	maxAllowedSteps uint64 = 10_000_000
-)
+const defaultMaxSteps uint64 = 1_000_000
 
 // LoadConfig configures Starlark pipeline loading. Zero values apply safe defaults.
 type LoadConfig struct {
@@ -224,8 +221,8 @@ type chainDef struct {
 func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	maxSteps := defaultMaxSteps
 	if cfg.MaxSteps > 0 {
-		if cfg.MaxSteps > maxAllowedSteps {
-			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, maxAllowedSteps, cfg.MaxSteps)
+		if cfg.MaxSteps > starutil.MaxAllowedSteps {
+			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, starutil.MaxAllowedSteps, cfg.MaxSteps)
 		}
 		maxSteps = cfg.MaxSteps
 	}

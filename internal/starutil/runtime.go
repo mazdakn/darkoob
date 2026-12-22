@@ -110,6 +110,9 @@ func CompileScript(cfg ScriptConfig) (*Script, error) {
 	if !hasCode && cfg.File == "" {
 		return nil, fmt.Errorf("starlark %q: either code or file is required", cfg.Name)
 	}
+	if hasCode && cfg.Code == "" {
+		return nil, fmt.Errorf("starlark %q: code must not be empty", cfg.Name)
+	}
 
 	filename := cfg.Name + ".star"
 	var src any = cfg.Code

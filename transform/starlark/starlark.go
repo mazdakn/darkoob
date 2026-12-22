@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/netip"
 
 	"go.starlark.net/starlark"
@@ -16,7 +15,6 @@ import (
 	"github.com/mazdakn/darkoob/internal/starutil"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const defaultEntry = "transform"
@@ -25,6 +23,7 @@ const defaultEntry = "transform"
 type Config struct {
 	Name     string
 	Code     string
+	HasCode  bool
 	File     string
 	Entry    string
 	MaxSteps uint64
@@ -43,25 +42,14 @@ var _ module.Transformer = (*Transformer)(nil)
 // New compiles the configured Starlark script and returns a ready-to-use
 // Transformer.
 func New(cfg Config) (*Transformer, error) {
-	if cfg.Name == "" {
-		cfg.Name = "starlark"
-	}
 	if cfg.Entry == "" {
 		cfg.Entry = defaultEntry
-	}
-	if cfg.MaxSteps == 0 {
-		cfg.MaxSteps = starutil.DefaultMaxSteps
-	} else if cfg.MaxSteps > starutil.MaxAllowedSteps {
-		return nil, fmt.Errorf("starlark transform max_steps must be in [1, %d], got %d", starutil.MaxAllowedSteps, cfg.MaxSteps)
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
 	}
 
 	script, err := starutil.CompileScript(starutil.ScriptConfig{
 		Name:     cfg.Name,
 		Code:     cfg.Code,
-		HasCode:  cfg.Code != "",
+		HasCode:  cfg.HasCode,
 		File:     cfg.File,
 		Entry:    cfg.Entry,
 		MaxSteps: cfg.MaxSteps,
@@ -76,7 +64,7 @@ func New(cfg Config) (*Transformer, error) {
 	}
 
 	return &Transformer{
-		name:   cfg.Name,
+		name:   script.Name(),
 		script: script,
 	}, nil
 }
@@ -215,7 +203,7 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "proto":
-		pr, err := parseProto(name, val)
+		pr, err := starutil.UnpackProto("packet."+name, val)
 		if err != nil {
 			return err
 		}
@@ -320,22 +308,4 @@ func setPort(dst *netip.AddrPort, field string, val starlark.Value) error {
 	}
 	*dst = netip.AddrPortFrom(dst.Addr(), port)
 	return nil
-}
-
-func parseProto(field string, val starlark.Value) (proto.Proto, error) {
-	if s, ok := val.(starlark.String); ok {
-		pr, err := proto.Parse(string(s))
-		if err != nil {
-			return 0, fmt.Errorf("packet.%s: %w", field, err)
-		}
-		return pr, nil
-	}
-	n, err := starutil.UnpackInt64("packet."+field, val)
-	if err != nil {
-		return 0, err
-	}
-	if n < 0 || n > math.MaxUint8 {
-		return 0, fmt.Errorf("packet.%s: value %d out of range [0, 255]", field, n)
-	}
-	return proto.Proto(n), nil
 }
