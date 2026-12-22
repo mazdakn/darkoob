@@ -80,8 +80,9 @@ type Capture struct {
 }
 
 var (
-	_ module.Input = (*Capture)(nil)
-	_ io.Closer    = (*Capture)(nil)
+	_ module.Input          = (*Capture)(nil)
+	_ module.StatusReporter = (*Capture)(nil)
+	_ io.Closer             = (*Capture)(nil)
 )
 
 // New opens and binds a Linux AF_PACKET SOCK_DGRAM socket (or adopts an

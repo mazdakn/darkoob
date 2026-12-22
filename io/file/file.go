@@ -64,8 +64,9 @@ type Writer struct {
 }
 
 var (
-	_ module.Output = (*Writer)(nil)
-	_ io.Closer     = (*Writer)(nil)
+	_ module.Output         = (*Writer)(nil)
+	_ module.StatusReporter = (*Writer)(nil)
+	_ io.Closer             = (*Writer)(nil)
 )
 
 // New creates a file Writer. When neither Path nor Writer is provided,

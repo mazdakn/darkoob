@@ -9,6 +9,7 @@
 package udp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -205,14 +206,12 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 		}
 
 		src := netutil.NormalizeAddrPort(clientAddr)
-		payload := make([]byte, n)
-		copy(payload, buf[:n])
 
 		pkt := &packet.Packet{
 			Src:     src,
 			Dst:     s.localAddr,
 			Proto:   proto.UDP,
-			Payload: payload,
+			Payload: bytes.Clone(buf[:n]),
 			Size:    uint32(n),
 		}
 

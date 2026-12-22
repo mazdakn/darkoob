@@ -72,44 +72,39 @@ func SynthesizeRawUDP(src, dst netip.AddrPort, payload []byte) ([]byte, error) {
 
 // IPv4Checksum computes the RFC 1071 one's-complement header checksum.
 func IPv4Checksum(hdr []byte) uint16 {
-	var sum uint32
-	for i := 0; i+1 < len(hdr); i += 2 {
-		sum += uint32(binary.BigEndian.Uint16(hdr[i : i+2]))
-	}
-	if len(hdr)%2 == 1 {
-		sum += uint32(hdr[len(hdr)-1]) << 8
-	}
-	for sum > 0xffff {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-	return ^uint16(sum)
+	return foldChecksum(checksumAdd(0, hdr))
 }
 
 func ipv6UDPChecksum(src, dst, udp []byte) uint16 {
 	var sum uint32
-	addBytes := func(b []byte) {
-		for i := 0; i+1 < len(b); i += 2 {
-			sum += uint32(binary.BigEndian.Uint16(b[i : i+2]))
-		}
-		if len(b)%2 == 1 {
-			sum += uint32(b[len(b)-1]) << 8
-		}
-	}
-
-	addBytes(src)
-	addBytes(dst)
+	sum = checksumAdd(sum, src)
+	sum = checksumAdd(sum, dst)
 	// Pseudo-header upper-layer length (32-bit) + next header (UDP=17).
 	sum += uint32(len(udp)) >> 16
 	sum += uint32(len(udp)) & 0xffff
 	sum += uint32(proto.UDP)
-	addBytes(udp)
+	sum = checksumAdd(sum, udp)
 
-	for sum > 0xffff {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-	csum := ^uint16(sum)
+	csum := foldChecksum(sum)
 	if csum == 0 {
 		return 0xffff
 	}
 	return csum
+}
+
+func checksumAdd(sum uint32, b []byte) uint32 {
+	for i := 0; i+1 < len(b); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(b[i : i+2]))
+	}
+	if len(b)%2 == 1 {
+		sum += uint32(b[len(b)-1]) << 8
+	}
+	return sum
+}
+
+func foldChecksum(sum uint32) uint16 {
+	for sum > 0xffff {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
 }

@@ -158,14 +158,13 @@ func parseMagic(b []byte) (binary.ByteOrder, bool, error) {
 		return binary.LittleEndian, false, nil
 	case pcapMagicNanosec:
 		return binary.LittleEndian, true, nil
-	}
-	switch binary.BigEndian.Uint32(b) {
-	case pcapMagicMicrosec:
+	case 0xd4c3b2a1:
 		return binary.BigEndian, false, nil
-	case pcapMagicNanosec:
+	case 0x4d3cb2a1:
 		return binary.BigEndian, true, nil
+	default:
+		return nil, false, fmt.Errorf("unsupported pcap magic %x", b)
 	}
-	return nil, false, fmt.Errorf("unsupported pcap magic %x", b)
 }
 
 // Name returns the module name.

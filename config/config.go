@@ -127,18 +127,32 @@ func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error
 	return data, absPath, cfg, nil
 }
 
+type lazyLogOp struct {
+	attrs []slog.Attr
+	group string
+}
+
 // lazyLogHandler delegates to slog.DiscardHandler during static eval/Validate
 // and switches atomically to the resolved runtime logger in env.build(), so
 // Starlark hooks and transforms are compiled only once.
 type lazyLogHandler struct {
-	target atomic.Pointer[slog.Handler]
+	target *atomic.Pointer[slog.Handler]
+	ops    []lazyLogOp
 }
 
 func (h *lazyLogHandler) current() slog.Handler {
+	base := slog.DiscardHandler
 	if p := h.target.Load(); p != nil {
-		return *p
+		base = *p
 	}
-	return slog.DiscardHandler
+	for _, op := range h.ops {
+		if op.group != "" {
+			base = base.WithGroup(op.group)
+		} else {
+			base = base.WithAttrs(op.attrs)
+		}
+	}
+	return base
 }
 
 func (h *lazyLogHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
@@ -148,10 +162,15 @@ func (h *lazyLogHandler) Handle(ctx context.Context, r slog.Record) error {
 	return h.current().Handle(ctx, r)
 }
 func (h *lazyLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return h.current().WithAttrs(attrs)
+	ops := append(slices.Clone(h.ops), lazyLogOp{attrs: slices.Clone(attrs)})
+	return &lazyLogHandler{target: h.target, ops: ops}
 }
 func (h *lazyLogHandler) WithGroup(name string) slog.Handler {
-	return h.current().WithGroup(name)
+	if name == "" {
+		return h
+	}
+	ops := append(slices.Clone(h.ops), lazyLogOp{group: name})
+	return &lazyLogHandler{target: h.target, ops: ops}
 }
 
 type loadCacheEntry struct {
@@ -163,7 +182,7 @@ type scriptEnv struct {
 	vars          map[string]string
 	loadDir       string
 	cache         map[string]*loadCacheEntry
-	logHandler    lazyLogHandler
+	logTarget     atomic.Pointer[slog.Handler]
 	runtimeLogger *slog.Logger
 
 	defaultBufSize int
@@ -237,7 +256,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 		fanOutDefs: make(map[string]*fanOutDef),
 		chainDefs:  make(map[string]*chainDef),
 	}
-	env.runtimeLogger = slog.New(&env.logHandler)
+	env.runtimeLogger = slog.New(&lazyLogHandler{target: &env.logTarget})
 
 	if cfg.LoadDir != "" && filename != "" {
 		entryPath := filename
@@ -609,7 +628,7 @@ func (e *scriptEnv) build() (*Result, error) {
 		return nil, err
 	}
 	h := logger.Handler()
-	e.logHandler.target.Store(&h)
+	e.logTarget.Store(&h)
 
 	bs := &buildState{
 		env:        e,

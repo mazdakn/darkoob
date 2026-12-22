@@ -187,7 +187,8 @@ func FormatPrometheus(metrics []module.Metric) string {
 	return b.String()
 }
 
+var labelValueEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
+
 func escapeLabelValue(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
-	return r.Replace(v)
+	return labelValueEscaper.Replace(v)
 }

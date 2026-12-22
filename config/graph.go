@@ -179,7 +179,8 @@ func (e *scriptEnv) chainLabel(name string) string {
 	return fmt.Sprintf("chain: %s [%s]", name, strings.Join(names, " -> "))
 }
 
+var mermaidEscaper = strings.NewReplacer(`"`, `'`, "\n", " ")
+
 func escapeMermaid(s string) string {
-	r := strings.NewReplacer(`"`, `'`, "\n", " ")
-	return r.Replace(s)
+	return mermaidEscaper.Replace(s)
 }

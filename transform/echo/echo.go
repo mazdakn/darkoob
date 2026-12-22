@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
@@ -68,7 +69,12 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 		buf := make([]byte, len(e.prefix)+len(pkt.Payload))
 		copy(buf, e.prefix)
 		copy(buf[len(e.prefix):], pkt.Payload)
-		pkt.SetPayload(buf)
+		pkt.Payload = buf
+		size := int64(len(buf))
+		if pkt.Size > 0 {
+			size = max(int64(pkt.Size)+int64(len(e.prefix)), size)
+		}
+		pkt.Size = uint32(min(size, math.MaxUint32))
 	}
 
 	return pkt, module.Continue, nil

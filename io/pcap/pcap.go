@@ -97,8 +97,9 @@ type Writer struct {
 }
 
 var (
-	_ module.Output = (*Writer)(nil)
-	_ io.Closer     = (*Writer)(nil)
+	_ module.Output         = (*Writer)(nil)
+	_ module.StatusReporter = (*Writer)(nil)
+	_ io.Closer             = (*Writer)(nil)
 )
 
 // New creates a pcap Writer, opens the target file when Path is used, and
