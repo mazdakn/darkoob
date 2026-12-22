@@ -93,7 +93,7 @@ chain("forward", input = edge, transforms = [flt], output = up)
 chain("reverse", input = up.reply, output = edge.reply)
 ```
 
-Run a Starlark pipeline with optional `--var` overrides (see [`examples/`](examples/README.md) for ready-to-use recipes):
+Run a Starlark pipeline with optional `--var` overrides (see [`docs/reference.md`](docs/reference.md) for the full DSL/module reference and [`examples/`](examples/README.md) for ready-to-use recipes):
 
 ```sh
 ./bin/darkoob validate examples/udp_proxy_tap.star
@@ -155,18 +155,18 @@ Flags (`darkoob proxy`):
 | `module` | Core `Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
-| [`transform/filter`](transform/filter/README.md) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
-| [`transform/inspect`](transform/inspect/README.md) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
-| [`transform/echo`](transform/echo/README.md) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| [`transform/starlark`](transform/starlark/README.md) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
-| [`io/afpacket`](io/afpacket/README.md) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
-| [`io/file`](io/file/README.md) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
-| [`io/pcap`](io/pcap/README.md) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
-| [`io/pktgen`](io/pktgen/README.md) | Synthetic random TCP/UDP packet generator `Input` (`io.pktgen`) and deterministic unit-test packet source |
-| [`io/tun`](io/tun/README.md) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
-| [`io/tcp`](io/tcp/README.md) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
-| [`io/udp`](io/udp/README.md) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
-| [`io/wireguard`](io/wireguard/README.md) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
+| [`transform/filter`](docs/reference.md#transformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
+| [`transform/inspect`](docs/reference.md#transforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
+| [`transform/echo`](docs/reference.md#transformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
+| [`transform/starlark`](docs/reference.md#transformstarlark) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
+| [`io/afpacket`](docs/reference.md#ioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
+| [`io/file`](docs/reference.md#iofile) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
+| [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
+| [`io/pktgen`](docs/reference.md#iopktgen) | Synthetic random TCP/UDP packet generator `Input` (`io.pktgen`) and deterministic unit-test packet source |
+| [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
+| [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
+| [`io/udp`](docs/reference.md#ioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
+| [`io/wireguard`](docs/reference.md#iowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
 | `cmd/darkoob` | CLI binary (`run`, `proxy`, `echo`, `cat`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 
