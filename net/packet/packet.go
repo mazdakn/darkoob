@@ -46,6 +46,12 @@ type Packet struct {
 	// session identifiers, or module-specific tags).
 	Meta map[string]any
 
+	// Decoded L3/L4 wire headers when available (e.g. from io/afpacket,
+	// io/tun, io/wireguard, or io/pcap_reader). Nil for L4 socket inputs.
+	IP   *IPHeader
+	TCP  *TCPHeader
+	ICMP *ICMPHeader
+
 	// Flow points to the bidirectional pipeline flow/session associated with
 	// this packet when Engine flow tracking is enabled (nil when untracked).
 	// Cloned packets intentionally share the same *flow.Flow pointer.
@@ -127,6 +133,18 @@ func (p *Packet) Clone() *Packet {
 	cp := *p
 	cp.Payload = bytes.Clone(p.Payload)
 	cp.Meta = clone.Map(p.Meta)
+	if p.IP != nil {
+		ip := *p.IP
+		cp.IP = &ip
+	}
+	if p.TCP != nil {
+		tcp := *p.TCP
+		cp.TCP = &tcp
+	}
+	if p.ICMP != nil {
+		icmp := *p.ICMP
+		cp.ICMP = &icmp
+	}
 	return &cp
 }
 

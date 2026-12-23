@@ -739,6 +739,98 @@ func TestMetaAndFlowMetaMatch(t *testing.T) {
 	}
 }
 
+func TestRuleMatchDecodedHeaders(t *testing.T) {
+	// TCP flags: SYN-only (syn and not ack), XMAS, NULL scan, OR list, nil TCP.
+	synOnly := mustNew(RuleConfig{
+		Protos:      []proto.Proto{proto.TCP},
+		TCPFlags:    []packet.TCPFlags{packet.TCPFlagSYN},
+		NotTCPFlags: []packet.TCPFlags{packet.TCPFlagACK},
+	})
+	nullScan := mustNew(RuleConfig{
+		Protos:   []proto.Proto{proto.TCP},
+		TCPFlags: []packet.TCPFlags{0},
+	})
+	finOrRst := mustNew(RuleConfig{
+		TCPFlags: []packet.TCPFlags{packet.TCPFlagFIN, packet.TCPFlagRST},
+	})
+	notSyn := mustNew(RuleConfig{
+		NotTCPFlags: []packet.TCPFlags{packet.TCPFlagSYN},
+	})
+
+	tcpSyn := makePkt(proto.TCP, "10.0.0.1:1234", "10.0.0.2:443")
+	tcpSyn.TCP = &packet.TCPHeader{Flags: packet.TCPFlagSYN}
+	tcpSynAck := makePkt(proto.TCP, "10.0.0.2:443", "10.0.0.1:1234")
+	tcpSynAck.TCP = &packet.TCPHeader{Flags: packet.TCPFlagSYN | packet.TCPFlagACK}
+	tcpNull := makePkt(proto.TCP, "10.0.0.1:1234", "10.0.0.2:443")
+	tcpNull.TCP = &packet.TCPHeader{Flags: 0}
+	tcpRst := makePkt(proto.TCP, "10.0.0.1:1234", "10.0.0.2:443")
+	tcpRst.TCP = &packet.TCPHeader{Flags: packet.TCPFlagRST}
+	tcpSocket := makePkt(proto.TCP, "10.0.0.1:1234", "10.0.0.2:443") // TCP == nil
+
+	if !synOnly.Match(tcpSyn) || synOnly.Match(tcpSynAck) || synOnly.Match(tcpSocket) {
+		t.Fatal("synOnly match mismatch")
+	}
+	if !nullScan.Match(tcpNull) || nullScan.Match(tcpSyn) || nullScan.Match(tcpSocket) {
+		t.Fatal("nullScan match mismatch")
+	}
+	if !finOrRst.Match(tcpRst) || finOrRst.Match(tcpSyn) {
+		t.Fatal("finOrRst match mismatch")
+	}
+	if notSyn.Match(tcpSyn) || !notSyn.Match(tcpRst) || !notSyn.Match(tcpSocket) {
+		t.Fatal("notSyn match mismatch")
+	}
+
+	// IP flags & IPFragment.
+	isFrag := true
+	notFrag := false
+	rFrag := mustNew(RuleConfig{IPFragment: &isFrag})
+	rNotFrag := mustNew(RuleConfig{IPFragment: &notFrag})
+	rEvil := mustNew(RuleConfig{IPFlags: []packet.IPFlags{packet.IPFlagEvil}})
+	rNoDF := mustNew(RuleConfig{NotIPFlags: []packet.IPFlags{packet.IPFlagDF}})
+
+	pDF := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+	pDF.IP = &packet.IPHeader{Version: 4, Flags: packet.IPFlagDF}
+	pFrag := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+	pFrag.IP = &packet.IPHeader{Version: 4, FragOffset: 10, Flags: packet.IPFlagEvil}
+	pNoIP := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
+
+	if !rFrag.Match(pFrag) || rFrag.Match(pDF) || rFrag.Match(pNoIP) {
+		t.Fatal("rFrag match mismatch")
+	}
+	if rNotFrag.Match(pFrag) || !rNotFrag.Match(pDF) || !rNotFrag.Match(pNoIP) {
+		t.Fatal("rNotFrag match mismatch")
+	}
+	if !rEvil.Match(pFrag) || rEvil.Match(pDF) || rEvil.Match(pNoIP) {
+		t.Fatal("rEvil match mismatch")
+	}
+	if rNoDF.Match(pDF) || !rNoDF.Match(pFrag) || !rNoDF.Match(pNoIP) {
+		t.Fatal("rNoDF match mismatch")
+	}
+
+	// ICMP type & code.
+	rPing := mustNew(RuleConfig{
+		Protos:    []proto.Proto{proto.ICMP},
+		ICMPTypes: []uint8{8, 0},
+		ICMPCodes: []uint8{0},
+	})
+	rNotUnreachCode1 := mustNew(RuleConfig{
+		NotICMPTypes: []uint8{3},
+		NotICMPCodes: []uint8{1},
+	})
+	pEcho := makePkt(proto.ICMP, "10.0.0.1:0", "10.0.0.2:0")
+	pEcho.ICMP = &packet.ICMPHeader{Type: 8, Code: 0}
+	pUnreach := makePkt(proto.ICMP, "10.0.0.1:0", "10.0.0.2:0")
+	pUnreach.ICMP = &packet.ICMPHeader{Type: 3, Code: 1}
+	pNoICMP := makePkt(proto.ICMP, "10.0.0.1:0", "10.0.0.2:0")
+
+	if !rPing.Match(pEcho) || rPing.Match(pUnreach) || rPing.Match(pNoICMP) {
+		t.Fatal("rPing match mismatch")
+	}
+	if !rNotUnreachCode1.Match(pEcho) || rNotUnreachCode1.Match(pUnreach) || !rNotUnreachCode1.Match(pNoICMP) {
+		t.Fatal("rNotUnreachCode1 match mismatch")
+	}
+}
+
 func BenchmarkRuleMatchFlowMeta(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {

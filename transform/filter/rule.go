@@ -120,6 +120,15 @@ type RuleConfig struct {
 	NotMeta         map[string]any
 	FlowMeta        map[string]any
 	NotFlowMeta     map[string]any
+	IPFlags         []packet.IPFlags
+	NotIPFlags      []packet.IPFlags
+	IPFragment      *bool
+	TCPFlags        []packet.TCPFlags
+	NotTCPFlags     []packet.TCPFlags
+	ICMPTypes       []uint8
+	NotICMPTypes    []uint8
+	ICMPCodes       []uint8
+	NotICMPCodes    []uint8
 	Payload         string
 }
 
@@ -137,18 +146,26 @@ type criteriaInput struct {
 	dirs         []flow.Direction
 	meta         map[string]any
 	flowMeta     map[string]any
+	ipFlags      []packet.IPFlags
+	tcpFlags     []packet.TCPFlags
+	icmpTypes    []uint8
+	icmpCodes    []uint8
 }
 
 // matchCriteria holds compiled match conditions for one polarity (either
 // positive or negated).
 type matchCriteria struct {
-	protos   *protoSet
-	src      *endpointFilter
-	dst      *endpointFilter
-	states   uint8
-	dirs     uint8
-	meta     metaMatcher
-	flowMeta metaMatcher
+	protos    *byteSet[proto.Proto]
+	src       *endpointFilter
+	dst       *endpointFilter
+	states    uint8
+	dirs      uint8
+	meta      metaMatcher
+	flowMeta  metaMatcher
+	ipFlags   flagSet[packet.IPFlags]
+	tcpFlags  flagSet[packet.TCPFlags]
+	icmpTypes *byteSet[uint8]
+	icmpCodes *byteSet[uint8]
 }
 
 func compileCriteria(in criteriaInput) (matchCriteria, error) {
@@ -156,7 +173,7 @@ func compileCriteria(in criteriaInput) (matchCriteria, error) {
 		c   matchCriteria
 		err error
 	)
-	c.protos = newProtoSet(in.protos)
+	c.protos = newByteSet(in.protos)
 	if c.src, err = buildEndpoint(in.srcPorts, in.srcNets, in.srcAddrPorts, in.srcIfaces); err != nil {
 		return matchCriteria{}, err
 	}
@@ -175,6 +192,10 @@ func compileCriteria(in criteriaInput) (matchCriteria, error) {
 	if c.flowMeta, err = newMetaMatcher(in.flowMeta); err != nil {
 		return matchCriteria{}, err
 	}
+	c.ipFlags = newFlagSet(in.ipFlags)
+	c.tcpFlags = newFlagSet(in.tcpFlags)
+	c.icmpTypes = newByteSet(in.icmpTypes)
+	c.icmpCodes = newByteSet(in.icmpCodes)
 	return c, nil
 }
 
@@ -196,6 +217,30 @@ func (c *matchCriteria) match(pkt *packet.Packet, negate bool) bool {
 	}
 	if c.dirs != 0 {
 		matched := pkt.Flow != nil && (c.dirs&(1<<uint(pkt.Direction))) != 0
+		if matched == negate {
+			return false
+		}
+	}
+	if c.ipFlags != nil {
+		matched := pkt.IP != nil && c.ipFlags.match(pkt.IP.Flags)
+		if matched == negate {
+			return false
+		}
+	}
+	if c.tcpFlags != nil {
+		matched := pkt.TCP != nil && c.tcpFlags.match(pkt.TCP.Flags)
+		if matched == negate {
+			return false
+		}
+	}
+	if c.icmpTypes != nil {
+		matched := pkt.ICMP != nil && c.icmpTypes.match(pkt.ICMP.Type)
+		if matched == negate {
+			return false
+		}
+	}
+	if c.icmpCodes != nil {
+		matched := pkt.ICMP != nil && c.icmpCodes.match(pkt.ICMP.Code)
 		if matched == negate {
 			return false
 		}
@@ -254,6 +299,11 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 		action: cfg.Action,
 	}
 
+	if cfg.IPFragment != nil {
+		v := *cfg.IPFragment
+		r.ipFragment = &v
+	}
+
 	if cfg.Payload != "" {
 		re, err := regexp.Compile(cfg.Payload)
 		if err != nil {
@@ -277,6 +327,10 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 		dirs:         cfg.Directions,
 		meta:         cfg.Meta,
 		flowMeta:     cfg.FlowMeta,
+		ipFlags:      cfg.IPFlags,
+		tcpFlags:     cfg.TCPFlags,
+		icmpTypes:    cfg.ICMPTypes,
+		icmpCodes:    cfg.ICMPCodes,
 	}); err != nil {
 		return nil, err
 	}
@@ -294,6 +348,10 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 		dirs:         cfg.NotDirections,
 		meta:         cfg.NotMeta,
 		flowMeta:     cfg.NotFlowMeta,
+		ipFlags:      cfg.NotIPFlags,
+		tcpFlags:     cfg.NotTCPFlags,
+		icmpTypes:    cfg.NotICMPTypes,
+		icmpCodes:    cfg.NotICMPCodes,
 	}); err != nil {
 		return nil, err
 	}
@@ -307,9 +365,10 @@ type Rule struct {
 	order  uint64
 	action Action
 
-	pos     matchCriteria
-	neg     matchCriteria
-	payload *regexp.Regexp
+	pos        matchCriteria
+	neg        matchCriteria
+	ipFragment *bool
+	payload    *regexp.Regexp
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
@@ -333,6 +392,9 @@ func (r *Rule) Match(pkt *packet.Packet) bool {
 
 func (r *Rule) match(pkt *packet.Packet) bool {
 	if !r.pos.match(pkt, false) || !r.neg.match(pkt, true) {
+		return false
+	}
+	if r.ipFragment != nil && pkt.IP.IsFragment() != *r.ipFragment {
 		return false
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {

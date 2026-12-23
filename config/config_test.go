@@ -1249,3 +1249,54 @@ chain("c", input = src)
 		t.Fatal("expected error for unsupported pktgen protocol")
 	}
 }
+
+func TestDecodedHeaderRuleAndRouteDSL(t *testing.T) {
+	valid := `
+src = io.pktgen("gen", max_packets = 1)
+out1 = io.file("o1", path = "-")
+out2 = io.file("o2", path = "-")
+
+flt = transform.filter(
+    "hdr_filter",
+    default_action = "accept",
+    rules = [
+        rule(name = "drop-frags", ip_fragment = True, action = "drop"),
+        rule(name = "drop-evil", ip_flags = "evil", action = "drop"),
+        rule(name = "drop-syn-flood", proto = "tcp", tcp_flags = "syn", not_tcp_flags = "ack", action = "drop"),
+        rule(name = "drop-null-scan", proto = "tcp", tcp_flags = "none", action = "drop"),
+        rule(name = "allow-ping", proto = "icmp", icmp_type = [8, 0], icmp_code = 0, not_icmp_code = 1, action = "accept"),
+    ],
+)
+
+router = fanout(
+    "r",
+    routes = [
+        route(to = out1, name = "synack", proto = "tcp", tcp_flags = "syn,ack", not_ip_flags = "mf"),
+    ],
+    default = out2,
+)
+
+chain("main", input = src, transforms = [flt], output = router)
+`
+	if err := config.Validate("headers.star", valid, config.LoadConfig{}); err != nil {
+		t.Fatalf("Validate(headers.star): %v", err)
+	}
+
+	invalidCases := []struct {
+		name   string
+		script string
+	}{
+		{"bad_tcp_flag", `src = io.pktgen("g"); f = transform.filter("f", rules=[rule(tcp_flags="bogus", action="drop")]); chain("c", input=src, transforms=[f])`},
+		{"bad_ip_flag", `src = io.pktgen("g"); f = transform.filter("f", rules=[rule(ip_flags="bogus", action="drop")]); chain("c", input=src, transforms=[f])`},
+		{"bad_ip_fragment", `src = io.pktgen("g"); f = transform.filter("f", rules=[rule(ip_fragment="yes", action="drop")]); chain("c", input=src, transforms=[f])`},
+		{"bad_icmp_type", `src = io.pktgen("g"); f = transform.filter("f", rules=[rule(icmp_type=256, action="drop")]); chain("c", input=src, transforms=[f])`},
+		{"bad_icmp_code", `src = io.pktgen("g"); f = transform.filter("f", rules=[rule(icmp_code=-1, action="drop")]); chain("c", input=src, transforms=[f])`},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := config.Validate(tc.name+".star", tc.script, config.LoadConfig{}); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}

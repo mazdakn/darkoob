@@ -262,3 +262,70 @@ func TestPacketSetPayload(t *testing.T) {
 		t.Fatalf("expected custom meta preserved, got (%v, %v)", v, ok)
 	}
 }
+
+func TestHeadersFlagsParseAndClone(t *testing.T) {
+	// IPFlags parsing & formatting.
+	ipf, err := ParseIPFlags("df, mf")
+	if err != nil || ipf != IPFlagDF|IPFlagMF || !ipf.Has(IPFlagDF) || !ipf.HasAny(IPFlagEvil|IPFlagMF) || ipf.String() != "DF,MF" {
+		t.Fatalf("ParseIPFlags(df, mf) = (%v, %v, %q)", ipf, err, ipf.String())
+	}
+	if evil, err := ParseIPFlags("EVIL"); err != nil || evil != IPFlagEvil || evil.String() != "EVIL" {
+		t.Fatalf("ParseIPFlags(EVIL) = (%v, %v, %q)", evil, err, evil.String())
+	}
+	if none, err := ParseIPFlags("none"); err != nil || none != 0 || none.String() != "" {
+		t.Fatalf("ParseIPFlags(none) = (%v, %v, %q)", none, err, none.String())
+	}
+	for _, bad := range []string{"", "bogus", "df,none", "df,"} {
+		if _, err := ParseIPFlags(bad); err == nil {
+			t.Errorf("ParseIPFlags(%q) expected error", bad)
+		}
+	}
+
+	// IPHeader.IsFragment.
+	var nilIP *IPHeader
+	if nilIP.IsFragment() {
+		t.Fatal("nil IPHeader should not be a fragment")
+	}
+	if (&IPHeader{Flags: IPFlagDF}).IsFragment() {
+		t.Fatal("unfragmented IPHeader should not report IsFragment")
+	}
+	if !(&IPHeader{Flags: IPFlagMF}).IsFragment() {
+		t.Fatal("MF IPHeader should report IsFragment")
+	}
+	if !(&IPHeader{FragOffset: 185}).IsFragment() {
+		t.Fatal("non-zero FragOffset IPHeader should report IsFragment")
+	}
+
+	// TCPFlags parsing & formatting.
+	tf, err := ParseTCPFlags("syn, ack, psh")
+	if err != nil || tf != TCPFlagSYN|TCPFlagACK|TCPFlagPSH || !tf.Has(TCPFlagSYN|TCPFlagACK) || !tf.HasAny(TCPFlagFIN|TCPFlagPSH) || tf.String() != "SYN,ACK,PSH" {
+		t.Fatalf("ParseTCPFlags(syn, ack, psh) = (%v, %v, %q)", tf, err, tf.String())
+	}
+	all, err := ParseTCPFlags("fin,syn,rst,psh,ack,urg,ece,cwr")
+	if err != nil || all != 0xff || all.String() != "SYN,ACK,FIN,RST,PSH,URG,ECE,CWR" {
+		t.Fatalf("ParseTCPFlags(all) = (%#x, %v, %q)", uint8(all), err, all.String())
+	}
+	if none, err := ParseTCPFlags("NONE"); err != nil || none != 0 || none.String() != "" {
+		t.Fatalf("ParseTCPFlags(NONE) = (%v, %v, %q)", none, err, none.String())
+	}
+	for _, bad := range []string{"", "foo", "syn,none", "syn,"} {
+		if _, err := ParseTCPFlags(bad); err == nil {
+			t.Errorf("ParseTCPFlags(%q) expected error", bad)
+		}
+	}
+
+	// Clone deep-copies IP, TCP, and ICMP header structs.
+	orig := &Packet{
+		Proto: proto.TCP,
+		IP:    &IPHeader{Version: 4, TTL: 64, Flags: IPFlagDF, ID: 42},
+		TCP:   &TCPHeader{Seq: 100, Ack: 200, Flags: TCPFlagSYN, MSS: 1460},
+		ICMP:  &ICMPHeader{Type: 8, Code: 0, ID: 7, Seq: 3},
+	}
+	cp := orig.Clone()
+	cp.IP.TTL = 1
+	cp.TCP.Flags = TCPFlagRST
+	cp.ICMP.Type = 0
+	if orig.IP.TTL != 64 || orig.TCP.Flags != TCPFlagSYN || orig.ICMP.Type != 8 {
+		t.Fatalf("mutating cloned headers affected original: IP=%+v TCP=%+v ICMP=%+v", orig.IP, orig.TCP, orig.ICMP)
+	}
+}

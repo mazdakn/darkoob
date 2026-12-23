@@ -187,6 +187,8 @@ const (
 	ipv6HeaderLen    = 40
 	udpHeaderLen     = 8
 	tcpMinHeaderLen  = 20
+	icmpMinHeaderLen = 4
+	icmpEchoHdrLen   = 8
 
 	ipv6ExtHopByHop  = 0
 	ipv6ExtRouting   = 43
@@ -194,10 +196,15 @@ const (
 	ipv6ExtAuth      = 51
 	ipv6ExtDestOpts  = 60
 	ipv6FragHdrBytes = 8
+
+	tcpOptEnd = 0
+	tcpOptNOP = 1
+	tcpOptMSS = 2
 )
 
 // DecodeRawIP parses a raw IPv4 or IPv6 packet (no link-layer header) into a
-// darkoob Packet, preserving raw bytes and capture metadata in Packet.Meta.
+// darkoob Packet, populating decoded L3/L4 headers (IP, TCP, ICMP) while
+// preserving raw bytes and capture metadata in Packet.Meta.
 // Non-IP or malformed packets return (nil, false).
 func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
 	if len(raw) == 0 {
@@ -210,6 +217,7 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		p                proto.Proto
 		l4               []byte
 		isNonInitialFrag bool
+		ipHdr            packet.IPHeader
 	)
 
 	switch raw[0] >> 4 {
@@ -230,7 +238,30 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 			l4End = totLen
 		}
 		fragField := binary.BigEndian.Uint16(raw[6:8])
-		isNonInitialFrag = (fragField & 0x1fff) != 0
+		fragOff := fragField & 0x1fff
+		isNonInitialFrag = fragOff != 0
+
+		var ipFlags packet.IPFlags
+		if fragField&0x8000 != 0 {
+			ipFlags |= packet.IPFlagEvil
+		}
+		if fragField&0x4000 != 0 {
+			ipFlags |= packet.IPFlagDF
+		}
+		if fragField&0x2000 != 0 {
+			ipFlags |= packet.IPFlagMF
+		}
+
+		ipHdr = packet.IPHeader{
+			Version:    4,
+			TTL:        raw[8],
+			DSCP:       raw[1] >> 2,
+			ECN:        raw[1] & 0x03,
+			Flags:      ipFlags,
+			FragOffset: fragOff,
+			HeaderLen:  uint16(ihl),
+			ID:         uint32(binary.BigEndian.Uint16(raw[4:6])),
+		}
 
 		srcIP = netip.AddrFrom4([4]byte(raw[12:16]))
 		dstIP = netip.AddrFrom4([4]byte(raw[16:20]))
@@ -241,6 +272,8 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		if len(raw) < ipv6HeaderLen {
 			return nil, false
 		}
+		vtf := binary.BigEndian.Uint32(raw[0:4])
+		tc := uint8((vtf >> 20) & 0xff)
 		payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
 		l4End := len(raw)
 		if (payloadLen > 0 || raw[6] != ipv6ExtHopByHop) && ipv6HeaderLen+payloadLen < l4End {
@@ -248,6 +281,14 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		}
 		srcIP = netip.AddrFrom16([16]byte(raw[8:24]))
 		dstIP = netip.AddrFrom16([16]byte(raw[24:40]))
+
+		ipHdr = packet.IPHeader{
+			Version:   6,
+			TTL:       raw[7],
+			DSCP:      tc >> 2,
+			ECN:       tc & 0x03,
+			FlowLabel: vtf & 0x000fffff,
+		}
 
 		nextHdr := raw[6]
 		offset := ipv6HeaderLen
@@ -277,7 +318,13 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 				if offset+ipv6FragHdrBytes > l4End {
 					goto doneExt
 				}
-				fragOff := binary.BigEndian.Uint16(raw[offset+2:offset+4]) >> 3
+				fragField := binary.BigEndian.Uint16(raw[offset+2 : offset+4])
+				fragOff := fragField >> 3
+				if fragField&0x0001 != 0 {
+					ipHdr.Flags |= packet.IPFlagMF
+				}
+				ipHdr.FragOffset = fragOff
+				ipHdr.ID = binary.BigEndian.Uint32(raw[offset+4 : offset+8])
 				nextHdr = raw[offset]
 				offset += ipv6FragHdrBytes
 				if fragOff != 0 {
@@ -289,6 +336,7 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 			}
 		}
 	doneExt:
+		ipHdr.HeaderLen = uint16(min(offset, 0xffff))
 		p = proto.Proto(nextHdr)
 		l4 = raw[offset:l4End]
 
@@ -300,6 +348,8 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		srcPort uint16
 		dstPort uint16
 		payload []byte
+		tcpHdr  *packet.TCPHeader
+		icmpHdr *packet.ICMPHeader
 	)
 
 	if !isNonInitialFrag {
@@ -320,10 +370,35 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 				srcPort = binary.BigEndian.Uint16(l4[0:2])
 				dstPort = binary.BigEndian.Uint16(l4[2:4])
 				dataOff := int(l4[12]>>4) * 4
+				tcpHdr = &packet.TCPHeader{
+					Seq:        binary.BigEndian.Uint32(l4[4:8]),
+					Ack:        binary.BigEndian.Uint32(l4[8:12]),
+					Window:     binary.BigEndian.Uint16(l4[14:16]),
+					Checksum:   binary.BigEndian.Uint16(l4[16:18]),
+					Urgent:     binary.BigEndian.Uint16(l4[18:20]),
+					DataOffset: uint8(dataOff),
+					Flags:      packet.TCPFlags(l4[13]),
+				}
 				if dataOff >= tcpMinHeaderLen && dataOff <= len(l4) {
+					if dataOff > tcpMinHeaderLen {
+						tcpHdr.MSS = parseTCPMSS(l4[tcpMinHeaderLen:dataOff])
+					}
 					payload = l4[dataOff:]
 				}
 			}
+		case proto.ICMP, proto.ICMPv6:
+			if len(l4) >= icmpMinHeaderLen {
+				icmpHdr = &packet.ICMPHeader{
+					Type:     l4[0],
+					Code:     l4[1],
+					Checksum: binary.BigEndian.Uint16(l4[2:4]),
+				}
+				if len(l4) >= icmpEchoHdrLen && isICMPEcho(p, icmpHdr.Type) {
+					icmpHdr.ID = binary.BigEndian.Uint16(l4[4:6])
+					icmpHdr.Seq = binary.BigEndian.Uint16(l4[6:8])
+				}
+			}
+			payload = l4
 		default:
 			payload = l4
 		}
@@ -342,6 +417,9 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		Payload:      bytes.Clone(payload),
 		Size:         origLen,
 		IngressIface: iface,
+		IP:           &ipHdr,
+		TCP:          tcpHdr,
+		ICMP:         icmpHdr,
 		Meta: map[string]any{
 			packet.MetaCaptureRaw:       bytes.Clone(raw),
 			packet.MetaCaptureTimestamp: ts,
@@ -349,6 +427,38 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 			packet.MetaCaptureOrigLen:   origLen,
 		},
 	}, true
+}
+
+func parseTCPMSS(opts []byte) uint16 {
+	for i := 0; i < len(opts); {
+		kind := opts[i]
+		switch kind {
+		case tcpOptEnd:
+			return 0
+		case tcpOptNOP:
+			i++
+		default:
+			if i+1 >= len(opts) {
+				return 0
+			}
+			optLen := int(opts[i+1])
+			if optLen < 2 || i+optLen > len(opts) {
+				return 0
+			}
+			if kind == tcpOptMSS && optLen == 4 {
+				return binary.BigEndian.Uint16(opts[i+2 : i+4])
+			}
+			i += optLen
+		}
+	}
+	return 0
+}
+
+func isICMPEcho(p proto.Proto, typ uint8) bool {
+	if p == proto.ICMP {
+		return typ == 0 || typ == 8
+	}
+	return typ == 128 || typ == 129
 }
 
 // ExtractRawIP extracts a raw IPv4 or IPv6 packet from pkt, preferring

@@ -118,8 +118,8 @@ func (p *packetProxy) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable 
 func (p *packetProxy) AttrNames() []string {
 	return []string{
 		"del_meta", "dst", "dst_ip", "dst_port", "egress_iface", "flow",
-		"get_meta", "ingress_iface", "meta", "name", "payload", "proto",
-		"set_meta", "size", "src", "src_ip", "src_port",
+		"get_meta", "icmp", "ingress_iface", "ip", "meta", "name", "payload",
+		"proto", "set_meta", "size", "src", "src_ip", "src_port", "tcp",
 	}
 }
 
@@ -150,6 +150,21 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 				delete(p.pkt.Meta, k)
 			}
 		}), nil
+	case "ip":
+		if p.pkt.IP == nil {
+			return starlark.None, nil
+		}
+		return &ipHeaderView{hdr: p.pkt.IP}, nil
+	case "tcp":
+		if p.pkt.TCP == nil {
+			return starlark.None, nil
+		}
+		return &tcpHeaderView{hdr: p.pkt.TCP}, nil
+	case "icmp":
+		if p.pkt.ICMP == nil {
+			return starlark.None, nil
+		}
+		return &icmpHeaderView{hdr: p.pkt.ICMP}, nil
 	case "flow":
 		if p.pkt.Flow == nil {
 			return starlark.None, nil

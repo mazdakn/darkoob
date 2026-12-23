@@ -24,6 +24,7 @@ import (
 	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
 	"github.com/mazdakn/darkoob/transform/inspect"
@@ -637,6 +638,15 @@ func ruleMatchPairs(cfg *filter.RuleConfig) []any {
 		"not_meta?", optParse(&cfg.NotMeta, unpackMetaDict),
 		"flow_meta?", optParse(&cfg.FlowMeta, unpackMetaDict),
 		"not_flow_meta?", optParse(&cfg.NotFlowMeta, unpackMetaDict),
+		"ip_flags?", optParsedStrings(&cfg.IPFlags, packet.ParseIPFlags),
+		"not_ip_flags?", optParsedStrings(&cfg.NotIPFlags, packet.ParseIPFlags),
+		"ip_fragment?", optBoolPtr(&cfg.IPFragment),
+		"tcp_flags?", optParsedStrings(&cfg.TCPFlags, packet.ParseTCPFlags),
+		"not_tcp_flags?", optParsedStrings(&cfg.NotTCPFlags, packet.ParseTCPFlags),
+		"icmp_type?", optParse(&cfg.ICMPTypes, unpackUint8List),
+		"not_icmp_type?", optParse(&cfg.NotICMPTypes, unpackUint8List),
+		"icmp_code?", optParse(&cfg.ICMPCodes, unpackUint8List),
+		"not_icmp_code?", optParse(&cfg.NotICMPCodes, unpackUint8List),
 		"payload?", optString(&cfg.Payload),
 	}
 }

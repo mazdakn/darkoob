@@ -214,6 +214,105 @@ def transform(pkt):
 	}
 }
 
+func TestStarlarkTransformDecodedHeaders(t *testing.T) {
+	tx, err := starlarktx.New(starlarktx.Config{
+		Name: "hdrs",
+		Code: `
+def transform(pkt):
+    if pkt.ip == None:
+        pkt.set_meta("has_ip", False)
+        return CONTINUE
+    pkt.set_meta("ip_v", pkt.ip.version)
+    pkt.set_meta("ip_ttl", pkt.ip.ttl)
+    pkt.set_meta("ip_dscp", pkt.ip.dscp)
+    pkt.set_meta("ip_ecn", pkt.ip.ecn)
+    pkt.set_meta("ip_id", pkt.ip.id)
+    pkt.set_meta("ip_flags_str", pkt.ip.flags_str)
+    pkt.set_meta("ip_df", pkt.ip.has_flag("df"))
+    pkt.set_meta("ip_frag", pkt.ip.is_fragment)
+    if pkt.tcp != None:
+        pkt.set_meta("tcp_seq", pkt.tcp.seq)
+        pkt.set_meta("tcp_ack", pkt.tcp.ack)
+        pkt.set_meta("tcp_mss", pkt.tcp.mss)
+        pkt.set_meta("tcp_flags_str", pkt.tcp.flags_str)
+        pkt.set_meta("tcp_syn_only", pkt.tcp.has_flag("syn") and not pkt.tcp.has_flag("ack"))
+        pkt.set_meta("tcp_none", pkt.tcp.has_flag("none"))
+    if pkt.icmp != None:
+        pkt.set_meta("icmp_type", pkt.icmp.type)
+        pkt.set_meta("icmp_code", pkt.icmp.code)
+        pkt.set_meta("icmp_id", pkt.icmp.id)
+        pkt.set_meta("icmp_seq", pkt.icmp.seq)
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Absent headers expose None.
+	plain := &packet.Packet{Proto: proto.UDP}
+	if _, act, err := tx.Process(context.Background(), plain); err != nil || act != module.Continue {
+		t.Fatalf("Process plain: (%v, %v)", act, err)
+	}
+	if v, ok := plain.GetMeta("has_ip"); !ok || v != false {
+		t.Fatalf("expected has_ip=false, got (%v, %v)", v, ok)
+	}
+
+	// IP + TCP headers.
+	tcpPkt := &packet.Packet{
+		Proto: proto.TCP,
+		IP: &packet.IPHeader{
+			Version: 4, TTL: 64, DSCP: 46, ECN: 1, ID: 99, Flags: packet.IPFlagDF, HeaderLen: 20,
+		},
+		TCP: &packet.TCPHeader{
+			Seq: 1000, Ack: 2000, Window: 65535, MSS: 1460, DataOffset: 24, Flags: packet.TCPFlagSYN,
+		},
+	}
+	if _, act, err := tx.Process(context.Background(), tcpPkt); err != nil || act != module.Continue {
+		t.Fatalf("Process tcpPkt: (%v, %v)", act, err)
+	}
+	for k, want := range map[string]any{
+		"ip_v": 4, "ip_ttl": 64, "ip_dscp": 46, "ip_ecn": 1, "ip_id": 99,
+		"ip_flags_str": "DF", "ip_df": true, "ip_frag": false,
+		"tcp_seq": 1000, "tcp_ack": 2000, "tcp_mss": 1460,
+		"tcp_flags_str": "SYN", "tcp_syn_only": true, "tcp_none": false,
+	} {
+		if got, ok := tcpPkt.GetMeta(k); !ok || got != want {
+			t.Errorf("meta[%q] = (%v, %v); want %v", k, got, ok, want)
+		}
+	}
+
+	// IP + ICMP headers.
+	icmpPkt := &packet.Packet{
+		Proto: proto.ICMP,
+		IP:    &packet.IPHeader{Version: 4, TTL: 55, FragOffset: 2},
+		ICMP:  &packet.ICMPHeader{Type: 8, Code: 0, ID: 42, Seq: 7},
+	}
+	if _, act, err := tx.Process(context.Background(), icmpPkt); err != nil || act != module.Continue {
+		t.Fatalf("Process icmpPkt: (%v, %v)", act, err)
+	}
+	for k, want := range map[string]any{
+		"ip_frag": true, "icmp_type": 8, "icmp_code": 0, "icmp_id": 42, "icmp_seq": 7,
+	} {
+		if got, ok := icmpPkt.GetMeta(k); !ok || got != want {
+			t.Errorf("meta[%q] = (%v, %v); want %v", k, got, ok, want)
+		}
+	}
+
+	// Header attributes on pkt are read-only.
+	roTx, err := starlarktx.New(starlarktx.Config{
+		Code: `def transform(pkt):
+    pkt.ip = None
+    return CONTINUE`,
+	})
+	if err != nil {
+		t.Fatalf("New roTx: %v", err)
+	}
+	if _, _, err := roTx.Process(context.Background(), tcpPkt); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("expected not writable error, got %v", err)
+	}
+}
+
 func BenchmarkStarlarkTransformProcess(b *testing.B) {
 	tx, err := starlarktx.New(starlarktx.Config{
 		Name: "bench",

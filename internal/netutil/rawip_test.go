@@ -440,3 +440,164 @@ func TestReplyOutputAndValidateIfaceName(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeRawIPRichHeaders(t *testing.T) {
+	ts := time.Unix(1700000000, 0)
+
+	t.Run("IPv4TCPWithOptionsAndFlags", func(t *testing.T) {
+		// IPv4 (24 bytes with 4 bytes options) + TCP (28 bytes with NOP+NOP+MSS=1460+END) + payload
+		payload := []byte("syn-data")
+		raw := make([]byte, 24+28+len(payload))
+		raw[0] = 0x46                         // IPv4, IHL=6 (24 bytes)
+		raw[1] = (46 << 2) | 0x02             // DSCP=46 (EF), ECN=2 (ECT(0))
+		binary.BigEndian.PutUint16(raw[2:4], uint16(len(raw)))
+		binary.BigEndian.PutUint16(raw[4:6], 0x1234) // IP ID
+		binary.BigEndian.PutUint16(raw[6:8], 0xc000) // Evil + DF, offset 0
+		raw[8] = 57                                  // TTL
+		raw[9] = byte(proto.TCP)
+		copy(raw[12:16], []byte{10, 0, 0, 1})
+		copy(raw[16:20], []byte{10, 0, 0, 2})
+
+		tcp := raw[24:]
+		binary.BigEndian.PutUint16(tcp[0:2], 54321)
+		binary.BigEndian.PutUint16(tcp[2:4], 443)
+		binary.BigEndian.PutUint32(tcp[4:8], 0x11223344) // Seq
+		binary.BigEndian.PutUint32(tcp[8:12], 0x55667788) // Ack
+		tcp[12] = 7 << 4                                  // DataOffset=28 bytes
+		tcp[13] = byte(packet.TCPFlagSYN | packet.TCPFlagACK | packet.TCPFlagECE)
+		binary.BigEndian.PutUint16(tcp[14:16], 64240) // Window
+		binary.BigEndian.PutUint16(tcp[16:18], 0xabcd) // Checksum
+		binary.BigEndian.PutUint16(tcp[18:20], 9)      // Urgent
+		// Options: NOP (1), NOP (1), MSS (2, 4, 1460), END (0), pad (0)
+		tcp[20] = 1
+		tcp[21] = 1
+		tcp[22] = 2
+		tcp[23] = 4
+		binary.BigEndian.PutUint16(tcp[24:26], 1460)
+		tcp[26] = 0
+		copy(tcp[28:], payload)
+
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		if !ok {
+			t.Fatal("DecodeRawIP returned false")
+		}
+		if pkt.IP == nil {
+			t.Fatal("expected pkt.IP to be populated")
+		}
+		if pkt.IP.Version != 4 || pkt.IP.TTL != 57 || pkt.IP.DSCP != 46 || pkt.IP.ECN != 2 ||
+			pkt.IP.ID != 0x1234 || pkt.IP.Flags != (packet.IPFlagDF|packet.IPFlagEvil) ||
+			pkt.IP.FragOffset != 0 || pkt.IP.IsFragment() || pkt.IP.HeaderLen != 24 || pkt.IP.FlowLabel != 0 {
+			t.Fatalf("unexpected IPHeader: %+v", pkt.IP)
+		}
+		if pkt.TCP == nil {
+			t.Fatal("expected pkt.TCP to be populated")
+		}
+		if pkt.TCP.Seq != 0x11223344 || pkt.TCP.Ack != 0x55667788 || pkt.TCP.DataOffset != 28 ||
+			pkt.TCP.Flags != (packet.TCPFlagSYN|packet.TCPFlagACK|packet.TCPFlagECE) ||
+			pkt.TCP.Window != 64240 || pkt.TCP.Checksum != 0xabcd || pkt.TCP.Urgent != 9 || pkt.TCP.MSS != 1460 {
+			t.Fatalf("unexpected TCPHeader: %+v", pkt.TCP)
+		}
+		if pkt.ICMP != nil {
+			t.Fatalf("expected nil ICMP header on TCP packet, got %+v", pkt.ICMP)
+		}
+		if string(pkt.Payload) != "syn-data" {
+			t.Fatalf("Payload = %q; want syn-data", pkt.Payload)
+		}
+	})
+
+	t.Run("IPv4InitialFragment", func(t *testing.T) {
+		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1000, 2000, []byte("part1"))
+		binary.BigEndian.PutUint16(raw[6:8], 0x2000) // MF=1, offset=0
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "eth0", ts)
+		if !ok || pkt.IP == nil {
+			t.Fatalf("DecodeRawIP failed: ok=%v ip=%v", ok, pkt.IP)
+		}
+		if !pkt.IP.Flags.Has(packet.IPFlagMF) || pkt.IP.FragOffset != 0 || !pkt.IP.IsFragment() {
+			t.Fatalf("expected initial fragment metadata, got %+v", pkt.IP)
+		}
+	})
+
+	t.Run("IPv6TrafficClassFlowLabelAndFragment", func(t *testing.T) {
+		src := [16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+		dst := [16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}
+		// IPv6 (40) + Fragment (8, MF=1, off=10, ID=0xdeadbeef) + 4 bytes data
+		raw := make([]byte, 40+8+4)
+		// Version=6, TC=(DSCP=10<<2 | ECN=3)=0x2b, FlowLabel=0xabcde
+		vtf := uint32(6)<<28 | uint32(0x2b)<<20 | 0xabcde
+		binary.BigEndian.PutUint32(raw[0:4], vtf)
+		binary.BigEndian.PutUint16(raw[4:6], 12)
+		raw[6] = 44 // Fragment header
+		raw[7] = 128 // Hop Limit
+		copy(raw[8:24], src[:])
+		copy(raw[24:40], dst[:])
+		raw[40] = byte(proto.TCP)
+		binary.BigEndian.PutUint16(raw[42:44], (10<<3)|0x0001) // fragOff=10, MF=1
+		binary.BigEndian.PutUint32(raw[44:48], 0xdeadbeef)
+
+		pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), "tun0", ts)
+		if !ok || pkt.IP == nil {
+			t.Fatalf("DecodeRawIP IPv6 failed: ok=%v ip=%v", ok, pkt.IP)
+		}
+		if pkt.IP.Version != 6 || pkt.IP.TTL != 128 || pkt.IP.DSCP != 10 || pkt.IP.ECN != 3 ||
+			pkt.IP.FlowLabel != 0xabcde || pkt.IP.HeaderLen != 48 ||
+			pkt.IP.Flags != packet.IPFlagMF || pkt.IP.FragOffset != 10 ||
+			pkt.IP.ID != 0xdeadbeef || !pkt.IP.IsFragment() {
+			t.Fatalf("unexpected IPv6 IPHeader: %+v", pkt.IP)
+		}
+		if pkt.TCP != nil {
+			t.Fatalf("expected nil TCP on non-initial fragment, got %+v", pkt.TCP)
+		}
+	})
+
+	t.Run("ICMPv4AndICMPv6", func(t *testing.T) {
+		// ICMPv4 Echo Request (type=8, code=0, id=0x1111, seq=0x0005)
+		echo := make([]byte, 28)
+		echo[0] = 0x45
+		binary.BigEndian.PutUint16(echo[2:4], 28)
+		echo[8] = 64
+		echo[9] = byte(proto.ICMP)
+		copy(echo[12:16], []byte{10, 0, 0, 1})
+		copy(echo[16:20], []byte{10, 0, 0, 2})
+		echo[20] = 8
+		echo[21] = 0
+		binary.BigEndian.PutUint16(echo[22:24], 0x2233)
+		binary.BigEndian.PutUint16(echo[24:26], 0x1111)
+		binary.BigEndian.PutUint16(echo[26:28], 5)
+
+		pkt, ok := netutil.DecodeRawIP(echo, 28, "eth0", ts)
+		if !ok || pkt.ICMP == nil {
+			t.Fatalf("ICMPv4 decode failed: ok=%v icmp=%v", ok, pkt.ICMP)
+		}
+		if pkt.ICMP.Type != 8 || pkt.ICMP.Code != 0 || pkt.ICMP.Checksum != 0x2233 || pkt.ICMP.ID != 0x1111 || pkt.ICMP.Seq != 5 {
+			t.Fatalf("unexpected ICMPv4 header: %+v", pkt.ICMP)
+		}
+
+		// ICMPv4 Dest Unreachable (type=3, code=1) should not populate Echo ID/Seq.
+		unreach := bytes.Clone(echo)
+		unreach[20] = 3
+		unreach[21] = 1
+		upkt, ok := netutil.DecodeRawIP(unreach, 28, "eth0", ts)
+		if !ok || upkt.ICMP == nil || upkt.ICMP.Type != 3 || upkt.ICMP.Code != 1 || upkt.ICMP.ID != 0 || upkt.ICMP.Seq != 0 {
+			t.Fatalf("unexpected ICMPv4 unreachable header: ok=%v icmp=%+v", ok, upkt.ICMP)
+		}
+
+		// ICMPv6 Echo Request (type=128, code=0, id=0x4444, seq=9)
+		v6 := make([]byte, 48)
+		v6[0] = 0x60
+		binary.BigEndian.PutUint16(v6[4:6], 8)
+		v6[6] = byte(proto.ICMPv6)
+		v6[7] = 64
+		v6[23] = 1
+		v6[39] = 2
+		v6[40] = 128
+		v6[41] = 0
+		binary.BigEndian.PutUint16(v6[42:44], 0x9988)
+		binary.BigEndian.PutUint16(v6[44:46], 0x4444)
+		binary.BigEndian.PutUint16(v6[46:48], 9)
+
+		v6pkt, ok := netutil.DecodeRawIP(v6, 48, "eth0", ts)
+		if !ok || v6pkt.ICMP == nil || v6pkt.ICMP.Type != 128 || v6pkt.ICMP.Code != 0 || v6pkt.ICMP.Checksum != 0x9988 || v6pkt.ICMP.ID != 0x4444 || v6pkt.ICMP.Seq != 9 {
+			t.Fatalf("unexpected ICMPv6 header: ok=%v icmp=%+v", ok, v6pkt.ICMP)
+		}
+	})
+}

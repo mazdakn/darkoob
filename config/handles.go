@@ -264,6 +264,24 @@ func unpackPortList(v starlark.Value) ([]uint16, error) {
 	})
 }
 
+func unpackUint8List(v starlark.Value) ([]uint8, error) {
+	return unpackSequence(v, true, "uint8 or list of uint8", func(item starlark.Value) (uint8, error) {
+		return starutil.UnpackBounded[uint8]("value", item, 0, math.MaxUint8)
+	})
+}
+
+func optBoolPtr(dst **bool) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		b, ok := v.(starlark.Bool)
+		if !ok {
+			return fmt.Errorf("must be a bool, got %s", v.Type())
+		}
+		val := bool(b)
+		*dst = &val
+		return nil
+	})
+}
+
 func unpackProtoList(v starlark.Value) ([]proto.Proto, error) {
 	return unpackSequence(v, true, "protocol or list of protocols", func(item starlark.Value) (proto.Proto, error) {
 		return starutil.UnpackProto("proto", item)

@@ -50,7 +50,7 @@ Enables and configures the pipeline's dual-tuple flow/session table (all keyword
 | `udp_timeout` | `duration` | `"60s"` | Idle timeout for UDP flows |
 | `tcp_timeout` | `duration` | `"5m"` | Idle timeout for TCP flows |
 | `icmp_timeout` | `duration` | `"30s"` | Idle timeout for ICMP flows |
-| `closing_timeout` | `duration` | `"10s"` | Timeout for closing flows |
+| `closing_timeout` | `duration` | `"15s"` | Timeout for closing flows (TCP `FIN`/`RST` transitions tracked flows to `closing`) |
 | `on_create` | `hook` or `list` | — | Starlark hook(s) run on new flow (`ALLOW`/`True`/`None` admits; `DENY`/`False` drops) |
 | `on_established` | `hook` or `list` | — | Starlark hook(s) run when reverse traffic establishes a flow |
 | `on_expire` | `hook` or `list` | — | Starlark hook(s) run on flow expiration |
@@ -283,6 +283,11 @@ All criteria on a `rule(...)` (and `route(...)`) are ANDed; multiple values in a
 | `direction` / `not_direction` | Flow direction (`"forward"`, `"reverse"`) |
 | `meta` / `not_meta` | Packet metadata dict (`pkt.Meta`) |
 | `flow_meta` / `not_flow_meta` | Tracked flow metadata dict (`pkt.Flow`) |
+| `ip_flags` / `not_ip_flags` | Decoded IP flags (`"df"`, `"mf"`, `"evil"`, `"none"`, or comma-separated combo) |
+| `ip_fragment` | Boolean matching fragmented IPv4/IPv6 packets (`True` or `False`) |
+| `tcp_flags` / `not_tcp_flags` | Decoded TCP flags (`"fin"`, `"syn"`, `"rst"`, `"psh"`, `"ack"`, `"urg"`, `"ece"`, `"cwr"`, `"none"`, or comma-separated combo like `"syn,ack"`) |
+| `icmp_type` / `not_icmp_type` | Decoded ICMP/ICMPv6 message type (`0..255`) |
+| `icmp_code` / `not_icmp_code` | Decoded ICMP/ICMPv6 message code (`0..255`) |
 | `payload` | RE2 regular expression matched against `pkt.Payload` |
 
 ### `transform/inspect`
@@ -325,6 +330,10 @@ Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (
 
 **Script API** (`def transform(pkt):`):
 - **Read/write fields**: `src`, `src_ip`, `src_port`, `dst`, `dst_ip`, `dst_port`, `proto`, `payload`, `size`, `ingress_iface`, `egress_iface`, `name`
+- **Decoded L3/L4 headers (read-only, or `None` when absent)**:
+  - `pkt.ip`: `version`, `ttl`, `dscp`, `ecn`, `flags`, `flags_str`, `frag_offset`, `is_fragment`, `header_len`, `id`, `flow_label`, `has_flag(expr)`
+  - `pkt.tcp`: `seq`, `ack`, `window`, `checksum`, `urgent`, `mss`, `data_offset`, `flags`, `flags_str`, `has_flag(expr)`
+  - `pkt.icmp`: `type`, `code`, `checksum`, `id`, `seq`
 - **Metadata**: `meta` (frozen dict), `get_meta(key, default=None)`, `set_meta(key, value)`, `del_meta(key)`
 - **Flow (`pkt.flow`, or `None`)**: `id`, `state`, `direction`, `fwd_packets`, `fwd_bytes`, `rev_packets`, `rev_bytes`, `meta`, `get_meta`, `set_meta`, `del_meta`
 - **Predeclared**: `CONTINUE`, `DROP`, `hex_encode`, `hex_decode`, `byte_at`, `bytes`

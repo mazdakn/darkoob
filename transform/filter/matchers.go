@@ -14,25 +14,52 @@ import (
 	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/net/proto"
 )
 
-// protoSet is an immutable 256-bit lookup table for IP protocol numbers.
-type protoSet [4]uint64
+// byteSet is an immutable 256-bit lookup table for uint8-backed values
+// (protocol numbers, ICMP types, ICMP codes).
+type byteSet[T ~uint8] [4]uint64
 
-func newProtoSet(protos []proto.Proto) *protoSet {
-	if len(protos) == 0 {
+func newByteSet[T ~uint8](vals []T) *byteSet[T] {
+	if len(vals) == 0 {
 		return nil
 	}
-	var ps protoSet
-	for _, p := range protos {
-		ps[p>>6] |= 1 << (p & 63)
+	var bs byteSet[T]
+	for _, v := range vals {
+		bs[v>>6] |= 1 << (v & 63)
 	}
-	return &ps
+	return &bs
 }
 
-func (p *protoSet) match(v proto.Proto) bool {
-	return p[v>>6]&(1<<(v&63)) != 0
+func (b *byteSet[T]) match(v T) bool {
+	return b[v>>6]&(1<<(v&63)) != 0
+}
+
+// flagSet is an immutable OR-list of bitmask flag specs (TCP or IP flags).
+// A zero spec matches only when no flags are set (e.g. TCP NULL scan); a
+// non-zero spec matches when all bits in the spec are set.
+type flagSet[T ~uint8] []T
+
+func newFlagSet[T ~uint8](vals []T) flagSet[T] {
+	if len(vals) == 0 {
+		return nil
+	}
+	return slices.Clone(vals)
+}
+
+func (s flagSet[T]) match(flags T) bool {
+	for _, want := range s {
+		if want == 0 {
+			if flags == 0 {
+				return true
+			}
+			continue
+		}
+		if flags&want == want {
+			return true
+		}
+	}
+	return false
 }
 
 // portSet is an immutable set of uint16 ports.

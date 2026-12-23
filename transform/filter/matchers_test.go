@@ -7,16 +7,16 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-func TestProtoSet(t *testing.T) {
-	ps := newProtoSet([]proto.Proto{proto.TCP, proto.UDP, proto.Proto(255)})
+func TestByteSet(t *testing.T) {
+	ps := newByteSet([]proto.Proto{proto.TCP, proto.UDP, proto.Proto(255)})
 	for _, want := range []proto.Proto{proto.TCP, proto.UDP, proto.Proto(255)} {
 		if !ps.match(want) {
-			t.Errorf("protoSet should match %v", want)
+			t.Errorf("byteSet should match %v", want)
 		}
 	}
 	for _, reject := range []proto.Proto{proto.ICMP, proto.ICMPv6, proto.Proto(0)} {
 		if ps.match(reject) {
-			t.Errorf("protoSet should not match %v", reject)
+			t.Errorf("byteSet should not match %v", reject)
 		}
 	}
 }

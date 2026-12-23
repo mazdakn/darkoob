@@ -840,6 +840,75 @@ func TestEngineCloseAfterRunDoesNotDoubleCloseModules(t *testing.T) {
 	}
 }
 
+func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	cli := netip.MustParseAddrPort("10.0.0.1:40000")
+	srv := netip.MustParseAddrPort("10.0.0.2:443")
+
+	mkTCP := func(src, dst netip.AddrPort, flags packet.TCPFlags) *packet.Packet {
+		return &packet.Packet{
+			Proto: proto.TCP,
+			Src:   src,
+			Dst:   dst,
+			TCP:   &packet.TCPHeader{Flags: flags},
+		}
+	}
+
+	var states []flow.State
+	record := module.TransformFunc("rec", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+		states = append(states, pkt.Flow.State())
+		return pkt, module.Continue, nil
+	})
+
+	ch, err := engine.NewChain(engine.ChainConfig{
+		Name:         "tcp",
+		Transformers: []module.Transformer{record},
+	})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	in := &sliceInput{
+		name: "in",
+		pkts: []*packet.Packet{
+			mkTCP(cli, srv, packet.TCPFlagSYN),
+			mkTCP(srv, cli, packet.TCPFlagSYN|packet.TCPFlagACK),
+			mkTCP(cli, srv, packet.TCPFlagFIN|packet.TCPFlagACK),
+			mkTCP(srv, cli, packet.TCPFlagACK),
+			// Separate flow closed immediately via RST.
+			mkTCP(netip.MustParseAddrPort("10.0.0.3:50000"), srv, packet.TCPFlagRST),
+		},
+	}
+
+	eng := engine.New(engine.Config{Flows: tbl})
+	_ = eng.AddChain(ch)
+	_ = eng.Bind(in, "tcp")
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	want := []flow.State{
+		flow.StateNew,
+		flow.StateEstablished,
+		flow.StateClosing,
+		flow.StateClosing,
+		flow.StateClosing,
+	}
+	if len(states) != len(want) {
+		t.Fatalf("observed %d states (%v); want %v", len(states), states, want)
+	}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("packet[%d] flow state = %s; want %s (all=%v)", i, states[i], want[i], states)
+		}
+	}
+}
+
 type discardOutput struct{}
 
 func (discardOutput) Name() string                                      { return "discard" }

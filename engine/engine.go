@@ -16,6 +16,7 @@ import (
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 // Stats aggregates point-in-time counters across the Engine's Chains, FanOuts,
@@ -563,6 +564,9 @@ func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Pack
 	}
 	if !allowed {
 		return false
+	}
+	if f != nil && pkt.Proto == proto.TCP && pkt.TCP != nil && pkt.TCP.Flags.HasAny(packet.TCPFlagFIN|packet.TCPFlagRST) {
+		f.SetState(flow.StateClosing)
 	}
 	pkt.Flow = f
 	pkt.Direction = dir
