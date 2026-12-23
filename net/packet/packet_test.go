@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -327,5 +328,92 @@ func TestHeadersFlagsParseAndClone(t *testing.T) {
 	cp.ICMP.Type = 0
 	if orig.IP.TTL != 64 || orig.TCP.Flags != TCPFlagSYN || orig.ICMP.Type != 8 {
 		t.Fatalf("mutating cloned headers affected original: IP=%+v TCP=%+v ICMP=%+v", orig.IP, orig.TCP, orig.ICMP)
+	}
+}
+
+func TestCaptureMetaGetDelInvalidateAndClone(t *testing.T) {
+	ts := time.Unix(1700000000, 500)
+	pkt := &Packet{
+		Proto:   proto.UDP,
+		Payload: []byte("abc"),
+		Capture: &CaptureMeta{
+			Raw:         []byte{0x45, 0x00, 0x00, 0x20},
+			Timestamp:   ts,
+			LinkType:    101,
+			HasLinkType: true,
+			OrigLen:     64,
+		},
+	}
+
+	if v, ok := pkt.GetMeta(MetaCaptureRaw); !ok || !bytes.Equal(v.([]byte), pkt.Capture.Raw) {
+		t.Fatalf("GetMeta(MetaCaptureRaw) = (%v, %v)", v, ok)
+	}
+	if v, ok := pkt.GetMeta(MetaCaptureTimestamp); !ok || !v.(time.Time).Equal(ts) {
+		t.Fatalf("GetMeta(MetaCaptureTimestamp) = (%v, %v)", v, ok)
+	}
+	if v, ok := pkt.GetMeta(MetaCaptureLinkType); !ok || v.(uint32) != 101 {
+		t.Fatalf("GetMeta(MetaCaptureLinkType) = (%v, %v)", v, ok)
+	}
+	if v, ok := pkt.GetMeta(MetaCaptureOrigLen); !ok || v.(uint32) != 64 {
+		t.Fatalf("GetMeta(MetaCaptureOrigLen) = (%v, %v)", v, ok)
+	}
+
+	// Clone deep-copies Capture.Raw.
+	cp := pkt.Clone()
+	cp.Capture.Raw[0] = 0x60
+	if pkt.Capture.Raw[0] != 0x45 {
+		t.Fatalf("mutating cloned Capture.Raw affected original: %x", pkt.Capture.Raw)
+	}
+
+	// Meta map overrides CaptureMeta when explicitly set.
+	overrideTS := time.Unix(1800000000, 0)
+	pkt.SetMeta(MetaCaptureTimestamp, overrideTS)
+	if v, ok := pkt.GetMeta(MetaCaptureTimestamp); !ok || !v.(time.Time).Equal(overrideTS) {
+		t.Fatalf("expected Meta override for timestamp, got (%v, %v)", v, ok)
+	}
+
+	// InvalidateCaptureRaw clears Raw & OrigLen while preserving Timestamp & LinkType.
+	pkt.InvalidateCaptureRaw()
+	if _, ok := pkt.GetMeta(MetaCaptureRaw); ok {
+		t.Fatal("expected MetaCaptureRaw cleared after InvalidateCaptureRaw")
+	}
+	if _, ok := pkt.GetMeta(MetaCaptureOrigLen); ok {
+		t.Fatal("expected MetaCaptureOrigLen cleared after InvalidateCaptureRaw")
+	}
+	if _, ok := pkt.GetMeta(MetaCaptureLinkType); !ok {
+		t.Fatal("expected MetaCaptureLinkType preserved after InvalidateCaptureRaw")
+	}
+
+	// DelMeta clears CaptureMeta fields too.
+	pkt.DelMeta(MetaCaptureLinkType)
+	pkt.DelMeta(MetaCaptureTimestamp)
+	if _, ok := pkt.GetMeta(MetaCaptureLinkType); ok {
+		t.Fatal("expected MetaCaptureLinkType cleared after DelMeta")
+	}
+	if _, ok := pkt.GetMeta(MetaCaptureTimestamp); ok {
+		t.Fatal("expected MetaCaptureTimestamp cleared after DelMeta")
+	}
+}
+
+func BenchmarkPacketCloneL3(b *testing.B) {
+	pkt := &Packet{
+		Proto:   proto.TCP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:44321"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:443"),
+		Payload: []byte("hello world"),
+		IP:      &IPHeader{Version: 4, TTL: 64, Flags: IPFlagDF, HeaderLen: 20},
+		TCP:     &TCPHeader{Seq: 1, Ack: 2, Flags: TCPFlagACK, DataOffset: 20},
+		Capture: &CaptureMeta{
+			Raw:         make([]byte, 64),
+			Timestamp:   time.Unix(1700000000, 0),
+			LinkType:    101,
+			HasLinkType: true,
+			OrigLen:     64,
+		},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = pkt.Clone()
 	}
 }

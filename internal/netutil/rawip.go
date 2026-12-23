@@ -215,7 +215,8 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		srcIP            netip.Addr
 		dstIP            netip.Addr
 		p                proto.Proto
-		l4               []byte
+		l4Start          int
+		l4End            int
 		isNonInitialFrag bool
 		ipHdr            packet.IPHeader
 	)
@@ -233,7 +234,8 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		if totLen > 0 && totLen < ihl {
 			return nil, false
 		}
-		l4End := len(raw)
+		l4Start = ihl
+		l4End = len(raw)
 		if totLen >= ihl && totLen < l4End {
 			l4End = totLen
 		}
@@ -266,7 +268,6 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		srcIP = netip.AddrFrom4([4]byte(raw[12:16]))
 		dstIP = netip.AddrFrom4([4]byte(raw[16:20]))
 		p = proto.Proto(raw[9])
-		l4 = raw[ihl:l4End]
 
 	case 6:
 		if len(raw) < ipv6HeaderLen {
@@ -275,7 +276,7 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 		vtf := binary.BigEndian.Uint32(raw[0:4])
 		tc := uint8((vtf >> 20) & 0xff)
 		payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
-		l4End := len(raw)
+		l4End = len(raw)
 		if (payloadLen > 0 || raw[6] != ipv6ExtHopByHop) && ipv6HeaderLen+payloadLen < l4End {
 			l4End = ipv6HeaderLen + payloadLen
 		}
@@ -338,18 +339,23 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 	doneExt:
 		ipHdr.HeaderLen = uint16(min(offset, 0xffff))
 		p = proto.Proto(nextHdr)
-		l4 = raw[offset:l4End]
+		l4Start = offset
 
 	default:
 		return nil, false
 	}
 
+	l4 := raw[l4Start:l4End]
+
 	var (
-		srcPort uint16
-		dstPort uint16
-		payload []byte
-		tcpHdr  *packet.TCPHeader
-		icmpHdr *packet.ICMPHeader
+		srcPort  uint16
+		dstPort  uint16
+		payStart int
+		payEnd   int
+		hasTCP   bool
+		tcpHdr   packet.TCPHeader
+		hasICMP  bool
+		icmpHdr  packet.ICMPHeader
 	)
 
 	if !isNonInitialFrag {
@@ -363,14 +369,16 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 				if udpLen >= udpHeaderLen && udpLen < end {
 					end = udpLen
 				}
-				payload = l4[udpHeaderLen:end]
+				payStart = l4Start + udpHeaderLen
+				payEnd = l4Start + end
 			}
 		case proto.TCP:
 			if len(l4) >= tcpMinHeaderLen {
 				srcPort = binary.BigEndian.Uint16(l4[0:2])
 				dstPort = binary.BigEndian.Uint16(l4[2:4])
 				dataOff := int(l4[12]>>4) * 4
-				tcpHdr = &packet.TCPHeader{
+				hasTCP = true
+				tcpHdr = packet.TCPHeader{
 					Seq:        binary.BigEndian.Uint32(l4[4:8]),
 					Ack:        binary.BigEndian.Uint32(l4[8:12]),
 					Window:     binary.BigEndian.Uint16(l4[14:16]),
@@ -383,12 +391,14 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					if dataOff > tcpMinHeaderLen {
 						tcpHdr.MSS = parseTCPMSS(l4[tcpMinHeaderLen:dataOff])
 					}
-					payload = l4[dataOff:]
+					payStart = l4Start + dataOff
+					payEnd = l4End
 				}
 			}
 		case proto.ICMP, proto.ICMPv6:
 			if len(l4) >= icmpMinHeaderLen {
-				icmpHdr = &packet.ICMPHeader{
+				hasICMP = true
+				icmpHdr = packet.ICMPHeader{
 					Type:     l4[0],
 					Code:     l4[1],
 					Checksum: binary.BigEndian.Uint16(l4[2:4]),
@@ -398,35 +408,87 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					icmpHdr.Seq = binary.BigEndian.Uint16(l4[6:8])
 				}
 			}
-			payload = l4
+			payStart = l4Start
+			payEnd = l4End
 		default:
-			payload = l4
+			payStart = l4Start
+			payEnd = l4End
 		}
 	} else {
-		payload = l4
+		payStart = l4Start
+		payEnd = l4End
 	}
 
 	if origLen < uint32(len(raw)) {
 		origLen = uint32(len(raw))
 	}
 
-	return &packet.Packet{
-		Src:          netip.AddrPortFrom(srcIP, srcPort),
-		Dst:          netip.AddrPortFrom(dstIP, dstPort),
-		Proto:        p,
-		Payload:      bytes.Clone(payload),
-		Size:         origLen,
-		IngressIface: iface,
-		IP:           &ipHdr,
-		TCP:          tcpHdr,
-		ICMP:         icmpHdr,
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:       bytes.Clone(raw),
-			packet.MetaCaptureTimestamp: ts,
-			packet.MetaCaptureLinkType:  LinkTypeRaw,
-			packet.MetaCaptureOrigLen:   origLen,
-		},
-	}, true
+	// Copy the wire bytes once and sub-slice Payload from it with a capped
+	// capacity so append(pkt.Payload, ...) cannot overwrite raw bytes.
+	rawCopy := bytes.Clone(raw)
+	var payload []byte
+	if payStart < payEnd {
+		payload = rawCopy[payStart:payEnd:payEnd]
+	}
+
+	capture := packet.CaptureMeta{
+		Raw:         rawCopy,
+		Timestamp:   ts,
+		LinkType:    LinkTypeRaw,
+		HasLinkType: true,
+		OrigLen:     origLen,
+	}
+
+	// Allocate Packet + headers + CaptureMeta in a single slab (2 total allocs
+	// per decoded packet: the slab and rawCopy).
+	var pkt *packet.Packet
+	switch {
+	case hasTCP:
+		s := &decodedTCPPacket{ip: ipHdr, tcp: tcpHdr, capture: capture}
+		s.pkt.IP = &s.ip
+		s.pkt.TCP = &s.tcp
+		s.pkt.Capture = &s.capture
+		pkt = &s.pkt
+	case hasICMP:
+		s := &decodedICMPPacket{ip: ipHdr, icmp: icmpHdr, capture: capture}
+		s.pkt.IP = &s.ip
+		s.pkt.ICMP = &s.icmp
+		s.pkt.Capture = &s.capture
+		pkt = &s.pkt
+	default:
+		s := &decodedIPPacket{ip: ipHdr, capture: capture}
+		s.pkt.IP = &s.ip
+		s.pkt.Capture = &s.capture
+		pkt = &s.pkt
+	}
+
+	pkt.Src = netip.AddrPortFrom(srcIP, srcPort)
+	pkt.Dst = netip.AddrPortFrom(dstIP, dstPort)
+	pkt.Proto = p
+	pkt.Payload = payload
+	pkt.Size = origLen
+	pkt.IngressIface = iface
+	return pkt, true
+}
+
+type decodedIPPacket struct {
+	pkt     packet.Packet
+	ip      packet.IPHeader
+	capture packet.CaptureMeta
+}
+
+type decodedTCPPacket struct {
+	pkt     packet.Packet
+	ip      packet.IPHeader
+	tcp     packet.TCPHeader
+	capture packet.CaptureMeta
+}
+
+type decodedICMPPacket struct {
+	pkt     packet.Packet
+	ip      packet.IPHeader
+	icmp    packet.ICMPHeader
+	capture packet.CaptureMeta
 }
 
 func parseTCPMSS(opts []byte) uint16 {
@@ -462,17 +524,23 @@ func isICMPEcho(p proto.Proto, typ uint8) bool {
 }
 
 // ExtractRawIP extracts a raw IPv4 or IPv6 packet from pkt, preferring
-// Packet.Meta[packet.MetaCaptureRaw], synthesizing a Raw IPv4/IPv6 + UDP frame
-// when pkt is a decoded UDP packet with valid endpoints, and otherwise falling
-// back to pkt.Payload when it contains a valid IPv4/IPv6 header.
+// Packet.Capture.Raw (or Packet.Meta[packet.MetaCaptureRaw]), synthesizing a
+// Raw IPv4/IPv6 + UDP frame when pkt is a decoded UDP packet with valid
+// endpoints, and otherwise falling back to pkt.Payload when it contains a
+// valid IPv4/IPv6 header.
 func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
 	if pkt == nil {
 		return nil, fmt.Errorf("nil packet")
 	}
-	if rawVal, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok {
-		if raw, ok := rawVal.([]byte); ok && isRawIP(raw) {
-			return raw, nil
+	if pkt.Meta != nil {
+		if rawVal, ok := pkt.Meta[packet.MetaCaptureRaw]; ok {
+			if raw, ok := rawVal.([]byte); ok && isRawIP(raw) {
+				return raw, nil
+			}
 		}
+	}
+	if pkt.Capture != nil && isRawIP(pkt.Capture.Raw) {
+		return pkt.Capture.Raw, nil
 	}
 	if pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {
 		return SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)

@@ -293,26 +293,37 @@ func (r *Reader) decodeFrame(raw []byte, origLen uint32, ts time.Time) *packet.P
 	if len(l3) > 0 {
 		if pkt, ok := netutil.DecodeRawIP(l3, origLen, r.name, ts); ok {
 			if r.linkType != LinkTypeRaw {
-				pkt.SetMeta(packet.MetaCaptureRaw, bytes.Clone(raw))
-				pkt.SetMeta(packet.MetaCaptureLinkType, r.linkType)
-				pkt.SetMeta(packet.MetaCaptureOrigLen, origLen)
+				if pkt.Capture == nil {
+					pkt.Capture = &packet.CaptureMeta{Timestamp: ts}
+				}
+				pkt.Capture.Raw = bytes.Clone(raw)
+				pkt.Capture.LinkType = r.linkType
+				pkt.Capture.HasLinkType = true
+				pkt.Capture.OrigLen = origLen
 			}
 			return pkt
 		}
 	}
 
-	cp := bytes.Clone(raw)
-	return &packet.Packet{
-		Payload:      cp,
+	rawCopy := bytes.Clone(raw)
+	var slab struct {
+		pkt     packet.Packet
+		capture packet.CaptureMeta
+	}
+	slab.capture = packet.CaptureMeta{
+		Raw:         rawCopy,
+		Timestamp:   ts,
+		LinkType:    r.linkType,
+		HasLinkType: true,
+		OrigLen:     origLen,
+	}
+	slab.pkt = packet.Packet{
+		Payload:      rawCopy,
 		Size:         origLen,
 		IngressIface: r.name,
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:       bytes.Clone(raw),
-			packet.MetaCaptureTimestamp: ts,
-			packet.MetaCaptureLinkType:  r.linkType,
-			packet.MetaCaptureOrigLen:   origLen,
-		},
+		Capture:      &slab.capture,
 	}
+	return &slab.pkt
 }
 
 func stripEthernet(raw []byte) []byte {

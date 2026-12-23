@@ -3,7 +3,19 @@ package packet
 import (
 	"fmt"
 	"strings"
+	"time"
 )
+
+// CaptureMeta holds raw wire capture metadata populated by L3 capture inputs
+// (such as io/afpacket, io/tun, io/wireguard, and io/pcap_reader) and consumed
+// by wire-level sinks (such as io/pcap, io/tun, and io/wireguard).
+type CaptureMeta struct {
+	Raw         []byte
+	Timestamp   time.Time
+	LinkType    uint32
+	HasLinkType bool
+	OrigLen     uint32
+}
 
 // IPFlags represents IP header flags (IPv4 header flags and IPv6 Fragment M flag).
 type IPFlags uint8

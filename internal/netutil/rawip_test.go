@@ -600,4 +600,65 @@ func TestDecodeRawIPRichHeaders(t *testing.T) {
 			t.Fatalf("unexpected ICMPv6 header: ok=%v icmp=%+v", ok, v6pkt.ICMP)
 		}
 	})
+
+	t.Run("PayloadSubSliceCappedAndNoMetaMapAlloc", func(t *testing.T) {
+		raw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1000, 2000, []byte("hello"))
+		// Add trailing padding after IP total length so Payload ends before len(raw).
+		padded := append(bytes.Clone(raw), 0xaa, 0xbb, 0xcc, 0xdd)
+		pkt, ok := netutil.DecodeRawIP(padded, uint32(len(padded)), "eth0", ts)
+		if !ok {
+			t.Fatal("DecodeRawIP returned false")
+		}
+		if pkt.Meta != nil {
+			t.Fatalf("expected nil Meta map from DecodeRawIP, got %v", pkt.Meta)
+		}
+		if pkt.Capture == nil || !bytes.Equal(pkt.Capture.Raw, padded) {
+			t.Fatalf("unexpected CaptureMeta: %+v", pkt.Capture)
+		}
+		if cap(pkt.Payload) != len(pkt.Payload) {
+			t.Fatalf("expected capped payload capacity (%d), got %d", len(pkt.Payload), cap(pkt.Payload))
+		}
+		// Appending to pkt.Payload must allocate a new buffer and not clobber Capture.Raw trailing bytes.
+		extended := append(pkt.Payload, '!')
+		if string(extended) != "hello!" || pkt.Capture.Raw[len(raw)] != 0xaa {
+			t.Fatalf("append clobbered Capture.Raw: extended=%q trailing=%x", extended, pkt.Capture.Raw[len(raw):])
+		}
+	})
+}
+
+func BenchmarkDecodeRawIP(b *testing.B) {
+	ts := time.Unix(1700000000, 0)
+	udp4 := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 51820, 51820, []byte("hello-world-payload"))
+	tcp4 := buildIPv4TCP([4]byte{192, 168, 1, 10}, [4]byte{192, 168, 1, 20}, 54321, 443, []byte("GET / HTTP/1.1\r\n"))
+	src6 := [16]byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+	dst6 := [16]byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}
+	udp6 := buildIPv6WithExtHeaders(src6, dst6, 1234, 5678, []byte("v6-data"))
+
+	b.Run("IPv4UDP", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pkt, ok := netutil.DecodeRawIP(udp4, uint32(len(udp4)), "eth0", ts)
+			if !ok || pkt == nil {
+				b.Fatal("decode failed")
+			}
+		}
+	})
+	b.Run("IPv4TCP", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pkt, ok := netutil.DecodeRawIP(tcp4, uint32(len(tcp4)), "eth0", ts)
+			if !ok || pkt == nil {
+				b.Fatal("decode failed")
+			}
+		}
+	})
+	b.Run("IPv6UDP", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pkt, ok := netutil.DecodeRawIP(udp6, uint32(len(udp6)), "tun0", ts)
+			if !ok || pkt == nil {
+				b.Fatal("decode failed")
+			}
+		}
+	})
 }

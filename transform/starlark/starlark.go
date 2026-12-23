@@ -145,11 +145,7 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "set_meta":
 		return starutil.MetaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
 	case "del_meta":
-		return starutil.MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, func(k string) {
-			if p.pkt.Meta != nil {
-				delete(p.pkt.Meta, k)
-			}
-		}), nil
+		return starutil.MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
 	case "ip":
 		if p.pkt.IP == nil {
 			return starlark.None, nil
