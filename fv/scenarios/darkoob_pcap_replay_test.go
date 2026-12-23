@@ -52,10 +52,10 @@ func TestDarkoobPCAPReplay(t *testing.T) {
 edge = io.udp_server("edge", listen = "172.30.60.254:9000")
 up   = io.udp_client("up", remote = "172.30.60.20:9001", bidirectional = True)
 tap  = io.pcap("tap", path = %q, link_type = "raw", sync = True)
-fwd  = fanout("fwd", branches = [up, tap])
+fwd  = fanout("fwd_tap", branches = [up, tap])
 
-chain("fwd", input = edge, output = fwd)
-chain("rev", input = up.reply, output = edge.reply)
+chain("forward", input = edge, output = fwd)
+chain("reverse", input = up.reply, output = edge.reply)
 `, capturedPath)
 
 	gwProc, err := gateway.StartDarkoob(ctx, "replay-gateway", gatewayCfg, "darkoob started")
