@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/net/flow"
 )
 
 const (

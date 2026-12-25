@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/starlark"
 )

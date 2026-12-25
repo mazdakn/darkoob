@@ -7,7 +7,7 @@ import (
 
 	"go.starlark.net/starlark"
 
-	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/net/flow"
 )
 
 // Options configures a Starlark packet transformer or flow lifecycle hook.

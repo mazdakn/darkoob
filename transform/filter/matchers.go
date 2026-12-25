@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/util"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 

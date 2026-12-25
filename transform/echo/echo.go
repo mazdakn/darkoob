@@ -10,7 +10,7 @@ import (
 	"math"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/flow"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 

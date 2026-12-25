@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/session"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )

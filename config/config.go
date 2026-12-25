@@ -18,9 +18,9 @@ import (
 	"go.starlark.net/starlark"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/util"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	dkstar "github.com/mazdakn/darkoob/starlark"
 	"github.com/mazdakn/darkoob/transform/filter"

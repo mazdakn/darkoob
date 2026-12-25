@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/admin"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
