@@ -75,12 +75,11 @@ type NetworkAttachment struct {
 // Zero values apply safe defaults (DefaultImage, NET_ADMIN/NET_RAW caps,
 // and an immediate-SIGTERM idle loop).
 type NodeConfig struct {
-	Image        string
-	Networks     []NetworkAttachment
-	IPForwarding bool
-	Sysctls      map[string]string
-	CapAdd       []string
-	Cmd          []string
+	Image    string
+	Networks []NetworkAttachment
+	Sysctls  map[string]string
+	CapAdd   []string
+	Cmd      []string
 }
 
 // Node represents a running container participating in a networking scenario.
@@ -91,8 +90,8 @@ type Node struct {
 	Container testcontainers.Container
 	IPs       map[string]string // keyed by Network.Name
 
-	binMu      sync.Mutex
-	copiedBins map[string]bool
+	binMu         sync.Mutex
+	darkoobCopied bool
 }
 
 var (
@@ -430,14 +429,6 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 		cmd = []string{"sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"}
 	}
 	sysctls := maps.Clone(cfg.Sysctls)
-	if cfg.IPForwarding {
-		if sysctls == nil {
-			sysctls = make(map[string]string, 3)
-		}
-		sysctls["net.ipv4.ip_forward"] = "1"
-		sysctls["net.ipv4.conf.all.send_redirects"] = "0"
-		sysctls["net.ipv4.conf.default.send_redirects"] = "0"
-	}
 
 	ips := make(map[string]string, len(cfg.Networks))
 	parsedAddrs := make(map[string]netip.Addr, len(cfg.Networks))
@@ -541,51 +532,29 @@ func (n *Node) Exec(ctx context.Context, cmd []string) (string, error) {
 	return out, nil
 }
 
-// AddRoute adds an IPv4 static route inside the Node via the specified next-hop gateway IP.
-func (n *Node) AddRoute(ctx context.Context, dstCIDR, viaGatewayIP string) error {
-	_, err := n.Exec(ctx, []string{"ip", "route", "replace", dstCIDR, "via", viaGatewayIP})
-	if err != nil {
-		return fmt.Errorf("add route %s via %s on %s: %w", dstCIDR, viaGatewayIP, n.Name, err)
-	}
-	return nil
-}
-
-// Ping sends ICMP echo requests from the Node to targetIP and fails if any packets are lost.
-func (n *Node) Ping(ctx context.Context, targetIP string, count int) (string, error) {
-	return n.Exec(ctx, []string{
-		"ping", "-c", fmt.Sprintf("%d", count), "-W", "3", targetIP,
-	})
-}
-
 // ensureDarkoob builds (once per test process) and copies the darkoob binary
 // into the Node, returning its path inside the container.
 func (n *Node) ensureDarkoob(ctx context.Context) (string, error) {
 	if n.t != nil {
 		n.t.Helper()
 	}
-	return n.ensureBinary(ctx, darkoobBinary, containerDarkoobPath)
-}
 
-func (n *Node) ensureBinary(ctx context.Context, builder *agentBuilder, containerPath string) (string, error) {
 	n.binMu.Lock()
 	defer n.binMu.Unlock()
 
-	if n.copiedBins[containerPath] {
-		return containerPath, nil
+	if n.darkoobCopied {
+		return containerDarkoobPath, nil
 	}
 
-	hostBin, err := builder.build()
+	hostBin, err := buildDarkoobBinary()
 	if err != nil {
 		return "", err
 	}
-	if err := n.Container.CopyFileToContainer(ctx, hostBin, containerPath, 0o755); err != nil {
-		return "", fmt.Errorf("copy %s to %s: %w", builder.name, n.Name, err)
+	if err := n.Container.CopyFileToContainer(ctx, hostBin, containerDarkoobPath, 0o755); err != nil {
+		return "", fmt.Errorf("copy darkoob to %s: %w", n.Name, err)
 	}
-	if n.copiedBins == nil {
-		n.copiedBins = make(map[string]bool)
-	}
-	n.copiedBins[containerPath] = true
-	return containerPath, nil
+	n.darkoobCopied = true
+	return containerDarkoobPath, nil
 }
 
 func (n *Node) onCleanup(fn func(context.Context)) {

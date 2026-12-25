@@ -101,18 +101,6 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 	return nil
 }
 
-// WireGuardStatus queries the UAPI socket of the running darkoob WireGuard tunnel inside the Node.
-func (n *Node) WireGuardStatus(ctx context.Context, iface string) (string, error) {
-	if iface == "" {
-		iface = "wg0"
-	}
-	darkoobPath, err := n.ensureDarkoob(ctx)
-	if err != nil {
-		return "", err
-	}
-	return n.Exec(ctx, []string{darkoobPath, "wg", "status", iface})
-}
-
 func buildWireGuardStarlarkConfig(cfg WGInterfaceConfig, iface string) (string, error) {
 	if strings.TrimSpace(cfg.PrivateKey) == "" {
 		return "", fmt.Errorf("private key must not be empty")
