@@ -309,8 +309,8 @@ func builtinBytes(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 	return starlark.String(out), nil
 }
 
-// StringsToList converts a Go string slice into a Starlark list.
-func StringsToList(items []string) *starlark.List {
+// stringsToList converts a Go string slice into a Starlark list.
+func stringsToList(items []string) *starlark.List {
 	elems := make([]starlark.Value, len(items))
 	for i, s := range items {
 		elems[i] = starlark.String(s)
@@ -318,16 +318,16 @@ func StringsToList(items []string) *starlark.List {
 	return starlark.NewList(elems)
 }
 
-// FrozenDict converts a Go map into a frozen Starlark dict snapshot.
-func FrozenDict(m map[string]any) *starlark.Dict {
-	d := GoMapToDict(m)
+// frozenDict converts a Go map into a frozen Starlark dict snapshot.
+func frozenDict(m map[string]any) *starlark.Dict {
+	d := goMapToDict(m)
 	d.Freeze()
 	return d
 }
 
-// GoMapToDict converts a Go string-keyed map into a Starlark dict in sorted
+// goMapToDict converts a Go string-keyed map into a Starlark dict in sorted
 // key order.
-func GoMapToDict(m map[string]any) *starlark.Dict {
+func goMapToDict(m map[string]any) *starlark.Dict {
 	d := starlark.NewDict(len(m))
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		_ = d.SetKey(starlark.String(k), FromGo(m[k]))
@@ -377,17 +377,17 @@ func FromGo(v any) starlark.Value {
 		}
 		return starlark.NewList(elems)
 	case []string:
-		return StringsToList(x)
+		return stringsToList(x)
 	case map[string]any:
-		return GoMapToDict(x)
+		return goMapToDict(x)
 	default:
 		return starlark.String(fmt.Sprint(x))
 	}
 }
 
-// MetaGetBuiltin constructs a Starlark get_meta(key, default=None) method
+// metaGetBuiltin constructs a Starlark get_meta(key, default=None) method
 // backed by get.
-func MetaGetBuiltin(name string, get func(string) (any, bool)) *starlark.Builtin {
+func metaGetBuiltin(name string, get func(string) (any, bool)) *starlark.Builtin {
 	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var key string
 		var defVal starlark.Value = starlark.None
@@ -402,9 +402,9 @@ func MetaGetBuiltin(name string, get func(string) (any, bool)) *starlark.Builtin
 	})
 }
 
-// MetaSetBuiltin constructs a Starlark set_meta(key, value) method backed by
+// metaSetBuiltin constructs a Starlark set_meta(key, value) method backed by
 // set, rejecting writes when isFrozen reports true or key is empty.
-func MetaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, any)) *starlark.Builtin {
+func metaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, any)) *starlark.Builtin {
 	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if isFrozen != nil && isFrozen() {
 			return nil, fmt.Errorf("cannot modify frozen %s", kind)
@@ -426,9 +426,9 @@ func MetaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, an
 	})
 }
 
-// MetaDelBuiltin constructs a Starlark del_meta(key) method backed by del,
+// metaDelBuiltin constructs a Starlark del_meta(key) method backed by del,
 // rejecting writes when isFrozen reports true.
-func MetaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *starlark.Builtin {
+func metaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *starlark.Builtin {
 	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if isFrozen != nil && isFrozen() {
 			return nil, fmt.Errorf("cannot modify frozen %s", kind)
@@ -442,32 +442,32 @@ func MetaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *
 	})
 }
 
-// Decision is a named Starlark boolean verdict constant (e.g., ALLOW/DENY or
+// decision is a named Starlark boolean verdict constant (e.g., ALLOW/DENY or
 // CONTINUE/DROP).
-type Decision struct {
-	Label string
-	Allow bool
+type decision struct {
+	label string
+	allow bool
 }
 
-var _ starlark.Value = Decision{}
+var _ starlark.Value = decision{}
 
-func (d Decision) String() string       { return d.Label }
-func (d Decision) Type() string         { return "decision" }
-func (d Decision) Freeze()              {}
-func (d Decision) Truth() starlark.Bool { return starlark.Bool(d.Allow) }
-func (d Decision) Hash() (uint32, error) {
-	if d.Allow {
+func (d decision) String() string       { return d.label }
+func (d decision) Type() string         { return "decision" }
+func (d decision) Freeze()              {}
+func (d decision) Truth() starlark.Bool { return starlark.Bool(d.allow) }
+func (d decision) Hash() (uint32, error) {
+	if d.allow {
 		return 1, nil
 	}
 	return 2, nil
 }
 
-// EvalDecision translates a Starlark script return value (Decision, bool, or
+// evalDecision translates a Starlark script return value (decision, bool, or
 // None) into an allow/continue boolean.
-func EvalDecision(scriptName string, ret starlark.Value, expected string) (bool, error) {
+func evalDecision(scriptName string, ret starlark.Value, expected string) (bool, error) {
 	switch v := ret.(type) {
-	case Decision:
-		return v.Allow, nil
+	case decision:
+		return v.allow, nil
 	case starlark.NoneType:
 		return true, nil
 	case starlark.Bool:
@@ -477,9 +477,9 @@ func EvalDecision(scriptName string, ret starlark.Value, expected string) (bool,
 	}
 }
 
-// TupleAttr resolves standard 5-tuple attributes (proto, src, src_ip,
+// tupleAttr resolves standard 5-tuple attributes (proto, src, src_ip,
 // src_port, dst, dst_ip, dst_port) shared by packet and flow Starlark proxies.
-func TupleAttr(name string, p proto.Proto, src, dst netip.AddrPort) (starlark.Value, bool) {
+func tupleAttr(name string, p proto.Proto, src, dst netip.AddrPort) (starlark.Value, bool) {
 	switch name {
 	case "proto":
 		return starlark.String(p.String()), true

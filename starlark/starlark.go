@@ -62,11 +62,6 @@ func UnpackBounded[T Integer](name string, v starlark.Value, minVal, maxVal int6
 	return T(n), nil
 }
 
-// UnpackInt converts a Starlark int to a Go int, rejecting non-ints and overflows.
-func UnpackInt(name string, v starlark.Value) (int, error) {
-	return UnpackBounded[int](name, v, math.MinInt, math.MaxInt)
-}
-
 // UnpackUint16 converts a Starlark int to uint16, validating [0, 65535].
 func UnpackUint16(name string, v starlark.Value) (uint16, error) {
 	return UnpackBounded[uint16](name, v, 0, math.MaxUint16)

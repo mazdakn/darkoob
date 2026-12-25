@@ -39,8 +39,8 @@ func NewTransformer(opts Options) (*Transformer, error) {
 		MaxSteps: opts.MaxSteps,
 		Logger:   opts.Logger,
 		Predeclared: starlark.StringDict{
-			"CONTINUE": Decision{Label: "Continue", Allow: true},
-			"DROP":     Decision{Label: "Drop", Allow: false},
+			"CONTINUE": decision{label: "Continue", allow: true},
+			"DROP":     decision{label: "Drop", allow: false},
 		},
 	})
 	if err != nil {
@@ -71,7 +71,7 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, engine.Drop, err
 	}
 
-	cont, err := EvalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
+	cont, err := evalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
 	if err != nil {
 		return nil, engine.Drop, err
 	}
@@ -108,7 +108,7 @@ func (p *packetProxy) AttrNames() []string {
 }
 
 func (p *packetProxy) Attr(name string) (starlark.Value, error) {
-	if v, ok := TupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
+	if v, ok := tupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
 		return v, nil
 	}
 	switch name {
@@ -123,13 +123,13 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "name":
 		return starlark.String(p.pkt.Name), nil
 	case "meta":
-		return FrozenDict(p.pkt.Meta), nil
+		return frozenDict(p.pkt.Meta), nil
 	case "get_meta":
-		return MetaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
+		return metaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
 	case "set_meta":
-		return MetaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
+		return metaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
 	case "del_meta":
-		return MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
+		return metaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
 	case "ip":
 		if p.pkt.IP == nil {
 			return starlark.None, nil
@@ -150,11 +150,11 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 			return starlark.None, nil
 		}
 		dir := p.pkt.Direction
-		return &FlowView{
-			Flow:      p.pkt.Flow,
-			Direction: &dir,
-			Writable:  true,
-			IsFrozen:  func() bool { return p.frozen },
+		return &flowView{
+			flow:      p.pkt.Flow,
+			direction: &dir,
+			writable:  true,
+			isFrozen:  func() bool { return p.frozen },
 		}, nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("packet has no attribute %q", name))

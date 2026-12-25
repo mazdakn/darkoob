@@ -1,7 +1,6 @@
 package starlark_test
 
 import (
-	"net/netip"
 	"strings"
 	"testing"
 
@@ -107,10 +106,10 @@ func TestToGoRejectsCyclesDepthAndDAGExplosion(t *testing.T) {
 }
 
 func TestUnpackInts(t *testing.T) {
-	if got, err := dkstar.UnpackInt("x", starlark.MakeInt(42)); err != nil || got != 42 {
-		t.Fatalf("UnpackInt(42) = (%d, %v)", got, err)
+	if got, err := dkstar.UnpackInt64("x", starlark.MakeInt(42)); err != nil || got != 42 {
+		t.Fatalf("UnpackInt64(42) = (%d, %v)", got, err)
 	}
-	if _, err := dkstar.UnpackInt("x", starlark.String("42")); err == nil {
+	if _, err := dkstar.UnpackInt64("x", starlark.String("42")); err == nil {
 		t.Fatal("expected error for non-int")
 	}
 	bigVal := starlark.MakeUint64(1 << 63) // overflows int64
@@ -162,49 +161,5 @@ func TestUnpackProtoAndCompileScriptValidation(t *testing.T) {
 	}
 	if _, err := dkstar.CompileScript(dkstar.ScriptConfig{Entry: "fn"}); err == nil || !strings.Contains(err.Error(), "either code or file") {
 		t.Fatalf("expected missing code/file error, got %v", err)
-	}
-}
-
-func TestTupleAttrAndDecision(t *testing.T) {
-	src := netip.MustParseAddrPort("10.0.0.1:1234")
-	dst := netip.MustParseAddrPort("10.0.0.2:80")
-
-	for name, want := range map[string]starlark.Value{
-		"proto":    starlark.String("udp"),
-		"src":      starlark.String("10.0.0.1:1234"),
-		"src_ip":   starlark.String("10.0.0.1"),
-		"src_port": starlark.MakeInt(1234),
-		"dst":      starlark.String("10.0.0.2:80"),
-		"dst_ip":   starlark.String("10.0.0.2"),
-		"dst_port": starlark.MakeInt(80),
-	} {
-		got, ok := dkstar.TupleAttr(name, proto.UDP, src, dst)
-		if !ok || got != want {
-			t.Errorf("TupleAttr(%q) = (%v, %v); want (%v, true)", name, got, ok, want)
-		}
-	}
-	if _, ok := dkstar.TupleAttr("unknown", proto.UDP, src, dst); ok {
-		t.Fatal("expected unknown attr to return false")
-	}
-	if got, ok := dkstar.TupleAttr("src", proto.UDP, netip.AddrPort{}, dst); !ok || got != starlark.String("") {
-		t.Errorf("invalid src TupleAttr = (%v, %v); want empty string", got, ok)
-	}
-
-	allow := dkstar.Decision{Label: "Allow", Allow: true}
-	deny := dkstar.Decision{Label: "Deny", Allow: false}
-	if ok, err := dkstar.EvalDecision("test", allow, "ALLOW, DENY"); err != nil || !ok {
-		t.Fatalf("EvalDecision(allow) = (%v, %v)", ok, err)
-	}
-	if ok, err := dkstar.EvalDecision("test", deny, "ALLOW, DENY"); err != nil || ok {
-		t.Fatalf("EvalDecision(deny) = (%v, %v)", ok, err)
-	}
-	if ok, err := dkstar.EvalDecision("test", starlark.None, "ALLOW, DENY"); err != nil || !ok {
-		t.Fatalf("EvalDecision(None) = (%v, %v)", ok, err)
-	}
-	if ok, err := dkstar.EvalDecision("test", starlark.False, "ALLOW, DENY"); err != nil || ok {
-		t.Fatalf("EvalDecision(False) = (%v, %v)", ok, err)
-	}
-	if _, err := dkstar.EvalDecision("test", starlark.MakeInt(1), "ALLOW, DENY"); err == nil {
-		t.Fatal("expected error for invalid decision return type")
 	}
 }
