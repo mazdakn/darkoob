@@ -46,9 +46,11 @@ def transform(pkt):
 		Dst:     netip.MustParseAddrPort("10.0.0.2:80"),
 		Payload: []byte("hi"),
 		Size:    30,
+		Capture: &packet.CaptureMeta{
+			Raw: []byte{0x45, 0x00},
+		},
 		Meta: map[string]any{
-			packet.MetaCaptureRaw: []byte{0x45, 0x00},
-			"drop_me":             "bye",
+			"drop_me": "bye",
 		},
 	}
 
@@ -62,8 +64,8 @@ def transform(pkt):
 	if out.Dst.Port() != 9999 || out.EgressIface != "eth1" {
 		t.Fatalf("Dst=%v EgressIface=%q", out.Dst, out.EgressIface)
 	}
-	if _, ok := out.GetMeta(packet.MetaCaptureRaw); ok {
-		t.Fatal("expected capture.raw to be invalidated after wire mutation")
+	if len(out.Capture.Raw) != 0 {
+		t.Fatal("expected Capture.Raw to be invalidated after wire mutation")
 	}
 	if v, ok := out.GetMeta("tag"); !ok || v != "checked" {
 		t.Fatalf("meta[tag] = (%v, %v); want checked", v, ok)

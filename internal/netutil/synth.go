@@ -10,7 +10,7 @@ import (
 )
 
 // SynthesizeRawUDP builds a valid Raw IPv4 or IPv6 + UDP packet so L4 UDP
-// packets (or mutated L3 UDP packets whose MetaCaptureRaw was invalidated) can
+// packets (or mutated L3 UDP packets whose Capture.Raw was invalidated) can
 // be emitted to Raw IP sinks such as io/pcap, io/tun, or io/wireguard.
 func SynthesizeRawUDP(src, dst netip.AddrPort, payload []byte) ([]byte, error) {
 	srcIP := src.Addr().Unmap()

@@ -524,20 +524,12 @@ func isICMPEcho(p proto.Proto, typ uint8) bool {
 }
 
 // ExtractRawIP extracts a raw IPv4 or IPv6 packet from pkt, preferring
-// Packet.Capture.Raw (or Packet.Meta[packet.MetaCaptureRaw]), synthesizing a
-// Raw IPv4/IPv6 + UDP frame when pkt is a decoded UDP packet with valid
-// endpoints, and otherwise falling back to pkt.Payload when it contains a
-// valid IPv4/IPv6 header.
+// Packet.Capture.Raw, synthesizing a Raw IPv4/IPv6 + UDP frame when pkt is a
+// decoded UDP packet with valid endpoints, and otherwise falling back to
+// pkt.Payload when it contains a valid IPv4/IPv6 header.
 func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
 	if pkt == nil {
 		return nil, fmt.Errorf("nil packet")
-	}
-	if pkt.Meta != nil {
-		if rawVal, ok := pkt.Meta[packet.MetaCaptureRaw]; ok {
-			if raw, ok := rawVal.([]byte); ok && isRawIP(raw) {
-				return raw, nil
-			}
-		}
 	}
 	if pkt.Capture != nil && isRawIP(pkt.Capture.Raw) {
 		return pkt.Capture.Raw, nil

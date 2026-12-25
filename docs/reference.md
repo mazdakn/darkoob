@@ -159,7 +159,7 @@ Example: [`examples/tcp_proxy_filter.star`](../examples/tcp_proxy_filter.star).
 
 ### `io/afpacket`
 
-Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring `CAP_NET_RAW` (no `libpcap`/`tcpdump`). Decodes IPv4/IPv6 + L4 headers and attaches `capture.raw`, `capture.timestamp`, `capture.link_type` (`101`), and `capture.orig_len` metadata for `io.pcap`. Example: [`examples/packet_capture.star`](../examples/packet_capture.star).
+Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring `CAP_NET_RAW` (no `libpcap`/`tcpdump`). Decodes IPv4/IPv6 + L4 headers and attaches `Packet.Capture` metadata (raw bytes, timestamp, link type `101`, and original length) for `io.pcap`. Example: [`examples/packet_capture.star`](../examples/packet_capture.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -170,7 +170,7 @@ Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring
 
 ### `io/tun`
 
-Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` and `/dev/net/tun`. Emits decoded IPv4/IPv6 packets with raw bytes in `capture.raw`; `.reply` injects raw IP bytes back into the interface. Example: [`examples/wireguard_firewall.star`](../examples/wireguard_firewall.star).
+Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` and `/dev/net/tun`. Emits decoded IPv4/IPv6 packets with raw bytes in `Packet.Capture.Raw`; `.reply` injects raw IP bytes back into the interface. Example: [`examples/wireguard_firewall.star`](../examples/wireguard_firewall.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -199,7 +199,7 @@ Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` 
 
 ### `io/pcap`
 
-Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `capture.raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"`. `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`examples/pcap_replay_filter.star`](../examples/pcap_replay_filter.star).
+Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `Packet.Capture.Raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"`. `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`examples/pcap_replay_filter.star`](../examples/pcap_replay_filter.star).
 
 **`io.pcap`**
 

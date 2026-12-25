@@ -201,17 +201,14 @@ func TestDecodeRawIP(t *testing.T) {
 		if pkt.Size != uint32(len(raw)) {
 			t.Fatalf("Size = %d; want %d", pkt.Size, len(raw))
 		}
-		gotRaw, ok := pkt.GetMeta(packet.MetaCaptureRaw)
-		if !ok || !bytes.Equal(gotRaw.([]byte), raw) {
-			t.Fatalf("MetaCaptureRaw mismatch")
+		if pkt.Capture == nil || !bytes.Equal(pkt.Capture.Raw, raw) {
+			t.Fatalf("Capture.Raw mismatch")
 		}
-		gotTS, ok := pkt.GetMeta(packet.MetaCaptureTimestamp)
-		if !ok || !gotTS.(time.Time).Equal(ts) {
-			t.Fatalf("MetaCaptureTimestamp = %v; want %v", gotTS, ts)
+		if !pkt.Capture.Timestamp.Equal(ts) {
+			t.Fatalf("Capture.Timestamp = %v; want %v", pkt.Capture.Timestamp, ts)
 		}
-		gotLT, ok := pkt.GetMeta(packet.MetaCaptureLinkType)
-		if !ok || gotLT.(uint32) != LinkTypeRaw {
-			t.Fatalf("MetaCaptureLinkType = %v; want %d", gotLT, LinkTypeRaw)
+		if !pkt.Capture.HasLinkType || pkt.Capture.LinkType != LinkTypeRaw {
+			t.Fatalf("Capture.LinkType = (%d, %v); want %d", pkt.Capture.LinkType, pkt.Capture.HasLinkType, LinkTypeRaw)
 		}
 	})
 
@@ -310,9 +307,8 @@ func TestDecodeRawIP(t *testing.T) {
 		if pkt.Size != uint32(len(raw)) {
 			t.Fatalf("Size = %d; want %d", pkt.Size, len(raw))
 		}
-		gotOrig, _ := pkt.GetMeta(packet.MetaCaptureOrigLen)
-		if gotOrig.(uint32) != uint32(len(raw)) {
-			t.Fatalf("MetaCaptureOrigLen = %v; want %d", gotOrig, len(raw))
+		if pkt.Capture == nil || pkt.Capture.OrigLen != uint32(len(raw)) {
+			t.Fatalf("Capture.OrigLen = %+v; want %d", pkt.Capture, len(raw))
 		}
 	})
 

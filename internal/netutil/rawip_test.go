@@ -89,8 +89,8 @@ func TestDecodeRawIPv4(t *testing.T) {
 			pkt.Size != uint32(len(raw)+10) {
 			t.Fatalf("unexpected decoded UDP packet: %+v", pkt)
 		}
-		if lt, ok := pkt.GetMeta(packet.MetaCaptureLinkType); !ok || lt != netutil.LinkTypeRaw {
-			t.Fatalf("unexpected link type meta: %v (%v)", lt, ok)
+		if pkt.Capture == nil || !pkt.Capture.HasLinkType || pkt.Capture.LinkType != netutil.LinkTypeRaw {
+			t.Fatalf("unexpected capture link type: %+v", pkt.Capture)
 		}
 	})
 
@@ -231,14 +231,14 @@ func TestExtractRawIP(t *testing.T) {
 		t.Fatal("expected error for nil packet")
 	}
 
-	// Prefers MetaCaptureRaw over Payload.
+	// Prefers Capture.Raw over Payload.
 	pkt := &packet.Packet{
 		Payload: []byte("not-ip"),
-		Meta:    map[string]any{packet.MetaCaptureRaw: raw4},
+		Capture: &packet.CaptureMeta{Raw: raw4},
 	}
 	got, err := netutil.ExtractRawIP(pkt)
 	if err != nil || !bytes.Equal(got, raw4) {
-		t.Fatalf("ExtractRawIP(MetaCaptureRaw) = (%v, %v), want raw4", got, err)
+		t.Fatalf("ExtractRawIP(Capture.Raw) = (%v, %v), want raw4", got, err)
 	}
 
 	// Falls back to Payload for valid IPv4.
@@ -268,7 +268,7 @@ func TestExtractRawIP(t *testing.T) {
 		}
 	}
 
-	// Synthesizes Raw IPv4+UDP when MetaCaptureRaw is absent on a decoded UDP
+	// Synthesizes Raw IPv4+UDP when Capture.Raw is absent on a decoded UDP
 	// packet, even if Payload starts with 'E' (0x45) and is >= 20 bytes.
 	udpPkt := &packet.Packet{
 		Src:     netip.MustParseAddrPort("10.0.0.1:4000"),

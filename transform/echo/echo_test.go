@@ -57,9 +57,9 @@ func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
 		Src:     netip.MustParseAddrPort("10.0.0.1:12345"),
 		Dst:     netip.MustParseAddrPort("10.0.0.2:9000"),
 		Payload: []byte("hello"),
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:     []byte{0x45, 0, 0, 20},
-			packet.MetaCaptureOrigLen: uint32(33),
+		Capture: &packet.CaptureMeta{
+			Raw:     []byte{0x45, 0, 0, 20},
+			OrigLen: 33,
 		},
 	}
 
@@ -67,11 +67,11 @@ func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
 	if err != nil || act != engine.Continue {
 		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
 	}
-	if _, ok := out.GetMeta(packet.MetaCaptureRaw); ok {
-		t.Fatal("expected Echo.Process to invalidate stale MetaCaptureRaw")
+	if len(out.Capture.Raw) != 0 {
+		t.Fatal("expected Echo.Process to invalidate stale Capture.Raw")
 	}
-	if _, ok := out.GetMeta(packet.MetaCaptureOrigLen); ok {
-		t.Fatal("expected Echo.Process to invalidate stale MetaCaptureOrigLen")
+	if out.Capture.OrigLen != 0 {
+		t.Fatal("expected Echo.Process to invalidate stale Capture.OrigLen")
 	}
 }
 

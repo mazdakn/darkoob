@@ -246,18 +246,20 @@ func TestPacketSetPayload(t *testing.T) {
 
 	captured := &Packet{
 		Payload: []byte("orig"),
+		Capture: &CaptureMeta{
+			Raw:     []byte{0x45, 0, 0, 20},
+			OrigLen: 28,
+		},
 		Meta: map[string]any{
-			MetaCaptureRaw:     []byte{0x45, 0, 0, 20},
-			MetaCaptureOrigLen: uint32(28),
-			"custom":           "keep",
+			"custom": "keep",
 		},
 	}
 	captured.SetPayload([]byte("updated"))
-	if _, ok := captured.GetMeta(MetaCaptureRaw); ok {
-		t.Fatal("expected SetPayload to invalidate MetaCaptureRaw")
+	if len(captured.Capture.Raw) != 0 {
+		t.Fatal("expected SetPayload to invalidate Capture.Raw")
 	}
-	if _, ok := captured.GetMeta(MetaCaptureOrigLen); ok {
-		t.Fatal("expected SetPayload to invalidate MetaCaptureOrigLen")
+	if captured.Capture.OrigLen != 0 {
+		t.Fatal("expected SetPayload to invalidate Capture.OrigLen")
 	}
 	if v, ok := captured.GetMeta("custom"); !ok || v != "keep" {
 		t.Fatalf("expected custom meta preserved, got (%v, %v)", v, ok)
@@ -331,7 +333,7 @@ func TestHeadersFlagsParseAndClone(t *testing.T) {
 	}
 }
 
-func TestCaptureMetaGetDelInvalidateAndClone(t *testing.T) {
+func TestCaptureMetaInvalidateAndClone(t *testing.T) {
 	ts := time.Unix(1700000000, 500)
 	pkt := &Packet{
 		Proto:   proto.UDP,
@@ -345,19 +347,6 @@ func TestCaptureMetaGetDelInvalidateAndClone(t *testing.T) {
 		},
 	}
 
-	if v, ok := pkt.GetMeta(MetaCaptureRaw); !ok || !bytes.Equal(v.([]byte), pkt.Capture.Raw) {
-		t.Fatalf("GetMeta(MetaCaptureRaw) = (%v, %v)", v, ok)
-	}
-	if v, ok := pkt.GetMeta(MetaCaptureTimestamp); !ok || !v.(time.Time).Equal(ts) {
-		t.Fatalf("GetMeta(MetaCaptureTimestamp) = (%v, %v)", v, ok)
-	}
-	if v, ok := pkt.GetMeta(MetaCaptureLinkType); !ok || v.(uint32) != 101 {
-		t.Fatalf("GetMeta(MetaCaptureLinkType) = (%v, %v)", v, ok)
-	}
-	if v, ok := pkt.GetMeta(MetaCaptureOrigLen); !ok || v.(uint32) != 64 {
-		t.Fatalf("GetMeta(MetaCaptureOrigLen) = (%v, %v)", v, ok)
-	}
-
 	// Clone deep-copies Capture.Raw.
 	cp := pkt.Clone()
 	cp.Capture.Raw[0] = 0x60
@@ -365,33 +354,19 @@ func TestCaptureMetaGetDelInvalidateAndClone(t *testing.T) {
 		t.Fatalf("mutating cloned Capture.Raw affected original: %x", pkt.Capture.Raw)
 	}
 
-	// Meta map overrides CaptureMeta when explicitly set.
-	overrideTS := time.Unix(1800000000, 0)
-	pkt.SetMeta(MetaCaptureTimestamp, overrideTS)
-	if v, ok := pkt.GetMeta(MetaCaptureTimestamp); !ok || !v.(time.Time).Equal(overrideTS) {
-		t.Fatalf("expected Meta override for timestamp, got (%v, %v)", v, ok)
-	}
-
 	// InvalidateCaptureRaw clears Raw & OrigLen while preserving Timestamp & LinkType.
 	pkt.InvalidateCaptureRaw()
-	if _, ok := pkt.GetMeta(MetaCaptureRaw); ok {
-		t.Fatal("expected MetaCaptureRaw cleared after InvalidateCaptureRaw")
+	if pkt.Capture.Raw != nil {
+		t.Fatal("expected Capture.Raw cleared after InvalidateCaptureRaw")
 	}
-	if _, ok := pkt.GetMeta(MetaCaptureOrigLen); ok {
-		t.Fatal("expected MetaCaptureOrigLen cleared after InvalidateCaptureRaw")
+	if pkt.Capture.OrigLen != 0 {
+		t.Fatal("expected Capture.OrigLen cleared after InvalidateCaptureRaw")
 	}
-	if _, ok := pkt.GetMeta(MetaCaptureLinkType); !ok {
-		t.Fatal("expected MetaCaptureLinkType preserved after InvalidateCaptureRaw")
+	if !pkt.Capture.HasLinkType || pkt.Capture.LinkType != 101 {
+		t.Fatal("expected Capture.LinkType preserved after InvalidateCaptureRaw")
 	}
-
-	// DelMeta clears CaptureMeta fields too.
-	pkt.DelMeta(MetaCaptureLinkType)
-	pkt.DelMeta(MetaCaptureTimestamp)
-	if _, ok := pkt.GetMeta(MetaCaptureLinkType); ok {
-		t.Fatal("expected MetaCaptureLinkType cleared after DelMeta")
-	}
-	if _, ok := pkt.GetMeta(MetaCaptureTimestamp); ok {
-		t.Fatal("expected MetaCaptureTimestamp cleared after DelMeta")
+	if !pkt.Capture.Timestamp.Equal(ts) {
+		t.Fatal("expected Capture.Timestamp preserved after InvalidateCaptureRaw")
 	}
 }
 

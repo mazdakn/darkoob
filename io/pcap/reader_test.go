@@ -47,14 +47,14 @@ func TestReaderWriterRoundTripRawIP(t *testing.T) {
 		Src:     netip.MustParseAddrPort("10.0.0.1:12345"),
 		Dst:     netip.MustParseAddrPort("10.0.0.2:53"),
 		Payload: []byte("dns-query"),
-		Meta:    map[string]any{packet.MetaCaptureTimestamp: t1},
+		Capture: &packet.CaptureMeta{Timestamp: t1},
 	}
 	p2 := &packet.Packet{
 		Proto:   proto.UDP,
 		Src:     netip.MustParseAddrPort("[fd00::1]:54321"),
 		Dst:     netip.MustParseAddrPort("[fd00::2]:9000"),
 		Payload: []byte("ipv6-msg"),
-		Meta:    map[string]any{packet.MetaCaptureTimestamp: t2},
+		Capture: &packet.CaptureMeta{Timestamp: t2},
 	}
 
 	if err := w.Write(context.Background(), p1); err != nil {
@@ -94,14 +94,14 @@ func TestReaderWriterRoundTripRawIP(t *testing.T) {
 	if got[0].Proto != proto.UDP || got[0].Src != p1.Src || got[0].Dst != p1.Dst || string(got[0].Payload) != "dns-query" {
 		t.Fatalf("pkt[0] mismatch: %+v", got[0])
 	}
-	if ts, ok := got[0].GetMeta(packet.MetaCaptureTimestamp); !ok || !ts.(time.Time).Equal(t1) {
-		t.Fatalf("pkt[0] timestamp = (%v, %v); want %v", ts, ok, t1)
+	if got[0].Capture == nil || !got[0].Capture.Timestamp.Equal(t1) {
+		t.Fatalf("pkt[0] timestamp = %+v; want %v", got[0].Capture, t1)
 	}
 	if got[1].Proto != proto.UDP || got[1].Src != p2.Src || got[1].Dst != p2.Dst || string(got[1].Payload) != "ipv6-msg" {
 		t.Fatalf("pkt[1] mismatch: %+v", got[1])
 	}
-	if ts, ok := got[1].GetMeta(packet.MetaCaptureTimestamp); !ok || !ts.(time.Time).Equal(t2) {
-		t.Fatalf("pkt[1] timestamp = (%v, %v); want %v", ts, ok, t2)
+	if got[1].Capture == nil || !got[1].Capture.Timestamp.Equal(t2) {
+		t.Fatalf("pkt[1] timestamp = %+v; want %v", got[1].Capture, t2)
 	}
 
 	// Idempotent Close.
@@ -175,11 +175,11 @@ func TestReaderEthernetVLANLinuxSLLBigEndianAndNanosec(t *testing.T) {
 	if len(ethGot) != 1 || string(ethGot[0].Payload) != "encap" || ethGot[0].Dst.Port() != 8000 {
 		t.Fatalf("unexpected eth packet: %+v", ethGot)
 	}
-	if gotTS, _ := ethGot[0].GetMeta(packet.MetaCaptureTimestamp); !gotTS.(time.Time).Equal(ts) {
-		t.Fatalf("nanosec timestamp = %v; want %v", gotTS, ts)
+	if ethGot[0].Capture == nil || !ethGot[0].Capture.Timestamp.Equal(ts) {
+		t.Fatalf("nanosec timestamp = %+v; want %v", ethGot[0].Capture, ts)
 	}
-	if lt, _ := ethGot[0].GetMeta(packet.MetaCaptureLinkType); lt != LinkTypeEthernet {
-		t.Fatalf("link_type meta = %v; want %d", lt, LinkTypeEthernet)
+	if !ethGot[0].Capture.HasLinkType || ethGot[0].Capture.LinkType != LinkTypeEthernet {
+		t.Fatalf("link_type = %+v; want %d", ethGot[0].Capture, LinkTypeEthernet)
 	}
 
 	// Linux SLL (tcpdump -i any) + IPv4 UDP.

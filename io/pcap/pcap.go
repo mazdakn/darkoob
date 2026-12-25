@@ -1,10 +1,10 @@
 // Package pcap provides a libpcap (.pcap) Output I/O module for darkoob.
 //
-// Packets with Packet.Meta[packet.MetaCaptureRaw] (such as those emitted by
-// io/afpacket) are written verbatim with their capture timestamp and original
-// length. For L4 UDP packets without raw capture bytes (such as packets tapped
-// from io/udp.Server via a FanOut), Writer synthesizes a valid Raw IPv4/IPv6 +
-// UDP frame when using LinkTypeRaw.
+// Packets with Packet.Capture.Raw (such as those emitted by io/afpacket) are
+// written verbatim with their capture timestamp and original length. For L4 UDP
+// packets without raw capture bytes (such as packets tapped from io/udp.Server
+// via a FanOut), Writer synthesizes a valid Raw IPv4/IPv6 + UDP frame when
+// using LinkTypeRaw.
 package pcap
 
 import (
@@ -241,7 +241,7 @@ func (w *Writer) Close() error {
 }
 
 func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
-	if pkt.Meta == nil && pkt.Capture != nil && len(pkt.Capture.Raw) > 0 {
+	if pkt.Capture != nil && len(pkt.Capture.Raw) > 0 {
 		if pkt.Capture.HasLinkType && pkt.Capture.LinkType != w.linkType {
 			return nil, 0, fmt.Errorf("capture link_type %d does not match pcap link_type %d", pkt.Capture.LinkType, w.linkType)
 		}
@@ -252,25 +252,6 @@ func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
 			origLen = pkt.Size
 		}
 		return pkt.Capture.Raw, origLen, nil
-	}
-
-	if rawVal, ok := pkt.GetMeta(packet.MetaCaptureRaw); ok {
-		if raw, ok := rawVal.([]byte); ok && len(raw) > 0 {
-			if ltVal, hasLT := pkt.GetMeta(packet.MetaCaptureLinkType); hasLT {
-				if lt, ok := ltVal.(uint32); ok && lt != w.linkType {
-					return nil, 0, fmt.Errorf("capture link_type %d does not match pcap link_type %d", lt, w.linkType)
-				}
-			}
-			origLen := uint32(len(raw))
-			if origVal, ok := pkt.GetMeta(packet.MetaCaptureOrigLen); ok {
-				if n, ok := origVal.(uint32); ok && n > origLen {
-					origLen = n
-				}
-			} else if pkt.Size > origLen {
-				origLen = pkt.Size
-			}
-			return raw, origLen, nil
-		}
 	}
 
 	if w.linkType == LinkTypeRaw {
@@ -297,13 +278,8 @@ func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {
 }
 
 func extractTimestamp(pkt *packet.Packet) time.Time {
-	if pkt.Meta == nil && pkt.Capture != nil && !pkt.Capture.Timestamp.IsZero() {
+	if pkt.Capture != nil && !pkt.Capture.Timestamp.IsZero() {
 		return pkt.Capture.Timestamp
-	}
-	if tsVal, ok := pkt.GetMeta(packet.MetaCaptureTimestamp); ok {
-		if ts, ok := tsVal.(time.Time); ok && !ts.IsZero() {
-			return ts
-		}
 	}
 	return time.Now()
 }

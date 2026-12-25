@@ -131,10 +131,10 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	pkt := &packet.Packet{
 		Proto: proto.UDP,
 		Size:  40,
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:       rawBytes,
-			packet.MetaCaptureTimestamp: ts,
-			packet.MetaCaptureOrigLen:   uint32(48),
+		Capture: &packet.CaptureMeta{
+			Raw:       rawBytes,
+			Timestamp: ts,
+			OrigLen:   48,
 		},
 	}
 
@@ -349,15 +349,16 @@ func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
 		t.Fatalf("pcap file mode = %#o; want 0600", perm)
 	}
 
-	// Mismatched MetaCaptureLinkType must be rejected.
+	// Mismatched Capture.LinkType must be rejected.
 	mismatch := &packet.Packet{
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:      []byte{0x45, 0, 0, 20},
-			packet.MetaCaptureLinkType: LinkTypeEthernet,
+		Capture: &packet.CaptureMeta{
+			Raw:         []byte{0x45, 0, 0, 20},
+			LinkType:    LinkTypeEthernet,
+			HasLinkType: true,
 		},
 	}
 	if err := w.Write(context.Background(), mismatch); err == nil {
-		t.Fatal("expected error for mismatched MetaCaptureLinkType")
+		t.Fatal("expected error for mismatched Capture.LinkType")
 	}
 
 	// Plain non-IP, non-UDP payload must not be dumped raw into a LinkTypeRaw stream.
@@ -386,11 +387,12 @@ func BenchmarkWriterRawCapture(b *testing.B) {
 	raw[0] = 0x45
 	pkt := &packet.Packet{
 		Size: 128,
-		Meta: map[string]any{
-			packet.MetaCaptureRaw:       raw,
-			packet.MetaCaptureTimestamp: time.Unix(1700000000, 0),
-			packet.MetaCaptureLinkType:  LinkTypeRaw,
-			packet.MetaCaptureOrigLen:   uint32(128),
+		Capture: &packet.CaptureMeta{
+			Raw:         raw,
+			Timestamp:   time.Unix(1700000000, 0),
+			LinkType:    LinkTypeRaw,
+			HasLinkType: true,
+			OrigLen:     128,
 		},
 	}
 	ctx := context.Background()

@@ -5,26 +5,10 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
-	"time"
 
 	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/proto"
-)
-
-// Well-known Packet.Meta keys shared by packet capture inputs (such as
-// io/afpacket) and capture sinks (such as io/pcap).
-const (
-	// MetaCaptureRaw holds the raw captured packet bytes ([]byte).
-	MetaCaptureRaw = "capture.raw"
-	// MetaCaptureTimestamp holds the packet capture time (time.Time).
-	MetaCaptureTimestamp = "capture.timestamp"
-	// MetaCaptureLinkType holds the libpcap LINKTYPE/DLT identifier (uint32),
-	// e.g., 101 for LINKTYPE_RAW (Raw IPv4/IPv6).
-	MetaCaptureLinkType = "capture.link_type"
-	// MetaCaptureOrigLen holds the original on-the-wire packet length before
-	// snaplen truncation (uint32).
-	MetaCaptureOrigLen = "capture.orig_len"
 )
 
 type Packet struct {
@@ -77,80 +61,32 @@ func (p *Packet) SetMeta(key string, val any) {
 }
 
 // GetMeta returns the metadata value associated with key, if present.
-// Well-known capture metadata keys (MetaCapture*) fall back to p.Capture when
-// not explicitly set in p.Meta.
 func (p *Packet) GetMeta(key string) (any, bool) {
-	if p == nil {
+	if p == nil || p.Meta == nil {
 		return nil, false
 	}
-	if p.Meta != nil {
-		if val, ok := p.Meta[key]; ok {
-			return val, true
-		}
-	}
-	if p.Capture != nil {
-		switch key {
-		case MetaCaptureRaw:
-			if len(p.Capture.Raw) > 0 {
-				return p.Capture.Raw, true
-			}
-		case MetaCaptureTimestamp:
-			if !p.Capture.Timestamp.IsZero() {
-				return p.Capture.Timestamp, true
-			}
-		case MetaCaptureLinkType:
-			if p.Capture.HasLinkType {
-				return p.Capture.LinkType, true
-			}
-		case MetaCaptureOrigLen:
-			if p.Capture.OrigLen > 0 {
-				return p.Capture.OrigLen, true
-			}
-		}
-	}
-	return nil, false
+	val, ok := p.Meta[key]
+	return val, ok
 }
 
-// DelMeta removes key from p.Meta (and clears the corresponding CaptureMeta
-// field for well-known MetaCapture* keys).
+// DelMeta removes key from p.Meta.
 func (p *Packet) DelMeta(key string) {
-	if p == nil || key == "" {
+	if p == nil || key == "" || p.Meta == nil {
 		return
 	}
-	if p.Meta != nil {
-		delete(p.Meta, key)
-	}
-	if p.Capture != nil {
-		switch key {
-		case MetaCaptureRaw:
-			p.Capture.Raw = nil
-		case MetaCaptureTimestamp:
-			p.Capture.Timestamp = time.Time{}
-		case MetaCaptureLinkType:
-			p.Capture.LinkType = 0
-			p.Capture.HasLinkType = false
-		case MetaCaptureOrigLen:
-			p.Capture.OrigLen = 0
-		}
-	}
+	delete(p.Meta, key)
 }
 
 // InvalidateCaptureRaw removes cached raw capture wire bytes and original wire
-// length metadata (Capture.Raw/OrigLen and MetaCaptureRaw/MetaCaptureOrigLen).
-// Callers that mutate wire-level fields (Src, Dst, Proto, Payload) should call
-// this so downstream L3 sinks do not emit stale pre-mutation bytes.
+// length metadata (Capture.Raw and Capture.OrigLen). Callers that mutate
+// wire-level fields (Src, Dst, Proto, Payload) should call this so downstream
+// L3 sinks do not emit stale pre-mutation bytes.
 func (p *Packet) InvalidateCaptureRaw() {
-	if p == nil {
+	if p == nil || p.Capture == nil {
 		return
 	}
-	if p.Capture != nil {
-		p.Capture.Raw = nil
-		p.Capture.OrigLen = 0
-	}
-	if p.Meta != nil {
-		delete(p.Meta, MetaCaptureRaw)
-		delete(p.Meta, MetaCaptureOrigLen)
-	}
+	p.Capture.Raw = nil
+	p.Capture.OrigLen = 0
 }
 
 // SetPayload replaces p.Payload with a copy of payload, adjusts p.Size to
