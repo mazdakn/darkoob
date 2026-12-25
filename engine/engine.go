@@ -313,7 +313,7 @@ func (e *Engine) Start(ctx context.Context) error {
 					e.deliver(emitCtx, chain.Name(), chain, pkt)
 					return nil
 				})
-				e.recordInputExit(rs, in.Name(), err, runCtx)
+				e.recordInputExit(runCtx, rs, in.Name(), err)
 			})
 			continue
 		}
@@ -344,7 +344,7 @@ func (e *Engine) Start(ctx context.Context) error {
 						return runCtx.Err()
 					}
 				})
-				e.recordInputExit(rs, in.Name(), err, runCtx)
+				e.recordInputExit(runCtx, rs, in.Name(), err)
 			})
 		}
 
@@ -577,7 +577,7 @@ func isCtxDone(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (e *Engine) recordInputExit(rs *runState, name string, err error, runCtx context.Context) {
+func (e *Engine) recordInputExit(runCtx context.Context, rs *runState, name string, err error) {
 	if err == nil || isCtxDone(err) || runCtx.Err() != nil {
 		return
 	}
@@ -634,8 +634,8 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 		if out == nil {
 			return nil
 		}
-		comparable := reflect.TypeOf(out).Comparable()
-		if comparable {
+		isComparable := reflect.TypeOf(out).Comparable()
+		if isComparable {
 			if visiting[out] {
 				if ignoreCycles {
 					return nil

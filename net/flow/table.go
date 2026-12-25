@@ -517,9 +517,9 @@ func (t *Table) Stats() Stats {
 	}
 }
 
-// FlowSnapshot is a read-only point-in-time view of an active Flow suitable
+// Snapshot is a read-only point-in-time view of an active Flow suitable
 // for JSON/admin inspection.
-type FlowSnapshot struct {
+type Snapshot struct {
 	ID         ID             `json:"id"`
 	Proto      string         `json:"proto"`
 	Src        string         `json:"src"`
@@ -538,7 +538,7 @@ type FlowSnapshot struct {
 
 // Snapshot returns up to limit active flows sorted by ascending Flow ID.
 // If limit <= 0, all active flows are returned.
-func (t *Table) Snapshot(limit int) []FlowSnapshot {
+func (t *Table) Snapshot(limit int) []Snapshot {
 	if t == nil {
 		return nil
 	}
@@ -551,11 +551,11 @@ func (t *Table) Snapshot(limit int) []FlowSnapshot {
 	if limit > 0 && len(flows) > limit {
 		flows = flows[:limit]
 	}
-	out := make([]FlowSnapshot, 0, len(flows))
+	out := make([]Snapshot, 0, len(flows))
 	for _, f := range flows {
 		orig := f.OrigTuple()
 		reply := f.ReplyTuple()
-		out = append(out, FlowSnapshot{
+		out = append(out, Snapshot{
 			ID:         f.ID(),
 			Proto:      orig.Proto.String(),
 			Src:        orig.Src.String(),
@@ -612,8 +612,8 @@ func (t *Table) reserveSlot() bool {
 	}
 }
 
-func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) bool {
-	return t.expireFlowIfIdle(ctx, f, now, false)
+func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) {
+	t.expireFlowIfIdle(ctx, f, now, false)
 }
 
 func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {

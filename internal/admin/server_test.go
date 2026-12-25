@@ -116,7 +116,7 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /debug/flows: %v", err)
 	}
-	var snaps []flow.FlowSnapshot
+	var snaps []flow.Snapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snaps); err != nil {
 		_ = resp.Body.Close()
 		t.Fatalf("decode /debug/flows: %v", err)

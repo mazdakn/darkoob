@@ -112,7 +112,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte(FormatPrometheus(s.eng.Metrics())))
+	_, _ = w.Write([]byte(formatPrometheus(s.eng.Metrics())))
 }
 
 func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
@@ -129,12 +129,12 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
-	var snaps []flow.FlowSnapshot
+	var snaps []flow.Snapshot
 	if tbl := s.eng.FlowTable(); tbl != nil {
 		snaps = tbl.Snapshot(limit)
 	}
 	if snaps == nil {
-		snaps = []flow.FlowSnapshot{}
+		snaps = []flow.Snapshot{}
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -143,9 +143,9 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	_ = enc.Encode(snaps)
 }
 
-// FormatPrometheus renders metrics in standard Prometheus text exposition
+// formatPrometheus renders metrics in standard Prometheus text exposition
 // format, grouping samples by metric family name in sorted order.
-func FormatPrometheus(metrics []engine.Metric) string {
+func formatPrometheus(metrics []engine.Metric) string {
 	if len(metrics) == 0 {
 		return ""
 	}

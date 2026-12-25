@@ -16,9 +16,9 @@ type ReplyWriter interface {
 	WriteReply(ctx context.Context, pkt *packet.Packet) error
 }
 
-// ComparableReplyWriter constrains ReplyOutput type arguments so ReplyOutput
+// comparableReplyWriter constrains ReplyOutput type arguments so ReplyOutput
 // values remain comparable (required by Engine's module deduplication).
-type ComparableReplyWriter interface {
+type comparableReplyWriter interface {
 	comparable
 	ReplyWriter
 }
@@ -26,7 +26,7 @@ type ComparableReplyWriter interface {
 // ReplyOutput is a comparable value-type engine.Output adapter forwarding
 // Write calls to a parent ReplyWriter (io/tcp.Server, io/udp.Server,
 // io/tun.Device).
-type ReplyOutput[T ComparableReplyWriter] struct {
+type ReplyOutput[T comparableReplyWriter] struct {
 	Parent T
 }
 
@@ -42,7 +42,7 @@ func (r ReplyOutput[T]) Write(ctx context.Context, pkt *packet.Packet) error {
 }
 
 // ReplyOutputPort resolves the standard "reply" output port for a ReplyWriter.
-func ReplyOutputPort[T ComparableReplyWriter](label string, parent T, portName string) (engine.Output, error) {
+func ReplyOutputPort[T comparableReplyWriter](label string, parent T, portName string) (engine.Output, error) {
 	switch portName {
 	case "reply":
 		return ReplyOutput[T]{Parent: parent}, nil
