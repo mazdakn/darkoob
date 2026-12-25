@@ -19,11 +19,10 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/internal/starutil"
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/packet"
+	dkstar "github.com/mazdakn/darkoob/starlark"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -113,7 +112,7 @@ func Validate(filename string, src any, cfg LoadConfig) error {
 }
 
 func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error) {
-	data, err := starutil.ReadScriptFile(path, starutil.MaxScriptBytes)
+	data, err := dkstar.ReadScriptFile(path, dkstar.MaxScriptBytes)
 	if err != nil {
 		return nil, "", cfg, fmt.Errorf("read starlark config %q: %w", path, err)
 	}
@@ -233,15 +232,15 @@ type chainDef struct {
 	from         []*endpointHandle
 	fanIn        bool
 	fanInBufSize int
-	transforms   []module.Transformer
+	transforms   []engine.Transformer
 	to           *endpointHandle
 }
 
 func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	maxSteps := defaultMaxSteps
 	if cfg.MaxSteps > 0 {
-		if cfg.MaxSteps > starutil.MaxAllowedSteps {
-			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, starutil.MaxAllowedSteps, cfg.MaxSteps)
+		if cfg.MaxSteps > dkstar.MaxAllowedSteps {
+			return nil, fmt.Errorf("starlark %s: max_steps must be in [1, %d], got %d", filename, dkstar.MaxAllowedSteps, cfg.MaxSteps)
 		}
 		maxSteps = cfg.MaxSteps
 	}
@@ -279,12 +278,12 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	}
 	thread.SetMaxExecutionSteps(maxSteps)
 
-	if _, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, filename, src, env.predeclared()); err != nil {
+	if _, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, filename, src, env.predeclared()); err != nil {
 		return nil, fmt.Errorf("starlark %s: %w", filename, err)
 	}
 
 	if cfg.LogLevel != "" {
-		if _, err := logutil.ParseLevel(cfg.LogLevel); err != nil {
+		if _, err := util.ParseLogLevel(cfg.LogLevel); err != nil {
 			return nil, fmt.Errorf("validate %s: %w", filename, err)
 		}
 		env.logLevel = strings.ToLower(cfg.LogLevel)
@@ -334,13 +333,13 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 
 	e.cache[target] = nil
 
-	data, err := starutil.ReadScriptFile(target, starutil.MaxScriptBytes)
+	data, err := dkstar.ReadScriptFile(target, dkstar.MaxScriptBytes)
 	if err != nil {
 		e.cache[target] = &loadCacheEntry{err: err}
 		return nil, err
 	}
 
-	globals, err := starlark.ExecFileOptions(starutil.FileOptions(), thread, target, data, e.predeclared())
+	globals, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, target, data, e.predeclared())
 	e.cache[target] = &loadCacheEntry{globals: globals, err: err}
 	return globals, err
 }
@@ -623,7 +622,7 @@ func (b *buildState) cleanup() {
 }
 
 func (e *scriptEnv) build() (*Result, error) {
-	logger, err := logutil.New(e.logLevel)
+	logger, err := util.NewLogger(e.logLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +692,7 @@ func (b *buildState) run() (*Result, error) {
 		if len(ch.from) == 0 {
 			continue
 		}
-		inputs := make([]module.Input, 0, len(ch.from))
+		inputs := make([]engine.Input, 0, len(ch.from))
 		for _, from := range ch.from {
 			in, err := b.resolveInput(from)
 			if err != nil {
@@ -765,7 +764,7 @@ func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
 	}
 
 	if len(def.branches) > 0 {
-		cfg.Branches = make([]module.Output, 0, len(def.branches))
+		cfg.Branches = make([]engine.Output, 0, len(def.branches))
 		for _, br := range def.branches {
 			out, err := b.resolveOutput(br)
 			if err != nil {
@@ -790,8 +789,8 @@ func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
 	return fo, nil
 }
 
-func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]module.Output, engine.RouteFunc, error) {
-	var branches []module.Output
+func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Output, engine.RouteFunc, error) {
+	var branches []engine.Output
 	branchIdx := make(map[string]int)
 
 	intern := func(ep *endpointHandle) (int, error) {
@@ -842,26 +841,26 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]module.Ou
 	return branches, router, nil
 }
 
-func (b *buildState) resolveInput(ep *endpointHandle) (module.Input, error) {
+func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
 	inst, ok := b.ioInsts[ep.module]
 	if !ok {
 		return nil, fmt.Errorf("unknown io module %q", ep.module)
 	}
 	if ep.port != "" {
-		ports, ok := inst.(module.InputPorts)
+		ports, ok := inst.(engine.InputPorts)
 		if !ok {
 			return nil, fmt.Errorf("io module %q does not expose named input ports", ep.module)
 		}
 		return ports.InputPort(ep.port)
 	}
-	in, ok := inst.(module.Input)
+	in, ok := inst.(engine.Input)
 	if !ok {
 		return nil, fmt.Errorf("io module %q is not an Input", ep.module)
 	}
 	return in, nil
 }
 
-func (b *buildState) resolveOutput(ep *endpointHandle) (module.Output, error) {
+func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	switch ep.kind {
 	case kindChain:
 		return b.buildChain(ep.module)
@@ -873,13 +872,13 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (module.Output, error) {
 		return nil, fmt.Errorf("unknown output target %q", ep.module)
 	}
 	if ep.port != "" {
-		ports, ok := inst.(module.OutputPorts)
+		ports, ok := inst.(engine.OutputPorts)
 		if !ok {
 			return nil, fmt.Errorf("io module %q does not expose named output ports", ep.module)
 		}
 		return ports.OutputPort(ep.port)
 	}
-	out, ok := inst.(module.Output)
+	out, ok := inst.(engine.Output)
 	if !ok {
 		return nil, fmt.Errorf("io module %q is not an Output", ep.module)
 	}

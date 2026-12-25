@@ -9,7 +9,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -53,12 +52,12 @@ func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
 
 	fwdChain, _ := engine.NewChain(engine.ChainConfig{
 		Name:         "forward",
-		Transformers: []module.Transformer{fwdFilter},
+		Transformers: []engine.Transformer{fwdFilter},
 		Output:       cli,
 	})
 	revChain, _ := engine.NewChain(engine.ChainConfig{
 		Name:         "reverse",
-		Transformers: []module.Transformer{revFilter},
+		Transformers: []engine.Transformer{revFilter},
 		Output:       srv.ReplyOutput(),
 	})
 

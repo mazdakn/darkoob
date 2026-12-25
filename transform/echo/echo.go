@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -20,7 +20,7 @@ type Config struct {
 	Prefix []byte
 }
 
-// Echo implements module.Transformer by swapping pkt.Src with pkt.Dst (and
+// Echo implements engine.Transformer by swapping pkt.Src with pkt.Dst (and
 // pkt.IngressIface with pkt.EgressIface) so downstream reply outputs send the
 // packet back to its sender.
 type Echo struct {
@@ -28,7 +28,7 @@ type Echo struct {
 	prefix []byte
 }
 
-var _ module.Transformer = (*Echo)(nil)
+var _ engine.Transformer = (*Echo)(nil)
 
 // New creates an Echo transformer with the supplied configuration.
 func New(cfg Config) *Echo {
@@ -48,9 +48,9 @@ func (e *Echo) Name() string {
 
 // Process swaps source and destination metadata on pkt and optionally prepends
 // the configured prefix to pkt.Payload.
-func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	if pkt == nil {
-		return nil, module.Drop, fmt.Errorf("echo %q: nil packet", e.name)
+		return nil, engine.Drop, fmt.Errorf("echo %q: nil packet", e.name)
 	}
 
 	pkt.Src, pkt.Dst = pkt.Dst, pkt.Src
@@ -77,5 +77,5 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, m
 		pkt.Size = uint32(min(size, math.MaxUint32))
 	}
 
-	return pkt, module.Continue, nil
+	return pkt, engine.Continue, nil
 }

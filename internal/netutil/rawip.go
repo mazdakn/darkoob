@@ -19,7 +19,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -126,7 +126,7 @@ type RawIPLoopConfig struct {
 // RunRawIPLoop runs the standard raw IPv4/IPv6 read-decode-emit loop until
 // ctx is canceled, EOF/close occurs, MaxPackets is reached, or a fatal read
 // error is returned.
-func RunRawIPLoop(ctx context.Context, emit module.EmitFunc, cfg RawIPLoopConfig) error {
+func RunRawIPLoop(ctx context.Context, emit engine.EmitFunc, cfg RawIPLoopConfig) error {
 	if emit == nil {
 		return fmt.Errorf("%s %q: emit function must not be nil", cfg.Label, cfg.Name)
 	}

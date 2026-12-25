@@ -316,7 +316,7 @@ Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in pl
 | `name` | `string` (required) | — | Module name |
 | `prefix` | `string` | `""` | Optional byte prefix prepended to echoed payloads |
 
-### `transform/starlark`
+### `starlark` (`transform.starlark`)
 
 Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (and its `*flow.Flow` when tracked). Example: [`examples/flow_hooks_rewrite.star`](../examples/flow_hooks_rewrite.star).
 

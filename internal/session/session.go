@@ -1,5 +1,5 @@
 // Package session provides a generic, bounded, idle-reaped session table and
-// reply module.Input adapter shared by io/tcp and io/udp.
+// reply engine.Input adapter shared by io/tcp and io/udp.
 package session
 
 import (
@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -80,7 +80,7 @@ func ClientStatus(msg string, remoteAddr netip.AddrPort, bidirectional bool) (st
 }
 
 // InputPort resolves the standard "reply" input port for bidirectional clients.
-func InputPort(label, modName string, bidirectional bool, portName string, reply module.Input) (module.Input, error) {
+func InputPort(label, modName string, bidirectional bool, portName string, reply engine.Input) (engine.Input, error) {
 	switch portName {
 	case "reply":
 		if !bidirectional {
@@ -451,7 +451,7 @@ func closeAll[T any](sessions []*Session[T]) {
 	}
 }
 
-// ReplyInput is a comparable value-type module.Input adapter that streams
+// ReplyInput is a comparable value-type engine.Input adapter that streams
 // upstream replies buffered by a Table into a reverse Engine Chain.
 type ReplyInput[T any] struct {
 	label  string
@@ -462,7 +462,7 @@ type ReplyInput[T any] struct {
 }
 
 var (
-	_ module.Input = ReplyInput[any]{}
+	_ engine.Input = ReplyInput[any]{}
 	_ io.Closer    = ReplyInput[any]{}
 )
 
@@ -482,7 +482,7 @@ func (r ReplyInput[T]) Name() string { return r.name + "-replies" }
 
 func (r ReplyInput[T]) Close() error { return r.closer.Close() }
 
-func (r ReplyInput[T]) Run(ctx context.Context, emit module.EmitFunc) error {
+func (r ReplyInput[T]) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if r.table == nil || r.table.replies == nil {
 		return fmt.Errorf("%s %q: ReplyInput requires Bidirectional: true", r.label, r.name)
 	}

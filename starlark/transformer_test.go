@@ -9,15 +9,15 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
-	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
+	"github.com/mazdakn/darkoob/starlark"
 )
 
 func TestStarlarkTransformMutateDropAndMeta(t *testing.T) {
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "rewrite",
 		Code: `
 def transform(pkt):
@@ -34,7 +34,7 @@ def transform(pkt):
 `,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewTransformer: %v", err)
 	}
 	if tx.Name() != "rewrite" {
 		t.Fatalf("Name() = %q; want rewrite", tx.Name())
@@ -53,7 +53,7 @@ def transform(pkt):
 	}
 
 	out, act, err := tx.Process(context.Background(), pkt)
-	if err != nil || act != module.Continue || out != pkt {
+	if err != nil || act != engine.Continue || out != pkt {
 		t.Fatalf("Process = (%v, %v, %v); want (pkt, Continue, nil)", out, act, err)
 	}
 	if string(out.Payload) != "68:hi" {
@@ -77,7 +77,7 @@ def transform(pkt):
 		Payload: []byte("please DROP"),
 	}
 	out, act, err = tx.Process(context.Background(), dropPkt)
-	if err != nil || act != module.Drop || out != nil {
+	if err != nil || act != engine.Drop || out != nil {
 		t.Fatalf("DROP Process = (%v, %v, %v); want (nil, Drop, nil)", out, act, err)
 	}
 }
@@ -100,7 +100,7 @@ func TestStarlarkTransformFlowAccess(t *testing.T) {
 	}
 	f.SetMeta("tier", "vip")
 
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "flow-tx",
 		Code: `
 def transform(pkt):
@@ -113,7 +113,7 @@ def transform(pkt):
 `,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewTransformer: %v", err)
 	}
 
 	pkt := &packet.Packet{
@@ -125,7 +125,7 @@ def transform(pkt):
 		Direction: dir,
 	}
 	out, act, err := tx.Process(context.Background(), pkt)
-	if err != nil || act != module.Continue {
+	if err != nil || act != engine.Continue {
 		t.Fatalf("Process: (%v, %v, %v)", out, act, err)
 	}
 	if string(out.Payload) != "vip:hello" {
@@ -147,13 +147,13 @@ def run_pkt(pkt):
 		t.Fatalf("write file: %v", err)
 	}
 
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := starlark.NewTransformer(starlark.Options{
 		File:     path,
 		Entry:    "run_pkt",
 		MaxSteps: 50_000,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewTransformer: %v", err)
 	}
 
 	var wg sync.WaitGroup
@@ -162,7 +162,7 @@ def run_pkt(pkt):
 			for range 20 {
 				p := &packet.Packet{Payload: []byte("x")}
 				out, act, err := tx.Process(context.Background(), p)
-				if err != nil || act != module.Continue || string(out.Payload) != "ok:x" {
+				if err != nil || act != engine.Continue || string(out.Payload) != "ok:x" {
 					t.Errorf("concurrent Process = (%v, %v, %v)", out, act, err)
 					return
 				}
@@ -172,7 +172,7 @@ def run_pkt(pkt):
 	wg.Wait()
 
 	// Step budget exhaustion errors cleanly.
-	slow, err := starlarktx.New(starlarktx.Config{
+	slow, err := starlark.NewTransformer(starlark.Options{
 		Code: `
 def transform(pkt):
     total = 0
@@ -183,7 +183,7 @@ def transform(pkt):
 		MaxSteps: 100,
 	})
 	if err != nil {
-		t.Fatalf("New slow: %v", err)
+		t.Fatalf("NewTransformer slow: %v", err)
 	}
 	p := &packet.Packet{Payload: []byte("x")}
 	if _, _, err := slow.Process(context.Background(), p); err == nil || !strings.Contains(err.Error(), "too many steps") {
@@ -191,9 +191,9 @@ def transform(pkt):
 	}
 
 	// Invalid return type errors cleanly.
-	badRet, err := starlarktx.New(starlarktx.Config{Code: `def transform(pkt): return 123`})
+	badRet, err := starlark.NewTransformer(starlark.Options{Code: `def transform(pkt): return 123`})
 	if err != nil {
-		t.Fatalf("New badRet: %v", err)
+		t.Fatalf("NewTransformer badRet: %v", err)
 	}
 	if _, _, err := badRet.Process(context.Background(), p); err == nil || !strings.Contains(err.Error(), "invalid return type") {
 		t.Fatalf("expected invalid return type error, got %v", err)
@@ -201,13 +201,13 @@ def transform(pkt):
 
 	// Assigning a non-scalar/unconvertible value to a read-only attribute fails
 	// with "is not writable" before attempting any value conversion.
-	badAttr, err := starlarktx.New(starlarktx.Config{Code: `
+	badAttr, err := starlark.NewTransformer(starlark.Options{Code: `
 def transform(pkt):
     pkt.bogus = [1, 2, 3]
     return CONTINUE
 `})
 	if err != nil {
-		t.Fatalf("New badAttr: %v", err)
+		t.Fatalf("NewTransformer badAttr: %v", err)
 	}
 	if _, _, err := badAttr.Process(context.Background(), p); err == nil || !strings.Contains(err.Error(), "is not writable") {
 		t.Fatalf("expected not writable error, got %v", err)
@@ -215,7 +215,7 @@ def transform(pkt):
 }
 
 func TestStarlarkTransformDecodedHeaders(t *testing.T) {
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "hdrs",
 		Code: `
 def transform(pkt):
@@ -246,12 +246,12 @@ def transform(pkt):
 `,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewTransformer: %v", err)
 	}
 
 	// Absent headers expose None.
 	plain := &packet.Packet{Proto: proto.UDP}
-	if _, act, err := tx.Process(context.Background(), plain); err != nil || act != module.Continue {
+	if _, act, err := tx.Process(context.Background(), plain); err != nil || act != engine.Continue {
 		t.Fatalf("Process plain: (%v, %v)", act, err)
 	}
 	if v, ok := plain.GetMeta("has_ip"); !ok || v != false {
@@ -268,7 +268,7 @@ def transform(pkt):
 			Seq: 1000, Ack: 2000, Window: 65535, MSS: 1460, DataOffset: 24, Flags: packet.TCPFlagSYN,
 		},
 	}
-	if _, act, err := tx.Process(context.Background(), tcpPkt); err != nil || act != module.Continue {
+	if _, act, err := tx.Process(context.Background(), tcpPkt); err != nil || act != engine.Continue {
 		t.Fatalf("Process tcpPkt: (%v, %v)", act, err)
 	}
 	for k, want := range map[string]any{
@@ -288,7 +288,7 @@ def transform(pkt):
 		IP:    &packet.IPHeader{Version: 4, TTL: 55, FragOffset: 2},
 		ICMP:  &packet.ICMPHeader{Type: 8, Code: 0, ID: 42, Seq: 7},
 	}
-	if _, act, err := tx.Process(context.Background(), icmpPkt); err != nil || act != module.Continue {
+	if _, act, err := tx.Process(context.Background(), icmpPkt); err != nil || act != engine.Continue {
 		t.Fatalf("Process icmpPkt: (%v, %v)", act, err)
 	}
 	for k, want := range map[string]any{
@@ -300,13 +300,13 @@ def transform(pkt):
 	}
 
 	// Header attributes on pkt are read-only.
-	roTx, err := starlarktx.New(starlarktx.Config{
+	roTx, err := starlark.NewTransformer(starlark.Options{
 		Code: `def transform(pkt):
     pkt.ip = None
     return CONTINUE`,
 	})
 	if err != nil {
-		t.Fatalf("New roTx: %v", err)
+		t.Fatalf("NewTransformer roTx: %v", err)
 	}
 	if _, _, err := roTx.Process(context.Background(), tcpPkt); err == nil || !strings.Contains(err.Error(), "not writable") {
 		t.Fatalf("expected not writable error, got %v", err)
@@ -314,7 +314,7 @@ def transform(pkt):
 }
 
 func BenchmarkStarlarkTransformProcess(b *testing.B) {
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "bench",
 		Code: `
 def transform(pkt):
@@ -324,7 +324,7 @@ def transform(pkt):
 `,
 	})
 	if err != nil {
-		b.Fatalf("New: %v", err)
+		b.Fatalf("NewTransformer: %v", err)
 	}
 	ctx := context.Background()
 	pkt := &packet.Packet{

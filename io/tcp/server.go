@@ -1,9 +1,9 @@
 // Package tcp provides TCP I/O modules for darkoob:
 //
-//   - Server (module.Input): accepts TCP connections, emits stream chunks as
+//   - Server (engine.Input): accepts TCP connections, emits stream chunks as
 //     darkoob Packets, and exposes ReplyOutput() / OutputPort("reply") to write
 //     reverse-chain packets back over each client's established connection.
-//   - Client (module.Output): sends payloads over TCP in either one-way mode or
+//   - Client (engine.Output): sends payloads over TCP in either one-way mode or
 //     session-aware bidirectional mode with ReplyInput() / InputPort("reply")
 //     emitting upstream stream chunks.
 package tcp
@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/session"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -87,9 +87,9 @@ type Server struct {
 }
 
 var (
-	_ module.Input          = (*Server)(nil)
-	_ module.OutputPorts    = (*Server)(nil)
-	_ module.StatusReporter = (*Server)(nil)
+	_ engine.Input          = (*Server)(nil)
+	_ engine.OutputPorts    = (*Server)(nil)
+	_ engine.StatusReporter = (*Server)(nil)
 	_ io.Closer             = (*Server)(nil)
 	_ netutil.ReplyWriter   = (*Server)(nil)
 )
@@ -165,7 +165,7 @@ func (s *Server) Status() (string, []slog.Attr) {
 
 // Run accepts TCP connections and emits read chunks as darkoob Packets until
 // ctx is canceled or the listener is closed.
-func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
+func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("tcp server %q: emit function must not be nil", s.name)
 	}
@@ -222,7 +222,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	}
 }
 
-func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit module.EmitFunc) {
+func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
 	buf := make([]byte, s.readBuf)
 	for {
 		if ctx.Err() != nil {
@@ -262,15 +262,15 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 	}
 }
 
-// ReplyOutput returns a module.Output that writes each packet's Payload back
+// ReplyOutput returns a engine.Output that writes each packet's Payload back
 // over the connected client's TCP socket identified by pkt.Dst.
-func (s *Server) ReplyOutput() module.Output {
+func (s *Server) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Server]{Parent: s}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the server.
 // Supported ports: "reply".
-func (s *Server) OutputPort(name string) (module.Output, error) {
+func (s *Server) OutputPort(name string) (engine.Output, error) {
 	return netutil.ReplyOutputPort("tcp server", s, name)
 }
 

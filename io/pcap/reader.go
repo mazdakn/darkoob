@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -64,7 +64,7 @@ func (c ReaderConfig) Validate() error {
 	return nil
 }
 
-// Reader is a pure-Go libpcap (.pcap) module.Input that decodes classic
+// Reader is a pure-Go libpcap (.pcap) engine.Input that decodes classic
 // microsecond and nanosecond .pcap streams (little- or big-endian) into
 // darkoob Packets for offline replay and pipeline testing.
 type Reader struct {
@@ -84,8 +84,8 @@ type Reader struct {
 }
 
 var (
-	_ module.Input          = (*Reader)(nil)
-	_ module.StatusReporter = (*Reader)(nil)
+	_ engine.Input          = (*Reader)(nil)
+	_ engine.StatusReporter = (*Reader)(nil)
 	_ io.Closer             = (*Reader)(nil)
 )
 
@@ -189,7 +189,7 @@ func (r *Reader) Status() (string, []slog.Attr) {
 
 // Run reads packet records from the .pcap stream and emits decoded darkoob
 // Packets until EOF, MaxPackets is reached, or ctx is canceled.
-func (r *Reader) Run(ctx context.Context, emit module.EmitFunc) error {
+func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("pcap reader %q: emit function must not be nil", r.name)
 	}

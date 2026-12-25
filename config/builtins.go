@@ -11,10 +11,8 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
-	"github.com/mazdakn/darkoob/internal/logutil"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/internal/starutil"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
@@ -23,12 +21,11 @@ import (
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udp"
 	"github.com/mazdakn/darkoob/io/wireguard"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
+	dkstar "github.com/mazdakn/darkoob/starlark"
 	"github.com/mazdakn/darkoob/transform/echo"
 	"github.com/mazdakn/darkoob/transform/filter"
 	"github.com/mazdakn/darkoob/transform/inspect"
-	starlarktx "github.com/mazdakn/darkoob/transform/starlark"
 )
 
 func (e *scriptEnv) predeclared() starlark.StringDict {
@@ -108,7 +105,7 @@ func (e *scriptEnv) registerIO(fn *starlark.Builtin, name string, cfg validatabl
 	return &endpointHandle{module: name, kind: kindIO}, nil
 }
 
-func (e *scriptEnv) addTransform(fn *starlark.Builtin, name string, tx module.Transformer, err error) (starlark.Value, error) {
+func (e *scriptEnv) addTransform(fn *starlark.Builtin, name string, tx engine.Transformer, err error) (starlark.Value, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
@@ -146,7 +143,7 @@ func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args
 				return err
 			}
 			level := strings.ToLower(s)
-			if _, err := logutil.ParseLevel(level); err != nil {
+			if _, err := util.ParseLogLevel(level); err != nil {
 				return err
 			}
 			e.logLevel = level
@@ -195,7 +192,7 @@ func (e *scriptEnv) resolveScriptFile(sc *scriptSpec) error {
 func compileFlowHooks[H any](
 	e *scriptEnv,
 	event string,
-	compile func(flowstarlark.Options) (H, error),
+	compile func(dkstar.Options) (H, error),
 ) func(starlark.Value) ([]H, error) {
 	return func(v starlark.Value) ([]H, error) {
 		scripts, err := e.unpackFlowScripts(v)
@@ -204,7 +201,7 @@ func compileFlowHooks[H any](
 		}
 		out := make([]H, 0, len(scripts))
 		for i, sc := range scripts {
-			h, err := compile(flowstarlark.Options{
+			h, err := compile(dkstar.Options{
 				Name:     fmt.Sprintf("flows:%s[%d]", event, i),
 				Code:     sc.code,
 				HasCode:  sc.hasCode,
@@ -236,9 +233,9 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"icmp_timeout?", optPosDur(&cfg.ICMPTimeout),
 		"closing_timeout?", optPosDur(&cfg.ClosingTimeout),
 		"enabled?", &enabled,
-		"on_create?", optParse(&cfg.OnCreate, compileFlowHooks(e, "on_create", flowstarlark.OnCreate)),
-		"on_established?", optParse(&cfg.OnEstablished, compileFlowHooks(e, "on_established", flowstarlark.OnEstablished)),
-		"on_expire?", optParse(&cfg.OnExpire, compileFlowHooks(e, "on_expire", flowstarlark.OnExpire)),
+		"on_create?", optParse(&cfg.OnCreate, compileFlowHooks(e, "on_create", dkstar.OnCreate)),
+		"on_established?", optParse(&cfg.OnEstablished, compileFlowHooks(e, "on_established", dkstar.OnEstablished)),
+		"on_expire?", optParse(&cfg.OnExpire, compileFlowHooks(e, "on_expire", dkstar.OnExpire)),
 	); err != nil {
 		return nil, err
 	}
@@ -443,7 +440,7 @@ func unpackPCAPLinkType(v starlark.Value) (uint32, error) {
 	case starlark.String:
 		return pcap.ParseLinkType(string(x))
 	case starlark.Int:
-		return starutil.UnpackUint32("link_type", x)
+		return dkstar.UnpackUint32("link_type", x)
 	default:
 		return 0, fmt.Errorf("link_type must be a name or int, got %s", v.Type())
 	}
@@ -576,7 +573,7 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 	if err := e.resolveScriptFile(&sc); err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
-	tx, err := starlarktx.New(starlarktx.Config{
+	tx, err := dkstar.NewTransformer(dkstar.Options{
 		Name:     name,
 		Code:     sc.code,
 		HasCode:  sc.hasCode,

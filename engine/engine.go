@@ -1,5 +1,6 @@
-// Package engine encapsulates darkoob's execution graph: sequential Chains,
-// goroutine-backed FanOut/FanIn connectors, and lifecycle supervision.
+// Package engine defines darkoob's core pipeline interfaces (Input,
+// Transformer, Output) and execution graph: sequential Chains, goroutine-backed
+// FanOut/FanIn connectors, and lifecycle supervision.
 package engine
 
 import (
@@ -14,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -36,7 +36,7 @@ type Config struct {
 
 type inputBinding struct {
 	name      string // non-empty for FanIn bindings
-	inputs    []module.Input
+	inputs    []Input
 	chainName string
 	bufSize   int // >0 for FanIn bindings; 0 for direct Bind
 }
@@ -119,7 +119,7 @@ func (e *Engine) AddChain(c *Chain) error {
 // Bind connects an Input directly to a registered Chain. Packets emitted by in
 // are evaluated sequentially inside the Chain on in's goroutine (no extra
 // channel hop).
-func (e *Engine) Bind(in module.Input, chainName string) error {
+func (e *Engine) Bind(in Input, chainName string) error {
 	if in == nil {
 		return fmt.Errorf("input must not be nil")
 	}
@@ -135,7 +135,7 @@ func (e *Engine) Bind(in module.Input, chainName string) error {
 		return fmt.Errorf("input %q is already bound", in.Name())
 	}
 	e.bindings = append(e.bindings, inputBinding{
-		inputs:    []module.Input{in},
+		inputs:    []Input{in},
 		chainName: chainName,
 	})
 	e.modulesClosed = false
@@ -145,7 +145,7 @@ func (e *Engine) Bind(in module.Input, chainName string) error {
 // BindFanIn connects multiple Inputs to a single registered Chain via a
 // goroutine-backed bounded channel (Fan-In). If bufSize <= 0, the Engine's
 // default buffer size is used.
-func (e *Engine) BindFanIn(name string, inputs []module.Input, chainName string, bufSize int) error {
+func (e *Engine) BindFanIn(name string, inputs []Input, chainName string, bufSize int) error {
 	if name == "" {
 		return fmt.Errorf("fan-in name must not be empty")
 	}
@@ -204,7 +204,7 @@ func sameModule(a, b any) bool {
 	return a == b
 }
 
-func (e *Engine) hasBoundInputLocked(in module.Input) bool {
+func (e *Engine) hasBoundInputLocked(in Input) bool {
 	for _, b := range e.bindings {
 		for _, existing := range b.inputs {
 			if sameModule(existing, in) {
@@ -479,8 +479,8 @@ func (e *Engine) Stats() Stats {
 
 // Metrics collects point-in-time Prometheus/OpenMetrics samples across all
 // Chains, FanOuts, the optional flow Table, and any reachable module
-// implementing module.MetricsReporter.
-func (e *Engine) Metrics() []module.Metric {
+// implementing MetricsReporter.
+func (e *Engine) Metrics() []Metric {
 	e.mu.Lock()
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
@@ -488,15 +488,15 @@ func (e *Engine) Metrics() []module.Metric {
 
 	fanOutLayers, _, reporters, _ := inspectGraph(chains, bindings, true)
 
-	var out []module.Metric
+	var out []Metric
 	for _, name := range slices.Sorted(maps.Keys(chains)) {
 		cs := chains[name].Stats()
 		lbl := map[string]string{"chain": name}
 		out = append(out,
-			module.Metric{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsIn)},
-			module.Metric{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsOut)},
-			module.Metric{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsDropped)},
-			module.Metric{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.Errors)},
+			Metric{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsIn)},
+			Metric{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsOut)},
+			Metric{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsDropped)},
+			Metric{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.Errors)},
 		)
 	}
 
@@ -510,21 +510,21 @@ func (e *Engine) Metrics() []module.Metric {
 		fs := fanOuts[name]
 		lbl := map[string]string{"fanout": name}
 		out = append(out,
-			module.Metric{Name: "darkoob_fanout_packets_in_total", Help: "Total packets entering a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.PacketsIn)},
-			module.Metric{Name: "darkoob_fanout_dispatched_total", Help: "Total branch dispatches from a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dispatched)},
-			module.Metric{Name: "darkoob_fanout_dropped_total", Help: "Total packets dropped by a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dropped)},
-			module.Metric{Name: "darkoob_fanout_errors_total", Help: "Total branch write errors in a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Errors)},
+			Metric{Name: "darkoob_fanout_packets_in_total", Help: "Total packets entering a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.PacketsIn)},
+			Metric{Name: "darkoob_fanout_dispatched_total", Help: "Total branch dispatches from a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dispatched)},
+			Metric{Name: "darkoob_fanout_dropped_total", Help: "Total packets dropped by a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dropped)},
+			Metric{Name: "darkoob_fanout_errors_total", Help: "Total branch write errors in a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Errors)},
 		)
 	}
 
 	if e.flows != nil {
 		fs := e.flows.Stats()
 		out = append(out,
-			module.Metric{Name: "darkoob_flows_active", Help: "Current number of active tracked flows.", Type: "gauge", Value: float64(fs.Active)},
-			module.Metric{Name: "darkoob_flows_created_total", Help: "Total flows created.", Type: "counter", Value: float64(fs.Created)},
-			module.Metric{Name: "darkoob_flows_expired_total", Help: "Total flows expired or removed.", Type: "counter", Value: float64(fs.Expired)},
-			module.Metric{Name: "darkoob_flows_denied_total", Help: "Total prospective flows denied by on_create hooks.", Type: "counter", Value: float64(fs.Denied)},
-			module.Metric{Name: "darkoob_flows_rejected_total", Help: "Total prospective flows rejected due to max_flows capacity.", Type: "counter", Value: float64(fs.Rejected)},
+			Metric{Name: "darkoob_flows_active", Help: "Current number of active tracked flows.", Type: "gauge", Value: float64(fs.Active)},
+			Metric{Name: "darkoob_flows_created_total", Help: "Total flows created.", Type: "counter", Value: float64(fs.Created)},
+			Metric{Name: "darkoob_flows_expired_total", Help: "Total flows expired or removed.", Type: "counter", Value: float64(fs.Expired)},
+			Metric{Name: "darkoob_flows_denied_total", Help: "Total prospective flows denied by on_create hooks.", Type: "counter", Value: float64(fs.Denied)},
+			Metric{Name: "darkoob_flows_rejected_total", Help: "Total prospective flows rejected due to max_flows capacity.", Type: "counter", Value: float64(fs.Rejected)},
 		)
 	}
 
@@ -595,14 +595,14 @@ func (e *Engine) handleError(stage string, err error) {
 
 // inspectGraph walks the registered pipeline DAG once to detect cycles, group
 // reachable FanOuts by maximum depth (shallowest first for safe ordered
-// teardown), and collect deduplicated io.Closer and module.MetricsReporter
+// teardown), and collect deduplicated io.Closer and MetricsReporter
 // instances.
-func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []module.MetricsReporter, error) {
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []MetricsReporter, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
 	seen := make(map[any]bool)
 	var closers []io.Closer
-	var reporters []module.MetricsReporter
+	var reporters []MetricsReporter
 
 	inspectModule := func(v any) {
 		if v == nil {
@@ -617,7 +617,7 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 		if c, ok := v.(io.Closer); ok {
 			closers = append(closers, c)
 		}
-		if r, ok := v.(module.MetricsReporter); ok {
+		if r, ok := v.(MetricsReporter); ok {
 			reporters = append(reporters, r)
 		}
 	}
@@ -629,8 +629,8 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 	}
 
 	visiting := make(map[any]bool)
-	var walk func(out module.Output, depth int) error
-	walk = func(out module.Output, depth int) error {
+	var walk func(out Output, depth int) error
+	walk = func(out Output, depth int) error {
 		if out == nil {
 			return nil
 		}

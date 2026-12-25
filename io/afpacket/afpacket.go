@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 )
 
 const (
@@ -83,8 +83,8 @@ type Capture struct {
 }
 
 var (
-	_ module.Input          = (*Capture)(nil)
-	_ module.StatusReporter = (*Capture)(nil)
+	_ engine.Input          = (*Capture)(nil)
+	_ engine.StatusReporter = (*Capture)(nil)
 	_ io.Closer             = (*Capture)(nil)
 )
 
@@ -152,7 +152,7 @@ func (c *Capture) Status() (string, []slog.Attr) {
 
 // Run captures raw IP packets and emits them into the engine until ctx is
 // canceled, maxPackets is reached, or a fatal socket error occurs.
-func (c *Capture) Run(ctx context.Context, emit module.EmitFunc) error {
+func (c *Capture) Run(ctx context.Context, emit engine.EmitFunc) error {
 	return netutil.RunRawIPLoop(ctx, emit, netutil.RawIPLoopConfig{
 		Label:         "afpacket",
 		Name:          c.name,

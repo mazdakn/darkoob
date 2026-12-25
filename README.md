@@ -4,9 +4,9 @@
 
 ## Architecture
 
-- **Input I/O** (`module.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/pktgen`, `io/udp` & `io/tcp` client reply ports).
-- **Transformers** (`module.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `transform/starlark`).
-- **Output I/O** (`module.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
+- **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/pktgen`, `io/udp` & `io/tcp` client reply ports).
+- **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `starlark`).
+- **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
@@ -22,7 +22,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
@@ -53,7 +52,7 @@ func main() {
 
 	fwdChain, _ := engine.NewChain(engine.ChainConfig{
 		Name:         "forward",
-		Transformers: []module.Transformer{pktFilter},
+		Transformers: []engine.Transformer{pktFilter},
 		Output:       cli,
 	})
 	revChain, _ := engine.NewChain(engine.ChainConfig{
@@ -149,16 +148,14 @@ Flags (`darkoob proxy`):
 | Package | Purpose |
 |---|---|
 | `config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`) wiring directly into `engine.Engine` |
-| `engine` | `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
+| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
-| `flow/starlark` | Sandboxed Starlark lifecycle hooks (`on_create`, `on_established`, `on_expire`) for `flow.Table` |
-| `module` | Core `Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, and `EmitFunc` interfaces |
+| [`starlark`](docs/reference.md#starlark-transformstarlark) | Sandboxed Starlark runtime, packet transformer (`NewTransformer`), flow lifecycle hooks (`OnCreate`, `OnEstablished`, `OnExpire`), and Starlark/Go conversion helpers |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
 | [`transform/filter`](docs/reference.md#transformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
 | [`transform/inspect`](docs/reference.md#transforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
 | [`transform/echo`](docs/reference.md#transformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| [`transform/starlark`](docs/reference.md#transformstarlark) | Sandboxed Starlark packet transformer operating directly on `*packet.Packet` and `*flow.Flow` |
 | [`io/afpacket`](docs/reference.md#ioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/file`](docs/reference.md#iofile) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |

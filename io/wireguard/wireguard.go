@@ -28,8 +28,8 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -149,11 +149,11 @@ type Tunnel struct {
 }
 
 var (
-	_ module.Output         = (*Tunnel)(nil)
-	_ module.InputPorts     = (*Tunnel)(nil)
-	_ module.StatusReporter = (*Tunnel)(nil)
+	_ engine.Output         = (*Tunnel)(nil)
+	_ engine.InputPorts     = (*Tunnel)(nil)
+	_ engine.StatusReporter = (*Tunnel)(nil)
 	_ io.Closer             = (*Tunnel)(nil)
-	_ module.Input          = replyInput{}
+	_ engine.Input          = replyInput{}
 	_ io.Closer             = replyInput{}
 )
 
@@ -283,15 +283,15 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 }
 
-// ReplyInput returns a module.Input that emits decrypted inbound L3 packets
+// ReplyInput returns a engine.Input that emits decrypted inbound L3 packets
 // received from WireGuard peers.
-func (t *Tunnel) ReplyInput() module.Input {
+func (t *Tunnel) ReplyInput() engine.Input {
 	return replyInput{tunnel: t}
 }
 
 // InputPort resolves a named secondary Input endpoint on the Tunnel.
 // Supported ports: "reply".
-func (t *Tunnel) InputPort(name string) (module.Input, error) {
+func (t *Tunnel) InputPort(name string) (engine.Input, error) {
 	switch name {
 	case "reply":
 		return t.ReplyInput(), nil
@@ -330,7 +330,7 @@ func (r replyInput) Close() error {
 	return r.tunnel.Close()
 }
 
-func (r replyInput) Run(ctx context.Context, emit module.EmitFunc) error {
+func (r replyInput) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("wireguard %q: emit function must not be nil", r.tunnel.name)
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/admin"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -56,7 +55,7 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "main",
-		Transformers: []module.Transformer{flt},
+		Transformers: []engine.Transformer{flt},
 	})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)

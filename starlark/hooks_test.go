@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
-	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
 	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/starlark"
 )
 
 func TestFlowStarlarkLifecycleHooks(t *testing.T) {
-	onCreate, err := flowstarlark.OnCreate(flowstarlark.Options{
+	onCreate, err := starlark.OnCreate(starlark.Options{
 		HasCode: true,
 		Code: `
 def on_create(ev):
@@ -29,7 +29,7 @@ def on_create(ev):
 		t.Fatalf("OnCreate: %v", err)
 	}
 
-	onEstablished, err := flowstarlark.OnEstablished(flowstarlark.Options{
+	onEstablished, err := starlark.OnEstablished(starlark.Options{
 		HasCode: true,
 		Code: `
 def on_established(f):
@@ -42,7 +42,7 @@ def on_established(f):
 	}
 
 	var expireChecked atomic.Bool
-	onExpire, err := flowstarlark.OnExpire(flowstarlark.Options{
+	onExpire, err := starlark.OnExpire(starlark.Options{
 		HasCode: true,
 		Code: `
 def on_expire(ev):

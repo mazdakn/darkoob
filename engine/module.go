@@ -1,6 +1,4 @@
-// Package module defines the core interfaces implemented by darkoob pipeline
-// components: Input I/O sources, synchronous Transformers, and Output sinks.
-package module
+package engine
 
 import (
 	"context"

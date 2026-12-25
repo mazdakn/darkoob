@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -23,7 +23,7 @@ type ComparableReplyWriter interface {
 	ReplyWriter
 }
 
-// ReplyOutput is a comparable value-type module.Output adapter forwarding
+// ReplyOutput is a comparable value-type engine.Output adapter forwarding
 // Write calls to a parent ReplyWriter (io/tcp.Server, io/udp.Server,
 // io/tun.Device).
 type ReplyOutput[T ComparableReplyWriter] struct {
@@ -42,7 +42,7 @@ func (r ReplyOutput[T]) Write(ctx context.Context, pkt *packet.Packet) error {
 }
 
 // ReplyOutputPort resolves the standard "reply" output port for a ReplyWriter.
-func ReplyOutputPort[T ComparableReplyWriter](label string, parent T, portName string) (module.Output, error) {
+func ReplyOutputPort[T ComparableReplyWriter](label string, parent T, portName string) (engine.Output, error) {
 	switch portName {
 	case "reply":
 		return ReplyOutput[T]{Parent: parent}, nil

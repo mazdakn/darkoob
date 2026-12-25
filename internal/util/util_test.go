@@ -1,13 +1,14 @@
-package clone_test
+package util_test
 
 import (
+	"log/slog"
 	"testing"
 
-	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/internal/util"
 )
 
-func TestMapAndValueDeepCopy(t *testing.T) {
-	if clone.Map(nil) != nil || clone.Map(map[string]any{}) != nil {
+func TestCloneMapAndValueDeepCopy(t *testing.T) {
+	if util.CloneMap(nil) != nil || util.CloneMap(map[string]any{}) != nil {
 		t.Fatal("expected nil for empty map")
 	}
 
@@ -20,7 +21,7 @@ func TestMapAndValueDeepCopy(t *testing.T) {
 		"num":    42,
 	}
 
-	cp := clone.Map(orig)
+	cp := util.CloneMap(orig)
 	cp["bytes"].([]byte)[0] = 'Z'
 	cp["strs"].([]string)[0] = "Z"
 	cp["list"].([]any)[0].([]byte)[0] = 'Y'
@@ -47,5 +48,33 @@ func TestMapAndValueDeepCopy(t *testing.T) {
 	}
 	if got := cp["num"]; got != 42 {
 		t.Errorf("num = %v; want 42", got)
+	}
+}
+
+func TestParseLogLevelAndNewLogger(t *testing.T) {
+	cases := []struct {
+		in   string
+		want slog.Level
+	}{
+		{"", slog.LevelInfo},
+		{"info", slog.LevelInfo},
+		{"DEBUG", slog.LevelDebug},
+		{"warn", slog.LevelWarn},
+		{"error", slog.LevelError},
+	}
+	for _, tc := range cases {
+		got, err := util.ParseLogLevel(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseLogLevel(%q) = (%v, %v); want (%v, nil)", tc.in, got, err, tc.want)
+		}
+		if _, err := util.NewLogger(tc.in); err != nil {
+			t.Errorf("NewLogger(%q) unexpected error: %v", tc.in, err)
+		}
+	}
+	if _, err := util.ParseLogLevel("verbose"); err == nil {
+		t.Fatal("expected error for invalid log level")
+	}
+	if _, err := util.NewLogger("verbose"); err == nil {
+		t.Fatal("expected error from NewLogger for invalid log level")
 	}
 }

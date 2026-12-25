@@ -9,7 +9,6 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pktgen"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -53,7 +52,7 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 
 	fwdChain, err := engine.NewChain(engine.ChainConfig{
 		Name:         "forward",
-		Transformers: []module.Transformer{pktFilter},
+		Transformers: []engine.Transformer{pktFilter},
 		Output:       cli,
 	})
 	if err != nil {
@@ -145,7 +144,7 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 
 	fo, err := engine.NewFanOut(engine.FanOutConfig{
 		Name:     "udp-tee",
-		Branches: []module.Output{cli, tapOut},
+		Branches: []engine.Output{cli, tapOut},
 	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
@@ -245,7 +244,7 @@ func TestPktGenTCPAndUDPPipeline(t *testing.T) {
 	sink := &pktChanOutput{name: "tcp-sink", ch: outCh}
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "main",
-		Transformers: []module.Transformer{flt},
+		Transformers: []engine.Transformer{flt},
 		Output:       sink,
 	})
 	if err != nil {

@@ -5,8 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/internal/logutil"
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
@@ -43,7 +43,7 @@ func runEcho(ctx context.Context, cfg echoConfig) error {
 }
 
 func runEchoWith(ctx context.Context, cfg echoConfig, onStart func(addr string)) error {
-	logger, err := logutil.New(cfg.logLevel)
+	logger, err := util.NewLogger(cfg.logLevel)
 	if err != nil {
 		return err
 	}
@@ -62,7 +62,7 @@ func runEchoWith(ctx context.Context, cfg echoConfig, onStart func(addr string))
 	eng, err := buildEngine(logger, chainSpec{
 		name:         "echo",
 		input:        srv,
-		transformers: []module.Transformer{tx},
+		transformers: []engine.Transformer{tx},
 		output:       srv.ReplyOutput(),
 	})
 	if err != nil {

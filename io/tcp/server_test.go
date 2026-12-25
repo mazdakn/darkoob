@@ -9,7 +9,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/tcp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
@@ -53,7 +52,7 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "echo",
-		Transformers: []module.Transformer{echo.New(echo.Config{Prefix: []byte("re:")})},
+		Transformers: []engine.Transformer{echo.New(echo.Config{Prefix: []byte("re:")})},
 		Output:       replyOut,
 	})
 	if err != nil {

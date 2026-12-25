@@ -8,7 +8,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/echo"
 )
 
@@ -22,7 +21,7 @@ func TestEndToEndUDPEcho(t *testing.T) {
 
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "echo",
-		Transformers: []module.Transformer{echoTx},
+		Transformers: []engine.Transformer{echoTx},
 		Output:       srv.ReplyOutput(),
 	})
 	if err != nil {

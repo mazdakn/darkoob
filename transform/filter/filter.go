@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -63,7 +63,7 @@ func (c Config) Validate() error {
 
 // Filter is an immutable, lock-free packet filter that evaluates packets
 // against an ordered list of firewall-style Rules and implements
-// module.Transformer.
+// engine.Transformer.
 type Filter struct {
 	rules         []*Rule
 	name          string
@@ -72,8 +72,8 @@ type Filter struct {
 }
 
 var (
-	_ module.Transformer     = (*Filter)(nil)
-	_ module.MetricsReporter = (*Filter)(nil)
+	_ engine.Transformer     = (*Filter)(nil)
+	_ engine.MetricsReporter = (*Filter)(nil)
 )
 
 // New creates an immutable Filter with the given configuration. Rules are
@@ -114,13 +114,13 @@ func (f *Filter) Rules() []*Rule {
 	return slices.Clone(f.rules)
 }
 
-// Metrics implements module.MetricsReporter, exposing per-rule packet and byte
+// Metrics implements engine.MetricsReporter, exposing per-rule packet and byte
 // match counters.
-func (f *Filter) Metrics() []module.Metric {
+func (f *Filter) Metrics() []engine.Metric {
 	if len(f.rules) == 0 {
 		return nil
 	}
-	out := make([]module.Metric, 0, len(f.rules)*2)
+	out := make([]engine.Metric, 0, len(f.rules)*2)
 	for i, r := range f.rules {
 		ruleName := r.name
 		if ruleName == "" {
@@ -132,14 +132,14 @@ func (f *Filter) Metrics() []module.Metric {
 			"action": strings.ToLower(r.action.String()),
 		}
 		out = append(out,
-			module.Metric{
+			engine.Metric{
 				Name:   "darkoob_filter_rule_packets_total",
 				Help:   "Total packets matched by a filter rule.",
 				Type:   "counter",
 				Labels: labels,
 				Value:  float64(r.PacketCount()),
 			},
-			module.Metric{
+			engine.Metric{
 				Name:   "darkoob_filter_rule_bytes_total",
 				Help:   "Total bytes matched by a filter rule.",
 				Type:   "counter",
@@ -170,21 +170,21 @@ func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 	return result, nil
 }
 
-// Process implements module.Transformer. It evaluates pkt against the rule list,
+// Process implements engine.Transformer. It evaluates pkt against the rule list,
 // applies DefaultAction if no rule matched, optionally records the trace in
-// pkt.Meta, and returns module.Drop or module.Continue.
-func (f *Filter) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+// pkt.Meta, and returns engine.Drop or engine.Continue.
+func (f *Filter) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	if f.trace {
 		res, err := f.Evaluate(pkt)
 		if err != nil {
-			return nil, module.Drop, err
+			return nil, engine.Drop, err
 		}
 		pkt.SetMeta(TraceMetaKey, res.Trace)
 		return f.applyVerdict(pkt, res.Verdict)
 	}
 
 	if pkt == nil {
-		return nil, module.Drop, fmt.Errorf("evaluate: nil packet")
+		return nil, engine.Drop, fmt.Errorf("evaluate: nil packet")
 	}
 
 	return f.applyVerdict(pkt, f.evaluateFast(pkt))
@@ -199,13 +199,13 @@ func (f *Filter) evaluateFast(pkt *packet.Packet) Action {
 	return Undecided
 }
 
-func (f *Filter) applyVerdict(pkt *packet.Packet, verdict Action) (*packet.Packet, module.Action, error) {
+func (f *Filter) applyVerdict(pkt *packet.Packet, verdict Action) (*packet.Packet, engine.Action, error) {
 	if verdict == Undecided {
 		verdict = f.defaultAction
 	}
 
 	if verdict == Drop {
-		return nil, module.Drop, nil
+		return nil, engine.Drop, nil
 	}
-	return pkt, module.Continue, nil
+	return pkt, engine.Continue, nil
 }

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pktgen"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -49,7 +49,7 @@ func TestFilterTransformerProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process allowed: %v", err)
 	}
-	if act != module.Continue || outPkt != allowedPkt {
+	if act != engine.Continue || outPkt != allowedPkt {
 		t.Fatalf("Process allowed = (%v, %v); want (pkt, Continue)", outPkt, act)
 	}
 	traceVal, ok := outPkt.GetMeta(filter.TraceMetaKey)
@@ -72,7 +72,7 @@ func TestFilterTransformerProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process blocked: %v", err)
 	}
-	if act != module.Drop || outPkt != nil {
+	if act != engine.Drop || outPkt != nil {
 		t.Fatalf("Process blocked = (%v, %v); want (nil, Drop)", outPkt, act)
 	}
 	if dropBad.PacketCount() != 1 || dropBad.ByteCount() != 17 {
@@ -94,12 +94,12 @@ func TestFilterDefaultDrop(t *testing.T) {
 	}
 
 	dnsPkt := &packet.Packet{Proto: proto.UDP, Dst: netip.AddrPortFrom(netip.Addr{}, 53)}
-	if _, act, err := f.Process(context.Background(), dnsPkt); err != nil || act != module.Continue {
+	if _, act, err := f.Process(context.Background(), dnsPkt); err != nil || act != engine.Continue {
 		t.Fatalf("dns packet = (%v, %v); want (Continue, nil)", act, err)
 	}
 
 	otherPkt := &packet.Packet{Proto: proto.UDP, Dst: netip.AddrPortFrom(netip.Addr{}, 8080)}
-	if _, act, err := f.Process(context.Background(), otherPkt); err != nil || act != module.Drop {
+	if _, act, err := f.Process(context.Background(), otherPkt); err != nil || act != engine.Drop {
 		t.Fatalf("other packet = (%v, %v); want (Drop, nil)", act, err)
 	}
 }
@@ -119,7 +119,7 @@ func TestFilterConcurrentProcess(t *testing.T) {
 		wg.Go(func() {
 			for range 100 {
 				pkt := &packet.Packet{Proto: proto.UDP, Size: 10}
-				if _, act, err := f.Process(context.Background(), pkt); err != nil || act != module.Continue {
+				if _, act, err := f.Process(context.Background(), pkt); err != nil || act != engine.Continue {
 					t.Errorf("concurrent Process failed: act=%v err=%v", act, err)
 				}
 			}
@@ -151,7 +151,7 @@ func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
 		t.Fatalf("filter.New: %v", err)
 	}
 
-	if _, act, err := f.Process(context.Background(), nil); err == nil || act != module.Drop {
+	if _, act, err := f.Process(context.Background(), nil); err == nil || act != engine.Drop {
 		t.Fatalf("nil packet = (%v, %v); want (Drop, error)", act, err)
 	}
 
@@ -165,7 +165,7 @@ func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
 	ctx := context.Background()
 	allocs := testing.AllocsPerRun(200, func() {
 		out, act, procErr := f.Process(ctx, pkt)
-		if procErr != nil || act != module.Continue || out != pkt {
+		if procErr != nil || act != engine.Continue || out != pkt {
 			t.Fatalf("unexpected Process result: (%v, %v, %v)", out, act, procErr)
 		}
 	})
@@ -213,12 +213,12 @@ func TestFilterWithPktGenTCPAndUDP(t *testing.T) {
 		}
 		switch pkt.Proto {
 		case proto.TCP:
-			if act != module.Continue {
+			if act != engine.Continue {
 				t.Fatalf("expected TCP packet to continue, got %v", act)
 			}
 			accepted++
 		case proto.UDP:
-			if act != module.Drop {
+			if act != engine.Drop {
 				t.Fatalf("expected UDP packet to drop, got %v", act)
 			}
 			dropped++

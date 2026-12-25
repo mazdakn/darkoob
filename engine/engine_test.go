@@ -14,7 +14,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/filter"
@@ -22,11 +21,11 @@ import (
 
 type funcTransformer struct {
 	name string
-	fn   func(context.Context, *packet.Packet) (*packet.Packet, module.Action, error)
+	fn   func(context.Context, *packet.Packet) (*packet.Packet, engine.Action, error)
 }
 
 func (f *funcTransformer) Name() string { return f.name }
-func (f *funcTransformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+func (f *funcTransformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	return f.fn(ctx, pkt)
 }
 
@@ -65,7 +64,7 @@ type sliceInput struct {
 
 func (s *sliceInput) Name() string { return s.name }
 
-func (s *sliceInput) Run(ctx context.Context, emit module.EmitFunc) error {
+func (s *sliceInput) Run(ctx context.Context, emit engine.EmitFunc) error {
 	for _, p := range s.pkts {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -128,24 +127,24 @@ func makeUDP(payload string) *packet.Packet {
 func TestChainSequentialAndDrop(t *testing.T) {
 	var order []string
 
-	t1 := &funcTransformer{name: "tag", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	t1 := &funcTransformer{name: "tag", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 		order = append(order, "t1:"+string(pkt.Payload))
 		pkt.Payload = append(pkt.Payload, []byte("-t1")...)
-		return pkt, module.Continue, nil
+		return pkt, engine.Continue, nil
 	}}
-	t2 := &funcTransformer{name: "drop-bad", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	t2 := &funcTransformer{name: "drop-bad", fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 		order = append(order, "t2:"+string(pkt.Payload))
 		if string(pkt.Payload) == "bad-t1" {
-			return nil, module.Drop, nil
+			return nil, engine.Drop, nil
 		}
 		pkt.Payload = append(pkt.Payload, []byte("-t2")...)
-		return pkt, module.Continue, nil
+		return pkt, engine.Continue, nil
 	}}
 
 	out := &captureOutput{name: "sink"}
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "main",
-		Transformers: []module.Transformer{t1, t2},
+		Transformers: []engine.Transformer{t1, t2},
 		Output:       out,
 	})
 	if err != nil {
@@ -213,7 +212,7 @@ func TestFanOutBroadcastClonesAndIsolates(t *testing.T) {
 
 	fo, err := engine.NewFanOut(engine.FanOutConfig{
 		Name:       "tee",
-		Branches:   []module.Output{branchA, branchB},
+		Branches:   []engine.Output{branchA, branchB},
 		BufferSize: 8,
 	})
 	if err != nil {
@@ -268,7 +267,7 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 
 	fo, err := engine.NewFanOut(engine.FanOutConfig{
 		Name:     "router",
-		Branches: []module.Output{even, odd},
+		Branches: []engine.Output{even, odd},
 		Router: func(p *packet.Packet) int {
 			switch string(p.Payload) {
 			case "drop":
@@ -322,7 +321,7 @@ func TestFanInMultipleInputs(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.BindFanIn("fanin-1", []module.Input{in1, in2}, "merge", 16); err != nil {
+	if err := eng.BindFanIn("fanin-1", []engine.Input{in1, in2}, "merge", 16); err != nil {
 		t.Fatalf("BindFanIn: %v", err)
 	}
 
@@ -339,11 +338,11 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 	boom := errors.New("socket exploded")
 	var handledErrs atomic.Int32
 
-	badTx := &funcTransformer{name: "fail-tx", fn: func(_ context.Context, _ *packet.Packet) (*packet.Packet, module.Action, error) {
-		return nil, module.Continue, errors.New("bad packet")
+	badTx := &funcTransformer{name: "fail-tx", fn: func(_ context.Context, _ *packet.Packet) (*packet.Packet, engine.Action, error) {
+		return nil, engine.Continue, errors.New("bad packet")
 	}}
 
-	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Transformers: []module.Transformer{badTx}})
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Transformers: []engine.Transformer{badTx}})
 	eng := engine.New(engine.Config{Logger: slog.New(&countingErrHandler{count: &handledErrs})})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind(&sliceInput{
@@ -414,7 +413,7 @@ type blockingInput struct {
 
 func (b *blockingInput) Name() string { return b.name }
 
-func (b *blockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
+func (b *blockingInput) Run(ctx context.Context, _ engine.EmitFunc) error {
 	close(b.started)
 	<-ctx.Done()
 	return nil
@@ -427,7 +426,7 @@ type nilCtxInput struct {
 
 func (n *nilCtxInput) Name() string { return n.name }
 
-func (n *nilCtxInput) Run(_ context.Context, emit module.EmitFunc) error {
+func (n *nilCtxInput) Run(_ context.Context, emit engine.EmitFunc) error {
 	// Intentionally pass nil emitCtx to verify Engine guards it.
 	return emit(nil, n.pkt) //nolint:staticcheck // testing nil emitCtx guard
 }
@@ -440,7 +439,7 @@ func TestFanInNilEmitCtxDoesNotPanic(t *testing.T) {
 	}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	if err := eng.BindFanIn("fi", []module.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP("ok")}}, "c", 4); err != nil {
+	if err := eng.BindFanIn("fi", []engine.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP("ok")}}, "c", 4); err != nil {
 		t.Fatalf("BindFanIn: %v", err)
 	}
 	if err := eng.Run(context.Background()); err != nil {
@@ -456,7 +455,7 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 	cancelBranch := &funcOutput{name: "cancel-branch", fn: func(_ context.Context, _ *packet.Packet) error {
 		return context.Canceled
 	}}
-	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{cancelBranch}})
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []engine.Output{cancelBranch}})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
@@ -504,7 +503,7 @@ type reusableBlockingInput struct {
 }
 
 func (r *reusableBlockingInput) Name() string { return r.name }
-func (r *reusableBlockingInput) Run(ctx context.Context, _ module.EmitFunc) error {
+func (r *reusableBlockingInput) Run(ctx context.Context, _ engine.EmitFunc) error {
 	<-ctx.Done()
 	return nil
 }
@@ -626,14 +625,14 @@ type errOutput struct {
 	err  error
 }
 
-func (e *errOutput) Name() string                               { return e.name }
+func (e *errOutput) Name() string                                    { return e.name }
 func (e *errOutput) Write(_ context.Context, _ *packet.Packet) error { return e.err }
 
 func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 	// Diamond DAG: root -> foTop -> [branchChain -> foBottom, foBottom] -> sharedSink.
 	// foBottom must be stopped after foTop, and sharedSink must be closed exactly once.
 	sharedSink := &captureOutput{name: "shared-sink"}
-	foBottom, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-bottom", Branches: []module.Output{sharedSink}})
+	foBottom, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-bottom", Branches: []engine.Output{sharedSink}})
 	if err != nil {
 		t.Fatalf("NewFanOut bottom: %v", err)
 	}
@@ -641,7 +640,7 @@ func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewChain mid: %v", err)
 	}
-	foTop, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-top", Branches: []module.Output{midChain, foBottom}})
+	foTop, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo-top", Branches: []engine.Output{midChain, foBottom}})
 	if err != nil {
 		t.Fatalf("NewFanOut top: %v", err)
 	}
@@ -669,7 +668,7 @@ func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 
 func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
 	slowOut := &blockingOutput{name: "slow", release: make(chan struct{})}
-	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{slowOut}, BufferSize: 1})
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []engine.Output{slowOut}, BufferSize: 1})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
@@ -726,16 +725,16 @@ func TestEngineRejectsDuplicateBindingsAndFanInNames(t *testing.T) {
 	if err := eng.Bind(in1, "c1"); err == nil {
 		t.Fatal("expected error binding duplicate input via Bind")
 	}
-	if err := eng.BindFanIn("fi1", []module.Input{in1}, "c1", 8); err == nil {
+	if err := eng.BindFanIn("fi1", []engine.Input{in1}, "c1", 8); err == nil {
 		t.Fatal("expected error binding already-bound input via BindFanIn")
 	}
-	if err := eng.BindFanIn("fi1", []module.Input{in2, in2}, "c1", 8); err == nil {
+	if err := eng.BindFanIn("fi1", []engine.Input{in2, in2}, "c1", 8); err == nil {
 		t.Fatal("expected error for duplicate input within BindFanIn")
 	}
-	if err := eng.BindFanIn("fi1", []module.Input{in2}, "c1", 8); err != nil {
+	if err := eng.BindFanIn("fi1", []engine.Input{in2}, "c1", 8); err != nil {
 		t.Fatalf("BindFanIn(fi1): %v", err)
 	}
-	if err := eng.BindFanIn("fi1", []module.Input{&sliceInput{name: "in3"}}, "c1", 8); err == nil {
+	if err := eng.BindFanIn("fi1", []engine.Input{&sliceInput{name: "in3"}}, "c1", 8); err == nil {
 		t.Fatal("expected error for duplicate FanIn name")
 	}
 }
@@ -746,7 +745,7 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 	slow0 := &blockingOutput{name: "slow0", release: make(chan struct{})}
 	b1 := &captureOutput{name: "b1"}
 	b2 := &captureOutput{name: "b2"}
-	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []module.Output{slow0, b1, b2}, BufferSize: 1})
+	fo, err := engine.NewFanOut(engine.FanOutConfig{Name: "fo", Branches: []engine.Output{slow0, b1, b2}, BufferSize: 1})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)
 	}
@@ -859,14 +858,14 @@ func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
 	}
 
 	var states []flow.State
-	record := module.TransformFunc("rec", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+	record := engine.TransformFunc("rec", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 		states = append(states, pkt.Flow.State())
-		return pkt, module.Continue, nil
+		return pkt, engine.Continue, nil
 	})
 
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "tcp",
-		Transformers: []module.Transformer{record},
+		Transformers: []engine.Transformer{record},
 	})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
@@ -911,7 +910,7 @@ func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
 
 type discardOutput struct{}
 
-func (discardOutput) Name() string                                      { return "discard" }
+func (discardOutput) Name() string                                    { return "discard" }
 func (discardOutput) Write(_ context.Context, _ *packet.Packet) error { return nil }
 
 func BenchmarkChainWrite(b *testing.B) {
@@ -933,7 +932,7 @@ func BenchmarkChainWrite(b *testing.B) {
 	}
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "bench",
-		Transformers: []module.Transformer{flt},
+		Transformers: []engine.Transformer{flt},
 		Output:       discardOutput{},
 	})
 	if err != nil {

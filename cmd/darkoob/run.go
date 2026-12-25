@@ -12,9 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/config"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/admin"
-	"github.com/mazdakn/darkoob/internal/logutil"
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/internal/util"
 )
 
 type runConfig struct {
@@ -134,7 +134,7 @@ func resolveConfigPath(flagPath string, args []string) (string, error) {
 }
 
 func buildLoadConfig(cfg runConfig) (config.LoadConfig, error) {
-	loadLogger, err := logutil.New(cfg.logLevel)
+	loadLogger, err := util.NewLogger(cfg.logLevel)
 	if err != nil {
 		return config.LoadConfig{}, err
 	}
@@ -197,7 +197,7 @@ func runConfigFileWithReload(
 			"chains", res.Chains,
 		)
 		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-			if sr, ok := res.IO[name].(module.StatusReporter); ok {
+			if sr, ok := res.IO[name].(engine.StatusReporter); ok {
 				msg, attrs := sr.Status()
 				all := make([]slog.Attr, 0, len(attrs)+1)
 				all = append(all, slog.String("module", name))

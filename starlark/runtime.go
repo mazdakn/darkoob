@@ -1,4 +1,4 @@
-package starutil
+package starlark
 
 import (
 	"context"
@@ -513,4 +513,3 @@ func addrString(addr netip.Addr) string {
 	}
 	return addr.String()
 }
-

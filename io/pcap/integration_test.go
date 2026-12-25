@@ -11,7 +11,6 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 )
 
 func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
@@ -38,7 +37,7 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 
 	fo, err := engine.NewFanOut(engine.FanOutConfig{
 		Name:     "tap-fanout",
-		Branches: []module.Output{cli, pcapOut},
+		Branches: []engine.Output{cli, pcapOut},
 	})
 	if err != nil {
 		t.Fatalf("NewFanOut: %v", err)

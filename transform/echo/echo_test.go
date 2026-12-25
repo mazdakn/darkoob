@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/echo"
@@ -33,7 +33,7 @@ func TestEchoSwapsEndpointsAndIfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if act != module.Continue || out != pkt {
+	if act != engine.Continue || out != pkt {
 		t.Fatalf("Process = (%v, %v); want (pkt, Continue)", out, act)
 	}
 	if out.Src.String() != "10.0.0.2:9000" {
@@ -64,7 +64,7 @@ func TestEchoInvalidatesStaleCaptureRaw(t *testing.T) {
 	}
 
 	out, act, err := e.Process(context.Background(), pkt)
-	if err != nil || act != module.Continue {
+	if err != nil || act != engine.Continue {
 		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
 	}
 	if _, ok := out.GetMeta(packet.MetaCaptureRaw); ok {
@@ -96,7 +96,7 @@ func TestEchoWithPrefixAndName(t *testing.T) {
 	}
 
 	out, act, err := e.Process(context.Background(), pkt)
-	if err != nil || act != module.Continue {
+	if err != nil || act != engine.Continue {
 		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
 	}
 	if string(out.Payload) != "echo:ping" || out.Size != 9 {
@@ -129,14 +129,14 @@ func TestEchoFlipsFlowDirection(t *testing.T) {
 	pkt.Flow = f
 	pkt.Direction = dir
 
-	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != module.Continue {
+	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != engine.Continue {
 		t.Fatalf("Process 1: act=%v err=%v", act, err)
 	}
 	if pkt.Direction != flow.DirReverse {
 		t.Fatalf("after first echo: Direction = %v; want reverse", pkt.Direction)
 	}
 
-	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != module.Continue {
+	if _, act, err := e.Process(context.Background(), pkt); err != nil || act != engine.Continue {
 		t.Fatalf("Process 2: act=%v err=%v", act, err)
 	}
 	if pkt.Direction != flow.DirForward {
@@ -146,7 +146,7 @@ func TestEchoFlipsFlowDirection(t *testing.T) {
 
 func TestEchoNilPacket(t *testing.T) {
 	e := echo.New(echo.Config{})
-	if _, act, err := e.Process(context.Background(), nil); err == nil || act != module.Drop {
+	if _, act, err := e.Process(context.Background(), nil); err == nil || act != engine.Drop {
 		t.Fatalf("Process(nil) = (%v, %v); want (Drop, error)", act, err)
 	}
 }
@@ -163,7 +163,7 @@ func TestEchoConcurrent(t *testing.T) {
 					Payload: []byte("msg"),
 				}
 				out, act, err := e.Process(context.Background(), pkt)
-				if err != nil || act != module.Continue || string(out.Payload) != "re:msg" || out.Size != 6 {
+				if err != nil || act != engine.Continue || string(out.Payload) != "re:msg" || out.Size != 6 {
 					t.Errorf("unexpected concurrent result: out=%v act=%v err=%v", out, act, err)
 				}
 			}

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -50,7 +50,7 @@ func (e *CreateEvent) GetMeta(key string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	return clone.Value(v), true
+	return util.CloneValue(v), true
 }
 
 // SetMeta stores a deep-cloned initial metadata value that will be attached to
@@ -62,7 +62,7 @@ func (e *CreateEvent) SetMeta(key string, val any) {
 	if e.meta == nil {
 		e.meta = make(map[string]any)
 	}
-	e.meta[key] = clone.Value(val)
+	e.meta[key] = util.CloneValue(val)
 }
 
 // DelMeta removes key from the prospective flow's initial metadata.
@@ -79,7 +79,7 @@ func (e *CreateEvent) Meta() map[string]any {
 	if e == nil || len(e.meta) == 0 {
 		return nil
 	}
-	return clone.Map(e.meta)
+	return util.CloneMap(e.meta)
 }
 
 // ExpireEvent carries lifecycle details passed to ExpireHook callbacks after a

@@ -10,9 +10,9 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
-	"github.com/mazdakn/darkoob/internal/starutil"
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/proto"
+	dkstar "github.com/mazdakn/darkoob/starlark"
 )
 
 type endpointKind string
@@ -43,10 +43,12 @@ func (e *endpointHandle) String() string {
 	}
 	return e.module + "." + e.port
 }
-func (e *endpointHandle) Type() string          { return "endpoint" }
-func (e *endpointHandle) Freeze()               {}
-func (e *endpointHandle) Truth() starlark.Bool  { return starlark.True }
-func (e *endpointHandle) Hash() (uint32, error) { return hashString(string(e.kind) + ":" + e.String()), nil }
+func (e *endpointHandle) Type() string         { return "endpoint" }
+func (e *endpointHandle) Freeze()              {}
+func (e *endpointHandle) Truth() starlark.Bool { return starlark.True }
+func (e *endpointHandle) Hash() (uint32, error) {
+	return hashString(string(e.kind) + ":" + e.String()), nil
+}
 
 func (e *endpointHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
 	other := y.(*endpointHandle)
@@ -107,9 +109,9 @@ func (e *endpointHandle) portMethod(_ *starlark.Thread, _ *starlark.Builtin, arg
 	return &endpointHandle{module: e.module, port: portName, kind: kindIO}, nil
 }
 
-// transformHandle wraps a compiled module.Transformer in Starlark scripts.
+// transformHandle wraps a compiled engine.Transformer in Starlark scripts.
 type transformHandle struct {
-	tx module.Transformer
+	tx engine.Transformer
 }
 
 var (
@@ -202,7 +204,7 @@ func unpackEndpoint(v starlark.Value) (*endpointHandle, error) {
 	return ep, nil
 }
 
-func unpackTransform(v starlark.Value) (module.Transformer, error) {
+func unpackTransform(v starlark.Value) (engine.Transformer, error) {
 	th, ok := v.(*transformHandle)
 	if !ok {
 		return nil, fmt.Errorf("expected transform, got %s", v.Type())
@@ -260,13 +262,13 @@ func unpackStringList(v starlark.Value) ([]string, error) {
 
 func unpackPortList(v starlark.Value) ([]uint16, error) {
 	return unpackSequence(v, true, "port or list of ports", func(item starlark.Value) (uint16, error) {
-		return starutil.UnpackUint16("port", item)
+		return dkstar.UnpackUint16("port", item)
 	})
 }
 
 func unpackUint8List(v starlark.Value) ([]uint8, error) {
 	return unpackSequence(v, true, "uint8 or list of uint8", func(item starlark.Value) (uint8, error) {
-		return starutil.UnpackBounded[uint8]("value", item, 0, math.MaxUint8)
+		return dkstar.UnpackBounded[uint8]("value", item, 0, math.MaxUint8)
 	})
 }
 
@@ -284,7 +286,7 @@ func optBoolPtr(dst **bool) starlark.Unpacker {
 
 func unpackProtoList(v starlark.Value) ([]proto.Proto, error) {
 	return unpackSequence(v, true, "protocol or list of protocols", func(item starlark.Value) (proto.Proto, error) {
-		return starutil.UnpackProto("proto", item)
+		return dkstar.UnpackProto("proto", item)
 	})
 }
 
@@ -309,7 +311,7 @@ func unpackMetaDict(v starlark.Value) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("expected dict, got %s", v.Type())
 	}
-	goVal, err := starutil.ToGo(d)
+	goVal, err := dkstar.ToGo(d)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +381,7 @@ func optStringFlag(dst *string, set *bool) starlark.Unpacker {
 
 func optInt64Flag(dst *int64, set *bool) starlark.Unpacker {
 	return optFlag(dst, set, func(v starlark.Value) (int64, error) {
-		return starutil.UnpackInt64("value", v)
+		return dkstar.UnpackInt64("value", v)
 	})
 }
 
@@ -392,9 +394,9 @@ func optBytes(dst *[]byte) starlark.Unpacker {
 
 func optEndpoint(dst **endpointHandle) starlark.Unpacker { return optParse(dst, unpackEndpoint) }
 
-func optBounded[T starutil.Integer](dst *T, minVal, maxVal int64) starlark.Unpacker {
+func optBounded[T dkstar.Integer](dst *T, minVal, maxVal int64) starlark.Unpacker {
 	return optParse(dst, func(v starlark.Value) (T, error) {
-		return starutil.UnpackBounded[T]("value", v, minVal, maxVal)
+		return dkstar.UnpackBounded[T]("value", v, minVal, maxVal)
 	})
 }
 
@@ -412,7 +414,7 @@ func optUint64(dst *uint64, minVal int64) starlark.Unpacker {
 // at 0 (default).
 func optLimitInt(dst *int) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
-		n, err := starutil.UnpackBounded[int]("value", v, 0, math.MaxInt)
+		n, err := dkstar.UnpackBounded[int]("value", v, 0, math.MaxInt)
 		if err != nil {
 			return err
 		}

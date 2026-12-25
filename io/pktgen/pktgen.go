@@ -1,5 +1,5 @@
 // Package pktgen provides a synthetic random TCP/UDP packet generator
-// implementing module.Input for darkoob pipelines, load testing, and unit
+// implementing engine.Input for darkoob pipelines, load testing, and unit
 // tests of other modules.
 //
 // In addition to running as an Engine Input source via Run, callers in unit
@@ -13,14 +13,14 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	mathrand "math/rand/v2"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -108,7 +108,7 @@ func (c Config) Validate() error {
 }
 
 // Generator is a concurrent-safe random TCP/UDP packet source implementing
-// module.Input and module.StatusReporter.
+// engine.Input and engine.StatusReporter.
 type Generator struct {
 	name         string
 	protos       []proto.Proto
@@ -131,8 +131,8 @@ type Generator struct {
 }
 
 var (
-	_ module.Input          = (*Generator)(nil)
-	_ module.StatusReporter = (*Generator)(nil)
+	_ engine.Input          = (*Generator)(nil)
+	_ engine.StatusReporter = (*Generator)(nil)
 )
 
 // New constructs a random TCP/UDP packet Generator from cfg.
@@ -295,7 +295,7 @@ func (g *Generator) Generate(n int) []*packet.Packet {
 
 // Run emits generated packets into the engine until MaxPackets is reached (if
 // configured) or ctx is canceled.
-func (g *Generator) Run(ctx context.Context, emit module.EmitFunc) error {
+func (g *Generator) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("pktgen %q: emit function must not be nil", g.name)
 	}

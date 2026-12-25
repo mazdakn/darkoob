@@ -13,8 +13,8 @@ import (
 	"net/netip"
 	"sync"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -91,9 +91,9 @@ type Device struct {
 }
 
 var (
-	_ module.Input          = (*Device)(nil)
-	_ module.OutputPorts    = (*Device)(nil)
-	_ module.StatusReporter = (*Device)(nil)
+	_ engine.Input          = (*Device)(nil)
+	_ engine.OutputPorts    = (*Device)(nil)
+	_ engine.StatusReporter = (*Device)(nil)
 	_ io.Closer             = (*Device)(nil)
 	_ netutil.ReplyWriter   = (*Device)(nil)
 )
@@ -178,7 +178,7 @@ func (d *Device) Status() (string, []slog.Attr) {
 
 // Run reads raw IPv4/IPv6 packets from the TUN device and emits them into the
 // engine until ctx is canceled or a fatal device error occurs.
-func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
+func (d *Device) Run(ctx context.Context, emit engine.EmitFunc) error {
 	return netutil.RunRawIPLoop(ctx, emit, netutil.RawIPLoopConfig{
 		Label:         "tun",
 		Name:          d.name,
@@ -193,15 +193,15 @@ func (d *Device) Run(ctx context.Context, emit module.EmitFunc) error {
 	})
 }
 
-// ReplyOutput returns a module.Output that writes raw L3 IP packets back into
+// ReplyOutput returns a engine.Output that writes raw L3 IP packets back into
 // the TUN interface.
-func (d *Device) ReplyOutput() module.Output {
+func (d *Device) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Device]{Parent: d}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the TUN device.
 // Supported ports: "reply".
-func (d *Device) OutputPort(name string) (module.Output, error) {
+func (d *Device) OutputPort(name string) (engine.Output, error) {
 	return netutil.ReplyOutputPort("tun", d, name)
 }
 

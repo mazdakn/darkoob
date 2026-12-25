@@ -1,7 +1,7 @@
-// Package starutil provides shared Starlark interpreter options, script
-// compilation/execution, and Starlark-to-Go conversion helpers used by config,
-// flow/starlark, and transform/starlark.
-package starutil
+// Package starlark provides darkoob's sandboxed Starlark runtime, packet
+// transformer (engine.Transformer), flow lifecycle hooks (on_create,
+// on_established, on_expire), and Starlark/Go conversion and unpacking helpers.
+package starlark
 
 import (
 	"fmt"

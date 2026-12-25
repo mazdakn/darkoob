@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -192,7 +192,7 @@ func (p *Packet) Clone() *Packet {
 	if p.IP == nil && p.TCP == nil && p.ICMP == nil && p.Capture == nil {
 		cp := *p
 		cp.Payload = bytes.Clone(p.Payload)
-		cp.Meta = clone.Map(p.Meta)
+		cp.Meta = util.CloneMap(p.Meta)
 		return &cp
 	}
 
@@ -207,7 +207,7 @@ func (p *Packet) Clone() *Packet {
 	}
 	slab.pkt = *p
 	slab.pkt.Payload = bytes.Clone(p.Payload)
-	slab.pkt.Meta = clone.Map(p.Meta)
+	slab.pkt.Meta = util.CloneMap(p.Meta)
 	if p.IP != nil {
 		slab.ip = *p.IP
 		slab.pkt.IP = &slab.ip

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -24,20 +23,20 @@ type ChainStats struct {
 // DisableFlowTracking to opt a Chain out.
 type ChainConfig struct {
 	Name                string
-	Transformers        []module.Transformer
-	Output              module.Output
+	Transformers        []Transformer
+	Output              Output
 	DisableFlowTracking bool
 }
 
 // Chain evaluates an immutable, ordered sequence of Transformers synchronously
 // in the caller's goroutine and forwards surviving packets to its terminal
-// Output. Chain itself implements module.Output so chains can be composed or
+// Output. Chain itself implements Output so chains can be composed or
 // attached as FanOut branches.
 type Chain struct {
 	name         string
 	trackFlows   bool
-	transformers []module.Transformer
-	output       module.Output
+	transformers []Transformer
+	output       Output
 
 	packetsIn      atomic.Uint64
 	packetsOut     atomic.Uint64
@@ -45,7 +44,7 @@ type Chain struct {
 	errors         atomic.Uint64
 }
 
-var _ module.Output = (*Chain)(nil)
+var _ Output = (*Chain)(nil)
 
 // NewChain creates an immutable named sequential Chain.
 func NewChain(cfg ChainConfig) (*Chain, error) {
@@ -95,7 +94,7 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 			}
 			return fmt.Errorf("chain %q transformer %q: %w", c.name, t.Name(), err)
 		}
-		if action == module.Drop || next == nil {
+		if action == Drop || next == nil {
 			c.packetsDropped.Add(1)
 			return nil
 		}

@@ -1,9 +1,9 @@
 // Package udp provides UDP I/O modules for darkoob:
 //
-//   - Server (module.Input): listens for UDP datagrams, emits darkoob Packets,
+//   - Server (engine.Input): listens for UDP datagrams, emits darkoob Packets,
 //     and exposes ReplyOutput() / OutputPort("reply") sharing the listener
 //     socket(s) for reverse-chain traffic.
-//   - Client (module.Output): sends packets over UDP in either stateless
+//   - Client (engine.Output): sends packets over UDP in either stateless
 //     one-way mode or session-aware bidirectional mode with ReplyInput() /
 //     InputPort("reply") emitting upstream responses.
 package udp
@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -71,9 +71,9 @@ type Server struct {
 }
 
 var (
-	_ module.Input          = (*Server)(nil)
-	_ module.OutputPorts    = (*Server)(nil)
-	_ module.StatusReporter = (*Server)(nil)
+	_ engine.Input          = (*Server)(nil)
+	_ engine.OutputPorts    = (*Server)(nil)
+	_ engine.StatusReporter = (*Server)(nil)
 	_ io.Closer             = (*Server)(nil)
 	_ netutil.ReplyWriter   = (*Server)(nil)
 )
@@ -131,7 +131,7 @@ func (s *Server) Status() (string, []slog.Attr) {
 }
 
 // Run reads UDP datagrams until ctx is canceled or the socket is closed.
-func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
+func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if emit == nil {
 		return fmt.Errorf("udp server %q: emit function must not be nil", s.name)
 	}
@@ -180,7 +180,7 @@ func (s *Server) Run(ctx context.Context, emit module.EmitFunc) error {
 	return firstErr
 }
 
-func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.EmitFunc) error {
+func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit engine.EmitFunc) error {
 	buf := make([]byte, s.readBuf)
 	for {
 		if ctx.Err() != nil {
@@ -223,16 +223,16 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit module.Em
 	}
 }
 
-// ReplyOutput returns a module.Output backed by the server's UDP socket. It
+// ReplyOutput returns a engine.Output backed by the server's UDP socket. It
 // writes each packet's Payload to pkt.Dst, enabling bidirectional UDP proxies
 // via a reverse Chain.
-func (s *Server) ReplyOutput() module.Output {
+func (s *Server) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Server]{Parent: s}
 }
 
 // OutputPort resolves a named secondary Output endpoint on the server.
 // Supported ports: "reply".
-func (s *Server) OutputPort(name string) (module.Output, error) {
+func (s *Server) OutputPort(name string) (engine.Output, error) {
 	return netutil.ReplyOutputPort("udp server", s, name)
 }
 

@@ -1,62 +1,46 @@
-// Package starlark provides a module.Transformer that executes a pre-compiled,
-// sandboxed Starlark function directly against each *packet.Packet (and its
-// attached *flow.Flow, if any).
 package starlark
 
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/netip"
 
 	"go.starlark.net/starlark"
 
-	flowstarlark "github.com/mazdakn/darkoob/flow/starlark"
-	"github.com/mazdakn/darkoob/internal/starutil"
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
-const defaultEntry = "transform"
-
-// Config configures a Starlark Transformer. Zero values apply safe defaults.
-type Config struct {
-	Name     string
-	Code     string
-	HasCode  bool
-	File     string
-	Entry    string
-	MaxSteps uint64
-	Logger   *slog.Logger
-}
+const defaultTransformEntry = "transform"
 
 // Transformer runs a pre-compiled, frozen Starlark script on each packet.
-// It is safe for concurrent use by multiple goroutines.
+// It implements engine.Transformer and is safe for concurrent use by multiple
+// goroutines.
 type Transformer struct {
 	name   string
-	script *starutil.Script
+	script *Script
 }
 
-var _ module.Transformer = (*Transformer)(nil)
+var _ engine.Transformer = (*Transformer)(nil)
 
-// New compiles the configured Starlark script and returns a ready-to-use
-// Transformer.
-func New(cfg Config) (*Transformer, error) {
-	if cfg.Entry == "" {
-		cfg.Entry = defaultEntry
+// NewTransformer compiles the configured Starlark script and returns a
+// ready-to-use Transformer. Entry defaults to "transform".
+func NewTransformer(opts Options) (*Transformer, error) {
+	if opts.Entry == "" {
+		opts.Entry = defaultTransformEntry
 	}
 
-	script, err := starutil.CompileScript(starutil.ScriptConfig{
-		Name:     cfg.Name,
-		Code:     cfg.Code,
-		HasCode:  cfg.HasCode,
-		File:     cfg.File,
-		Entry:    cfg.Entry,
-		MaxSteps: cfg.MaxSteps,
-		Logger:   cfg.Logger,
+	script, err := CompileScript(ScriptConfig{
+		Name:     opts.Name,
+		Code:     opts.Code,
+		HasCode:  opts.HasCode,
+		File:     opts.File,
+		Entry:    opts.Entry,
+		MaxSteps: opts.MaxSteps,
+		Logger:   opts.Logger,
 		Predeclared: starlark.StringDict{
-			"CONTINUE": starutil.Decision{Label: "Continue", Allow: true},
-			"DROP":     starutil.Decision{Label: "Drop", Allow: false},
+			"CONTINUE": Decision{Label: "Continue", Allow: true},
+			"DROP":     Decision{Label: "Drop", Allow: false},
 		},
 	})
 	if err != nil {
@@ -75,26 +59,26 @@ func (t *Transformer) Name() string {
 }
 
 // Process executes the Starlark script directly against pkt and translates its
-// return value into a module.Action.
-func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+// return value into an engine.Action.
+func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	if pkt == nil {
-		return nil, module.Drop, fmt.Errorf("starlark %q: nil packet", t.name)
+		return nil, engine.Drop, fmt.Errorf("starlark %q: nil packet", t.name)
 	}
 
 	proxy := &packetProxy{pkt: pkt}
 	ret, err := t.script.Call(ctx, proxy)
 	if err != nil {
-		return nil, module.Drop, err
+		return nil, engine.Drop, err
 	}
 
-	cont, err := starutil.EvalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
+	cont, err := EvalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
 	if err != nil {
-		return nil, module.Drop, err
+		return nil, engine.Drop, err
 	}
 	if !cont {
-		return nil, module.Drop, nil
+		return nil, engine.Drop, nil
 	}
-	return pkt, module.Continue, nil
+	return pkt, engine.Continue, nil
 }
 
 // packetProxy exposes *packet.Packet directly to Starlark scripts.
@@ -124,7 +108,7 @@ func (p *packetProxy) AttrNames() []string {
 }
 
 func (p *packetProxy) Attr(name string) (starlark.Value, error) {
-	if v, ok := starutil.TupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
+	if v, ok := TupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
 		return v, nil
 	}
 	switch name {
@@ -139,13 +123,13 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "name":
 		return starlark.String(p.pkt.Name), nil
 	case "meta":
-		return starutil.FrozenDict(p.pkt.Meta), nil
+		return FrozenDict(p.pkt.Meta), nil
 	case "get_meta":
-		return starutil.MetaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
+		return MetaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
 	case "set_meta":
-		return starutil.MetaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
+		return MetaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
 	case "del_meta":
-		return starutil.MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
+		return MetaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
 	case "ip":
 		if p.pkt.IP == nil {
 			return starlark.None, nil
@@ -166,7 +150,7 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 			return starlark.None, nil
 		}
 		dir := p.pkt.Direction
-		return &flowstarlark.FlowView{
+		return &FlowView{
 			Flow:      p.pkt.Flow,
 			Direction: &dir,
 			Writable:  true,
@@ -214,7 +198,7 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		}
 		p.pkt.InvalidateCaptureRaw()
 	case "proto":
-		pr, err := starutil.UnpackProto("packet."+name, val)
+		pr, err := UnpackProto("packet."+name, val)
 		if err != nil {
 			return err
 		}
@@ -227,7 +211,7 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		}
 		p.pkt.SetPayload(raw)
 	case "size":
-		n, err := starutil.UnpackUint32("packet."+name, val)
+		n, err := UnpackUint32("packet."+name, val)
 		if err != nil {
 			return err
 		}
@@ -313,7 +297,7 @@ func setIP(dst *netip.AddrPort, field string, val starlark.Value) error {
 }
 
 func setPort(dst *netip.AddrPort, field string, val starlark.Value) error {
-	port, err := starutil.UnpackUint16("packet."+field, val)
+	port, err := UnpackUint16("packet."+field, val)
 	if err != nil {
 		return err
 	}

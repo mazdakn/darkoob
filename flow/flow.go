@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mazdakn/darkoob/internal/clone"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -164,11 +164,11 @@ type Flow struct {
 	createdAt time.Time
 
 	lastSeenOff atomic.Int64 // monotonic ns offset from createdAt
-	fwdPackets atomic.Uint64
-	fwdBytes   atomic.Uint64
-	revPackets atomic.Uint64
-	revBytes   atomic.Uint64
-	state      atomic.Uint32
+	fwdPackets  atomic.Uint64
+	fwdBytes    atomic.Uint64
+	revPackets  atomic.Uint64
+	revBytes    atomic.Uint64
+	state       atomic.Uint32
 
 	mu      sync.RWMutex
 	aliases []Tuple
@@ -180,7 +180,7 @@ func newFlow(id ID, orig Tuple, now time.Time, initialMeta map[string]any) *Flow
 		id:        id,
 		origTuple: orig,
 		createdAt: now,
-		meta:      clone.Map(initialMeta),
+		meta:      util.CloneMap(initialMeta),
 	}
 	f.lastSeenOff.Store(0)
 	f.state.Store(uint32(StateNew))
@@ -305,7 +305,7 @@ func (f *Flow) GetMeta(key string) (any, bool) {
 	f.mu.RLock()
 	v, ok := f.meta[key]
 	if ok {
-		v = clone.Value(v)
+		v = util.CloneValue(v)
 	}
 	f.mu.RUnlock()
 	return v, ok
@@ -337,7 +337,7 @@ func (f *Flow) SetMeta(key string, val any) {
 	if f.meta == nil {
 		f.meta = make(map[string]any)
 	}
-	f.meta[key] = clone.Value(val)
+	f.meta[key] = util.CloneValue(val)
 	f.mu.Unlock()
 }
 
@@ -357,7 +357,7 @@ func (f *Flow) Meta() map[string]any {
 		return nil
 	}
 	f.mu.RLock()
-	cp := clone.Map(f.meta)
+	cp := util.CloneMap(f.meta)
 	f.mu.RUnlock()
 	return cp
 }

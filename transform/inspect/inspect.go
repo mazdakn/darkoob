@@ -1,4 +1,4 @@
-// Package inspect provides a pure-Go L7 traffic inspection module.Transformer
+// Package inspect provides a pure-Go L7 traffic inspection engine.Transformer
 // for darkoob. It parses TLS ClientHello (SNI/ALPN), DNS (query name/type),
 // HTTP/1.x (method/path/host), and SSH banners directly from pkt.Payload and
 // records the extracted fields in pkt.Meta (and optionally pkt.Flow) so
@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/mazdakn/darkoob/module"
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -81,7 +81,7 @@ func parseProtocols(names []string) (protoMask, error) {
 	return m, nil
 }
 
-// Inspector is a lock-free L7 protocol inspection module.Transformer.
+// Inspector is a lock-free L7 protocol inspection engine.Transformer.
 type Inspector struct {
 	name    string
 	mask    protoMask
@@ -95,8 +95,8 @@ type Inspector struct {
 }
 
 var (
-	_ module.Transformer     = (*Inspector)(nil)
-	_ module.MetricsReporter = (*Inspector)(nil)
+	_ engine.Transformer     = (*Inspector)(nil)
+	_ engine.MetricsReporter = (*Inspector)(nil)
 )
 
 // New constructs an Inspector from cfg.
@@ -118,9 +118,9 @@ func New(cfg Config) (*Inspector, error) {
 // Name returns the transformer's module name.
 func (in *Inspector) Name() string { return in.name }
 
-// Metrics implements module.MetricsReporter, exposing per-protocol inspection
+// Metrics implements engine.MetricsReporter, exposing per-protocol inspection
 // counts.
-func (in *Inspector) Metrics() []module.Metric {
+func (in *Inspector) Metrics() []engine.Metric {
 	items := []struct {
 		proto string
 		val   uint64
@@ -131,9 +131,9 @@ func (in *Inspector) Metrics() []module.Metric {
 		{"ssh", in.sshCount.Load()},
 		{"unknown", in.unknownCount.Load()},
 	}
-	out := make([]module.Metric, 0, len(items))
+	out := make([]engine.Metric, 0, len(items))
 	for _, it := range items {
-		out = append(out, module.Metric{
+		out = append(out, engine.Metric{
 			Name: "darkoob_inspect_packets_total",
 			Help: "Total packets classified by the L7 traffic inspector.",
 			Type: "counter",
@@ -149,15 +149,15 @@ func (in *Inspector) Metrics() []module.Metric {
 
 // Process inspects pkt.Payload for enabled L7 protocols and attaches extracted
 // metadata to pkt.Meta (and pkt.Flow when TagFlow is enabled). Packets are
-// always forwarded (module.Continue).
-func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, module.Action, error) {
+// always forwarded (engine.Continue).
+func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	if pkt == nil {
-		return nil, module.Drop, fmt.Errorf("inspect %q: nil packet", in.name)
+		return nil, engine.Drop, fmt.Errorf("inspect %q: nil packet", in.name)
 	}
 	payload := pkt.Payload
 	if len(payload) == 0 {
 		in.unknownCount.Add(1)
-		return pkt, module.Continue, nil
+		return pkt, engine.Continue, nil
 	}
 
 	if in.mask&maskTLS != 0 {
@@ -170,7 +170,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 				in.setTag(pkt, MetaTLSALPN, alpn)
 			}
 			in.tlsCount.Add(1)
-			return pkt, module.Continue, nil
+			return pkt, engine.Continue, nil
 		}
 	}
 
@@ -183,7 +183,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 				in.setTag(pkt, MetaHTTPHost, host)
 			}
 			in.httpCount.Add(1)
-			return pkt, module.Continue, nil
+			return pkt, engine.Continue, nil
 		}
 	}
 
@@ -192,7 +192,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 			in.setTag(pkt, MetaAppProto, "ssh")
 			in.setTag(pkt, MetaSSHBanner, banner)
 			in.sshCount.Add(1)
-			return pkt, module.Continue, nil
+			return pkt, engine.Continue, nil
 		}
 	}
 
@@ -209,12 +209,12 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 			in.setTag(pkt, MetaDNSQType, qtype)
 			in.setTag(pkt, MetaDNSIsResponse, isResp)
 			in.dnsCount.Add(1)
-			return pkt, module.Continue, nil
+			return pkt, engine.Continue, nil
 		}
 	}
 
 	in.unknownCount.Add(1)
-	return pkt, module.Continue, nil
+	return pkt, engine.Continue, nil
 }
 
 func (in *Inspector) setTag(pkt *packet.Packet, key string, val any) {

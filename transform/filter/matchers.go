@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/internal/clone"
 	"github.com/mazdakn/darkoob/internal/netutil"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -323,7 +323,7 @@ func newMetaMatcher(entries map[string]any) (metaMatcher, error) {
 		}
 		out = append(out, metaEntry{
 			key: k,
-			val: clone.Value(entries[k]),
+			val: util.CloneValue(entries[k]),
 		})
 	}
 	return out, nil

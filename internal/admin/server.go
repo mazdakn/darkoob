@@ -20,7 +20,6 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 )
 
 const (
@@ -146,11 +145,11 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 
 // FormatPrometheus renders metrics in standard Prometheus text exposition
 // format, grouping samples by metric family name in sorted order.
-func FormatPrometheus(metrics []module.Metric) string {
+func FormatPrometheus(metrics []engine.Metric) string {
 	if len(metrics) == 0 {
 		return ""
 	}
-	byName := make(map[string][]module.Metric)
+	byName := make(map[string][]engine.Metric)
 	for _, m := range metrics {
 		byName[m.Name] = append(byName[m.Name], m)
 	}

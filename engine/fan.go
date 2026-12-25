@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -40,17 +39,17 @@ type FanOutStats struct {
 // FanOutConfig configures a FanOut connector.
 type FanOutConfig struct {
 	Name         string
-	Branches     []module.Output
+	Branches     []Output
 	BufferSize   int
 	Backpressure Backpressure
 	Router       RouteFunc
 }
 
-// FanOut implements module.Output and fans packets out across N downstream
+// FanOut implements Output and fans packets out across N downstream
 // outputs connected via goroutines and bounded channels managed by Engine.
 type FanOut struct {
 	name         string
-	branches     []module.Output
+	branches     []Output
 	bufSize      int
 	backpressure Backpressure
 	router       RouteFunc
@@ -70,7 +69,7 @@ type FanOut struct {
 	errors     atomic.Uint64
 }
 
-var _ module.Output = (*FanOut)(nil)
+var _ Output = (*FanOut)(nil)
 
 // NewFanOut creates a goroutine-backed FanOut connector.
 func NewFanOut(cfg FanOutConfig) (*FanOut, error) {

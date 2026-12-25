@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/internal/logutil"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/io/file"
 )
 
@@ -50,7 +50,7 @@ func runCat(ctx context.Context, cfg catConfig) error {
 }
 
 func runCatWith(ctx context.Context, cfg catConfig, onStart func(addr string)) error {
-	logger, err := logutil.New(cfg.logLevel)
+	logger, err := util.NewLogger(cfg.logLevel)
 	if err != nil {
 		return err
 	}

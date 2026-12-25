@@ -16,7 +16,6 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 )
 
 var version = "dev"
@@ -64,10 +63,10 @@ func newRootCmd() *cobra.Command {
 }
 
 type listenerServer interface {
-	module.Input
+	engine.Input
 	io.Closer
 	Addr() netip.AddrPort
-	ReplyOutput() module.Output
+	ReplyOutput() engine.Output
 }
 
 func listenServer(listenAddr string, useUDP bool, logger *slog.Logger) (listenerServer, string, error) {
@@ -95,9 +94,9 @@ func listenServer(listenAddr string, useUDP bool, logger *slog.Logger) (listener
 
 type chainSpec struct {
 	name         string
-	input        module.Input
-	transformers []module.Transformer
-	output       module.Output
+	input        engine.Input
+	transformers []engine.Transformer
+	output       engine.Output
 }
 
 func buildEngine(logger *slog.Logger, chains ...chainSpec) (*engine.Engine, error) {

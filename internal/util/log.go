@@ -1,6 +1,4 @@
-// Package logutil provides canonical log-level parsing and stderr logger
-// construction shared by cmd/darkoob and config.
-package logutil
+package util
 
 import (
 	"fmt"
@@ -9,9 +7,9 @@ import (
 	"strings"
 )
 
-// ParseLevel parses a canonical log level name ("debug", "info", "warn",
+// ParseLogLevel parses a canonical log level name ("debug", "info", "warn",
 // "error"). An empty string defaults to slog.LevelInfo.
-func ParseLevel(level string) (slog.Level, error) {
+func ParseLogLevel(level string) (slog.Level, error) {
 	switch strings.ToLower(level) {
 	case "", "info":
 		return slog.LevelInfo, nil
@@ -26,10 +24,10 @@ func ParseLevel(level string) (slog.Level, error) {
 	}
 }
 
-// New constructs a structured text logger writing to stderr at the given level
-// (empty defaults to "info").
-func New(level string) (*slog.Logger, error) {
-	lvl, err := ParseLevel(level)
+// NewLogger constructs a structured text logger writing to stderr at the given
+// level (empty defaults to "info").
+func NewLogger(level string) (*slog.Logger, error) {
+	lvl, err := ParseLogLevel(level)
 	if err != nil {
 		return nil, err
 	}

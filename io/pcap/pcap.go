@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/sink"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -97,8 +97,8 @@ type Writer struct {
 }
 
 var (
-	_ module.Output         = (*Writer)(nil)
-	_ module.StatusReporter = (*Writer)(nil)
+	_ engine.Output         = (*Writer)(nil)
+	_ engine.StatusReporter = (*Writer)(nil)
 	_ io.Closer             = (*Writer)(nil)
 )
 

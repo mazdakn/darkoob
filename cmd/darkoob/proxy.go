@@ -8,9 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/internal/logutil"
+	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/transform/filter"
 )
 
@@ -56,7 +56,7 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 	if cfg.remoteAddr == "" {
 		return fmt.Errorf("--remote address is required")
 	}
-	logger, err := logutil.New(cfg.logLevel)
+	logger, err := util.NewLogger(cfg.logLevel)
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func runProxy(ctx context.Context, cfg proxyConfig) error {
 		{
 			name:         "forward",
 			input:        srv,
-			transformers: []module.Transformer{flt},
+			transformers: []engine.Transformer{flt},
 			output:       cli,
 		},
 	}

@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/session"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -72,9 +72,9 @@ type Client struct {
 }
 
 var (
-	_ module.Output         = (*Client)(nil)
-	_ module.InputPorts     = (*Client)(nil)
-	_ module.StatusReporter = (*Client)(nil)
+	_ engine.Output         = (*Client)(nil)
+	_ engine.InputPorts     = (*Client)(nil)
+	_ engine.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
 )
 
@@ -215,15 +215,15 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	return err
 }
 
-// ReplyInput returns a module.Input that emits upstream reply datagrams in
+// ReplyInput returns a engine.Input that emits upstream reply datagrams in
 // bidirectional mode.
-func (c *Client) ReplyInput() module.Input {
+func (c *Client) ReplyInput() engine.Input {
 	return session.NewReplyInput("udp client", c.name, c.sessions, c, c.logger)
 }
 
 // InputPort resolves a named secondary Input endpoint on the client.
 // Supported ports: "reply" (requires bidirectional mode).
-func (c *Client) InputPort(name string) (module.Input, error) {
+func (c *Client) InputPort(name string) (engine.Input, error) {
 	return session.InputPort("udp client", c.name, c.bidirectional, name, c.ReplyInput())
 }
 

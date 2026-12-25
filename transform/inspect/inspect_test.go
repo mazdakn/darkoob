@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/flow"
-	"github.com/mazdakn/darkoob/module"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/transform/inspect"
@@ -121,7 +121,7 @@ func TestInspectAllProtocolsAndFlowTagging(t *testing.T) {
 		Flow:      f,
 		Direction: dir,
 	}
-	if _, act, err := in.Process(ctx, tlsPkt); err != nil || act != module.Continue {
+	if _, act, err := in.Process(ctx, tlsPkt); err != nil || act != engine.Continue {
 		t.Fatalf("TLS Process: (%v, %v)", act, err)
 	}
 	if v, _ := tlsPkt.GetMeta(inspect.MetaAppProto); v != "tls" {
@@ -206,7 +206,7 @@ func TestInspectAllProtocolsAndFlowTagging(t *testing.T) {
 	// 5. Unknown/malformed payloads never panic or drop.
 	for _, raw := range [][]byte{nil, {}, {0x16, 0x03, 0x01, 0x00, 0x02, 0x01}, []byte("random"), {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c}} {
 		p := &packet.Packet{Payload: raw}
-		if _, act, err := in.Process(ctx, p); err != nil || act != module.Continue {
+		if _, act, err := in.Process(ctx, p); err != nil || act != engine.Continue {
 			t.Fatalf("malformed payload %x returned (%v, %v)", raw, act, err)
 		}
 	}
