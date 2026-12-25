@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/tcp"
@@ -19,6 +18,7 @@ import (
 	"github.com/mazdakn/darkoob/io/wireguard"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
+	"github.com/mazdakn/darkoob/starlark/config"
 )
 
 func TestLoadBidirectionalProxyFilterAndBroadcastTap(t *testing.T) {
@@ -769,7 +769,7 @@ chain("rev", input = up.reply, output = srv.reply)
 }
 
 func TestValidateAllExamples(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "examples", "*.star"))
+	paths, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.star"))
 	if err != nil {
 		t.Fatalf("glob examples: %v", err)
 	}

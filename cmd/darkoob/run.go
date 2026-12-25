@@ -11,10 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/admin"
 	"github.com/mazdakn/darkoob/internal/util"
+	"github.com/mazdakn/darkoob/starlark/config"
 )
 
 type runConfig struct {

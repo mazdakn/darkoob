@@ -147,12 +147,12 @@ Flags (`darkoob proxy`):
 
 | Package | Purpose |
 |---|---|
-| `config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`) wiring directly into `engine.Engine` |
 | `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `net/flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
 | [`starlark`](docs/reference.md#starlark-transformstarlark) | Sandboxed Starlark runtime, packet transformer (`NewTransformer`), flow lifecycle hooks (`OnCreate`, `OnEstablished`, `OnExpire`), and Starlark/Go conversion helpers |
+| `starlark/config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`, `RenderGraph`) wiring directly into `engine.Engine` |
 | [`transform/filter`](docs/reference.md#transformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
 | [`transform/inspect`](docs/reference.md#transforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
 | [`transform/echo`](docs/reference.md#transformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |

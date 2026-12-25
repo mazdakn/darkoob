@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/config"
 	"github.com/mazdakn/darkoob/io/udp"
+	"github.com/mazdakn/darkoob/starlark/config"
 )
 
 func TestEndToEndStarlarkUDPToFileSink(t *testing.T) {
