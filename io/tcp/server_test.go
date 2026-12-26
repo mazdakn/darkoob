@@ -39,13 +39,7 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 	}
 	defer func() { _ = srv.Close() }()
 
-	if _, err := srv.OutputPort("bogus"); err == nil {
-		t.Fatal("expected error for unknown output port")
-	}
-	replyOut, err := srv.OutputPort("reply")
-	if err != nil {
-		t.Fatalf("OutputPort(reply): %v", err)
-	}
+	replyOut := srv.ReplyOutput()
 	if msg, attrs := srv.Status(); msg == "" || len(attrs) == 0 {
 		t.Fatalf("unexpected Status: (%q, %v)", msg, attrs)
 	}

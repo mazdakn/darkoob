@@ -447,23 +447,23 @@ chain("c", input = srv, output = fo)
 up = io.udp_client("up", remote = "127.0.0.1:9000", bidirectional = False)
 chain("c", input = up.reply)
 `,
-			wantErr: "does not expose named input ports",
+			wantErr: "does not expose a reply input",
 		},
 		{
-			name: "unknown output port rejected statically",
+			name: "unknown endpoint attribute rejected eagerly",
 			script: `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv, output = srv.bogus)
 `,
-			wantErr: "has no output port",
+			wantErr: "has no attribute",
 		},
 		{
-			name: "output-only port used as input rejected statically",
+			name: "output-only reply used as input rejected statically",
 			script: `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 chain("c", input = srv.reply)
 `,
-			wantErr: "does not expose named input ports",
+			wantErr: "does not expose a reply input",
 		},
 		{
 			name: "invalid udp_server listen address",
@@ -632,7 +632,7 @@ chain("c", input = srv)
 			wantErr: "unexpected keyword argument",
 		},
 		{
-			name: "port on chain rejected",
+			name: "reply on chain rejected",
 			script: `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 c = chain("c", input = srv)
@@ -641,12 +641,12 @@ bad = c.reply
 			wantErr: "only supported on io modules",
 		},
 		{
-			name: "dot in port method rejected",
+			name: "chained reply attribute rejected",
 			script: `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
-bad = srv.port("a.b")
+bad = srv.reply.reply
 `,
-			wantErr: "must not contain '.'",
+			wantErr: "already selects reply",
 		},
 		{
 			name: "invalid log level",
@@ -750,7 +750,7 @@ chain("c", input = srv, transforms = [tx])
 	}
 
 	// Positional code, None defaults, empty routes with broadcast branches,
-	// route(name=None), and hasattr(chain, "port") == False all succeed.
+	// route(name=None), and hasattr(chain, "reply") == False all succeed.
 	if err := config.Validate("ergonomics.star", `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 up  = io.udp_client("up", remote = "127.0.0.1:9000", bidirectional = True)
@@ -758,10 +758,10 @@ tx  = transform.starlark("tx", "def transform(pkt): return CONTINUE")
 fo1 = fanout("fo1", branches = [up], routes = [], buffer_size = None)
 fo2 = fanout("fo2", routes = [route(up, name = None, proto = "udp")], buffer_size = None)
 c   = chain("main", input = srv, transforms = [tx], output = fo1, buffer_size = None)
-if hasattr(c, "port") or getattr(c, "port", None) != None:
-    fail("non-io endpoint should not report port attribute")
-if not hasattr(srv, "port"):
-    fail("io endpoint should report port attribute")
+if hasattr(c, "reply") or getattr(c, "reply", None) != None:
+    fail("non-io endpoint should not report reply attribute")
+if not hasattr(srv, "reply"):
+    fail("io endpoint should report reply attribute")
 chain("rev", input = up.reply, output = srv.reply)
 `, config.LoadConfig{}); err != nil {
 		t.Fatalf("expected ergonomic script to validate, got: %v", err)

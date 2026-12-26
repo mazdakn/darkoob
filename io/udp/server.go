@@ -1,11 +1,11 @@
 // Package udp provides UDP I/O modules for darkoob:
 //
 //   - Server (engine.Input): listens for UDP datagrams, emits darkoob Packets,
-//     and exposes ReplyOutput() / OutputPort("reply") sharing the listener
-//     socket(s) for reverse-chain traffic.
+//     and exposes ReplyOutput() sharing the listener socket(s) for
+//     reverse-chain traffic.
 //   - Client (engine.Output): sends packets over UDP in either stateless
-//     one-way mode or session-aware bidirectional mode with ReplyInput() /
-//     InputPort("reply") emitting upstream responses.
+//     one-way mode or session-aware bidirectional mode with ReplyInput()
+//     emitting upstream responses.
 package udp
 
 import (
@@ -72,7 +72,6 @@ type Server struct {
 
 var (
 	_ engine.Input          = (*Server)(nil)
-	_ engine.OutputPorts    = (*Server)(nil)
 	_ engine.StatusReporter = (*Server)(nil)
 	_ io.Closer             = (*Server)(nil)
 	_ netutil.ReplyWriter   = (*Server)(nil)
@@ -228,12 +227,6 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit engine.Em
 // via a reverse Chain.
 func (s *Server) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Server]{Parent: s}
-}
-
-// OutputPort resolves a named secondary Output endpoint on the server.
-// Supported ports: "reply".
-func (s *Server) OutputPort(name string) (engine.Output, error) {
-	return netutil.ReplyOutputPort("udp server", s, name)
 }
 
 // Close closes the underlying UDP socket(s). Safe to call multiple times.

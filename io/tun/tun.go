@@ -1,8 +1,7 @@
 // Package tun provides a Linux L3 TUN interface Input/Output I/O module for
 // darkoob. Outbound IPv4/IPv6 packets routed into the TUN device by the kernel
 // are decoded into darkoob Packets and emitted into a Chain, while packets
-// written to ReplyOutput() / OutputPort("reply") are injected back into the
-// TUN device.
+// written to ReplyOutput() are injected back into the TUN device.
 package tun
 
 import (
@@ -92,7 +91,6 @@ type Device struct {
 
 var (
 	_ engine.Input          = (*Device)(nil)
-	_ engine.OutputPorts    = (*Device)(nil)
 	_ engine.StatusReporter = (*Device)(nil)
 	_ io.Closer             = (*Device)(nil)
 	_ netutil.ReplyWriter   = (*Device)(nil)
@@ -197,12 +195,6 @@ func (d *Device) Run(ctx context.Context, emit engine.EmitFunc) error {
 // the TUN interface.
 func (d *Device) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Device]{Parent: d}
-}
-
-// OutputPort resolves a named secondary Output endpoint on the TUN device.
-// Supported ports: "reply".
-func (d *Device) OutputPort(name string) (engine.Output, error) {
-	return netutil.ReplyOutputPort("tun", d, name)
 }
 
 // Close closes the underlying TUN device. Safe to call multiple times.

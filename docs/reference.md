@@ -97,7 +97,7 @@ Matches packets inside a routed `fanout` using the same matcher kwargs as [`rule
 
 ### Ports
 
-Bidirectional I/O modules expose named secondary endpoints via attribute access (`edge.reply`, `up.reply`) or `.port("reply")`.
+Bidirectional I/O modules expose their reply endpoint via `.reply` (`edge.reply`, `up.reply`).
 
 ---
 

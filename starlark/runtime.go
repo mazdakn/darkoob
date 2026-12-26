@@ -61,7 +61,6 @@ func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
 type ScriptConfig struct {
 	Name        string
 	Code        string
-	HasCode     bool
 	File        string
 	Entry       string
 	MaxSteps    uint64
@@ -103,15 +102,11 @@ func CompileScript(cfg ScriptConfig) (*Script, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	hasCode := cfg.HasCode || cfg.Code != ""
-	if hasCode && cfg.File != "" {
+	if cfg.Code != "" && cfg.File != "" {
 		return nil, fmt.Errorf("starlark %q: specify either code or file, not both", cfg.Name)
 	}
-	if !hasCode && cfg.File == "" {
+	if cfg.Code == "" && cfg.File == "" {
 		return nil, fmt.Errorf("starlark %q: either code or file is required", cfg.Name)
-	}
-	if hasCode && cfg.Code == "" {
-		return nil, fmt.Errorf("starlark %q: code must not be empty", cfg.Name)
 	}
 
 	filename := cfg.Name + ".star"

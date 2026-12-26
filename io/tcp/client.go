@@ -69,8 +69,7 @@ func closeTCPConn(tc *tcpConn) {
 // Client is a TCP Output I/O module. In one-way mode it forwards payloads over
 // idle-reaped, dial-on-demand TCP connections keyed by target address. In
 // bidirectional mode it maintains per-client upstream TCP connections and
-// exposes ReplyInput() / InputPort("reply") to feed upstream responses into a
-// reverse Engine Chain.
+// exposes ReplyInput() to feed upstream responses into a reverse Engine Chain.
 type Client struct {
 	name           string
 	remoteAddr     netip.AddrPort
@@ -88,7 +87,6 @@ type Client struct {
 
 var (
 	_ engine.Output         = (*Client)(nil)
-	_ engine.InputPorts     = (*Client)(nil)
 	_ engine.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
 )
@@ -275,12 +273,6 @@ func (c *Client) ReplyInput() engine.Input {
 		tbl = c.sessions
 	}
 	return session.NewReplyInput("tcp client", c.name, tbl, c, c.logger)
-}
-
-// InputPort resolves a named secondary Input endpoint on the client.
-// Supported ports: "reply" (requires bidirectional mode).
-func (c *Client) InputPort(name string) (engine.Input, error) {
-	return session.InputPort("tcp client", c.name, c.bidirectional, name, c.ReplyInput())
 }
 
 // Close shuts down all TCP connections and waits for upstream reader

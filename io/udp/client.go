@@ -73,7 +73,6 @@ type Client struct {
 
 var (
 	_ engine.Output         = (*Client)(nil)
-	_ engine.InputPorts     = (*Client)(nil)
 	_ engine.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
 )
@@ -219,12 +218,6 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 // bidirectional mode.
 func (c *Client) ReplyInput() engine.Input {
 	return session.NewReplyInput("udp client", c.name, c.sessions, c, c.logger)
-}
-
-// InputPort resolves a named secondary Input endpoint on the client.
-// Supported ports: "reply" (requires bidirectional mode).
-func (c *Client) InputPort(name string) (engine.Input, error) {
-	return session.InputPort("udp client", c.name, c.bidirectional, name, c.ReplyInput())
 }
 
 // Close shuts down the Client's socket(s) and waits for any upstream session

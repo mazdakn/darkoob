@@ -153,9 +153,6 @@ func TestUnpackProtoAndCompileScriptValidation(t *testing.T) {
 		}
 	}
 
-	if _, err := dkstar.CompileScript(dkstar.ScriptConfig{Entry: "fn", HasCode: true, Code: ""}); err == nil || !strings.Contains(err.Error(), "code must not be empty") {
-		t.Fatalf("expected empty code error, got %v", err)
-	}
 	if _, err := dkstar.CompileScript(dkstar.ScriptConfig{Entry: "fn", Code: "def fn(x): pass", File: "a.star"}); err == nil || !strings.Contains(err.Error(), "either code or file") {
 		t.Fatalf("expected code+file conflict error, got %v", err)
 	}

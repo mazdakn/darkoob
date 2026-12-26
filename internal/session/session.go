@@ -79,19 +79,6 @@ func ClientStatus(msg string, remoteAddr netip.AddrPort, bidirectional bool) (st
 	}
 }
 
-// InputPort resolves the standard "reply" input port for bidirectional clients.
-func InputPort(label, modName string, bidirectional bool, portName string, reply engine.Input) (engine.Input, error) {
-	switch portName {
-	case "reply":
-		if !bidirectional {
-			return nil, fmt.Errorf("%s %q: input port %q requires bidirectional mode", label, modName, portName)
-		}
-		return reply, nil
-	default:
-		return nil, fmt.Errorf("%s %q: unknown input port %q (supported: reply)", label, modName, portName)
-	}
-}
-
 // Options configures a session Table.
 type Options struct {
 	Label          string

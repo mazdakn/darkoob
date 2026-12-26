@@ -92,10 +92,7 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 	received := make(chan *packet.Packet, 4)
 	sink := &chanOutput{name: "sink", ch: received}
 
-	replyIn, err := wgB.InputPort("reply")
-	if err != nil {
-		t.Fatalf("InputPort(reply): %v", err)
-	}
+	replyIn := wgB.ReplyInput()
 	ch, err := engine.NewChain(engine.ChainConfig{Name: "ingress", Output: sink})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)

@@ -3,17 +3,16 @@
 package config
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"go.starlark.net/starlark"
 
@@ -126,52 +125,6 @@ func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error
 	return data, absPath, cfg, nil
 }
 
-type lazyLogOp struct {
-	attrs []slog.Attr
-	group string
-}
-
-// lazyLogHandler delegates to slog.DiscardHandler during static eval/Validate
-// and switches atomically to the resolved runtime logger in env.build(), so
-// Starlark hooks and transforms are compiled only once.
-type lazyLogHandler struct {
-	target *atomic.Pointer[slog.Handler]
-	ops    []lazyLogOp
-}
-
-func (h *lazyLogHandler) current() slog.Handler {
-	base := slog.DiscardHandler
-	if p := h.target.Load(); p != nil {
-		base = *p
-	}
-	for _, op := range h.ops {
-		if op.group != "" {
-			base = base.WithGroup(op.group)
-		} else {
-			base = base.WithAttrs(op.attrs)
-		}
-	}
-	return base
-}
-
-func (h *lazyLogHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
-	return h.current().Enabled(ctx, lvl)
-}
-func (h *lazyLogHandler) Handle(ctx context.Context, r slog.Record) error {
-	return h.current().Handle(ctx, r)
-}
-func (h *lazyLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	ops := append(slices.Clone(h.ops), lazyLogOp{attrs: slices.Clone(attrs)})
-	return &lazyLogHandler{target: h.target, ops: ops}
-}
-func (h *lazyLogHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
-		return h
-	}
-	ops := append(slices.Clone(h.ops), lazyLogOp{group: name})
-	return &lazyLogHandler{target: h.target, ops: ops}
-}
-
 type loadCacheEntry struct {
 	globals starlark.StringDict
 	err     error
@@ -181,7 +134,7 @@ type scriptEnv struct {
 	vars          map[string]string
 	loadDir       string
 	cache         map[string]*loadCacheEntry
-	logTarget     atomic.Pointer[slog.Handler]
+	logLevelVar   slog.LevelVar
 	runtimeLogger *slog.Logger
 
 	defaultBufSize int
@@ -199,10 +152,10 @@ type scriptEnv struct {
 }
 
 type ioCaps struct {
-	isInput     bool
-	isOutput    bool
-	inputPorts  []string
-	outputPorts []string
+	isInput        bool
+	isOutput       bool
+	hasReplyInput  bool
+	hasReplyOutput bool
 }
 
 type ioDef struct {
@@ -223,6 +176,23 @@ type fanOutDef struct {
 	branches     []*endpointHandle
 	routes       []compiledRoute
 	defaultTo    *endpointHandle
+}
+
+func (f *fanOutDef) forEachTarget(fn func(*endpointHandle) error) error {
+	for _, br := range f.branches {
+		if err := fn(br); err != nil {
+			return err
+		}
+	}
+	for _, rt := range f.routes {
+		if err := fn(rt.target); err != nil {
+			return err
+		}
+	}
+	if f.defaultTo != nil {
+		return fn(f.defaultTo)
+	}
+	return nil
 }
 
 type chainDef struct {
@@ -255,7 +225,8 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 		fanOutDefs: make(map[string]*fanOutDef),
 		chainDefs:  make(map[string]*chainDef),
 	}
-	env.runtimeLogger = slog.New(&lazyLogHandler{target: &env.logTarget})
+	env.logLevelVar.Set(slog.Level(math.MaxInt))
+	env.runtimeLogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &env.logLevelVar}))
 
 	if cfg.LoadDir != "" && filename != "" {
 		entryPath := filename
@@ -462,13 +433,10 @@ func (e *scriptEnv) reachable() reachableSet {
 			return
 		}
 		r.fanOuts[name] = true
-		for _, br := range fo.branches {
-			visitEndpoint(br)
-		}
-		for _, rt := range fo.routes {
-			visitEndpoint(rt.target)
-		}
-		visitEndpoint(fo.defaultTo)
+		_ = fo.forEachTarget(func(ep *endpointHandle) error {
+			visitEndpoint(ep)
+			return nil
+		})
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(e.chainDefs)) {
@@ -488,12 +456,9 @@ func (e *scriptEnv) validateInputEndpoint(ep *endpointHandle) error {
 	if !ok {
 		return fmt.Errorf("unknown io module %q", ep.module)
 	}
-	if ep.port != "" {
-		if len(def.caps.inputPorts) == 0 {
-			return fmt.Errorf("io module %q does not expose named input ports", ep.module)
-		}
-		if !slices.Contains(def.caps.inputPorts, ep.port) {
-			return fmt.Errorf("io module %q has no input port %q", ep.module, ep.port)
+	if ep.reply {
+		if !def.caps.hasReplyInput {
+			return fmt.Errorf("io module %q does not expose a reply input", ep.module)
 		}
 		return nil
 	}
@@ -520,12 +485,9 @@ func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
 		if !ok {
 			return fmt.Errorf("unknown output target %q", ep.module)
 		}
-		if ep.port != "" {
-			if len(def.caps.outputPorts) == 0 {
-				return fmt.Errorf("io module %q does not expose named output ports", ep.module)
-			}
-			if !slices.Contains(def.caps.outputPorts, ep.port) {
-				return fmt.Errorf("io module %q has no output port %q", ep.module, ep.port)
+		if ep.reply {
+			if !def.caps.hasReplyOutput {
+				return fmt.Errorf("io module %q does not expose a reply output", ep.module)
 			}
 			return nil
 		}
@@ -569,30 +531,71 @@ func (e *scriptEnv) validate() error {
 		return fmt.Errorf("pipeline has no enabled chains with bound inputs")
 	}
 
-	reach := e.reachable()
-	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
-		ch := e.chainDefs[name]
-		if ch.to != nil {
-			if err := e.validateOutputEndpoint(ch.to); err != nil {
-				return fmt.Errorf("chain %q: output %q: %w", name, ch.to.String(), err)
+	visiting := make(map[string]bool)
+	visited := make(map[string]bool)
+	var checkEndpoint func(ep *endpointHandle) error
+	checkEndpoint = func(ep *endpointHandle) error {
+		if ep == nil || ep.kind == kindIO {
+			return nil
+		}
+		key := string(ep.kind) + ":" + ep.module
+		if visiting[key] {
+			return fmt.Errorf("cycle detected in pipeline graph at %s %q", ep.kind, ep.module)
+		}
+		if visited[key] {
+			return nil
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
+
+		switch ep.kind {
+		case kindChain:
+			ch := e.chainDefs[ep.module]
+			if ch == nil || !ch.enabled {
+				return nil
+			}
+			if ch.to != nil {
+				if err := e.validateOutputEndpoint(ch.to); err != nil {
+					return fmt.Errorf("chain %q: output %q: %w", ep.module, ch.to.String(), err)
+				}
+				if err := checkEndpoint(ch.to); err != nil {
+					return err
+				}
+			}
+		case kindFanOut:
+			fo := e.fanOutDefs[ep.module]
+			if fo == nil {
+				return nil
+			}
+			for i, br := range fo.branches {
+				if err := e.validateOutputEndpoint(br); err != nil {
+					return fmt.Errorf("fanout %q branch[%d] %q: %w", ep.module, i, br.String(), err)
+				}
+			}
+			for i, rt := range fo.routes {
+				if err := e.validateOutputEndpoint(rt.target); err != nil {
+					return fmt.Errorf("fanout %q route[%d] %q: %w", ep.module, i, rt.target.String(), err)
+				}
+			}
+			if fo.defaultTo != nil {
+				if err := e.validateOutputEndpoint(fo.defaultTo); err != nil {
+					return fmt.Errorf("fanout %q default %q: %w", ep.module, fo.defaultTo.String(), err)
+				}
+			}
+			if err := fo.forEachTarget(checkEndpoint); err != nil {
+				return err
 			}
 		}
+
+		visited[key] = true
+		return nil
 	}
-	for _, name := range slices.Sorted(maps.Keys(reach.fanOuts)) {
-		fo := e.fanOutDefs[name]
-		for i, br := range fo.branches {
-			if err := e.validateOutputEndpoint(br); err != nil {
-				return fmt.Errorf("fanout %q branch[%d] %q: %w", name, i, br.String(), err)
-			}
-		}
-		for i, rt := range fo.routes {
-			if err := e.validateOutputEndpoint(rt.target); err != nil {
-				return fmt.Errorf("fanout %q route[%d] %q: %w", name, i, rt.target.String(), err)
-			}
-		}
-		if fo.defaultTo != nil {
-			if err := e.validateOutputEndpoint(fo.defaultTo); err != nil {
-				return fmt.Errorf("fanout %q default %q: %w", name, fo.defaultTo.String(), err)
+
+	for _, name := range slices.Sorted(maps.Keys(e.chainDefs)) {
+		ch := e.chainDefs[name]
+		if ch.enabled && len(ch.from) > 0 {
+			if err := checkEndpoint(&endpointHandle{module: name, kind: kindChain}); err != nil {
+				return err
 			}
 		}
 	}
@@ -622,16 +625,15 @@ func (b *buildState) cleanup() {
 }
 
 func (e *scriptEnv) build() (*Result, error) {
-	logger, err := util.NewLogger(e.logLevel)
+	lvl, err := util.ParseLogLevel(e.logLevel)
 	if err != nil {
 		return nil, err
 	}
-	h := logger.Handler()
-	e.logTarget.Store(&h)
+	e.logLevelVar.Set(lvl)
 
 	bs := &buildState{
 		env:        e,
-		logger:     logger,
+		logger:     e.runtimeLogger,
 		ioInsts:    make(map[string]any),
 		chainInsts: make(map[string]*engine.Chain),
 		foInsts:    make(map[string]*engine.FanOut),
@@ -841,17 +843,22 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Ou
 	return branches, router, nil
 }
 
+type (
+	replyInputter  interface{ ReplyInput() engine.Input }
+	replyOutputter interface{ ReplyOutput() engine.Output }
+)
+
 func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
 	inst, ok := b.ioInsts[ep.module]
 	if !ok {
 		return nil, fmt.Errorf("unknown io module %q", ep.module)
 	}
-	if ep.port != "" {
-		ports, ok := inst.(engine.InputPorts)
+	if ep.reply {
+		ri, ok := inst.(replyInputter)
 		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose named input ports", ep.module)
+			return nil, fmt.Errorf("io module %q does not expose a reply input", ep.module)
 		}
-		return ports.InputPort(ep.port)
+		return ri.ReplyInput(), nil
 	}
 	in, ok := inst.(engine.Input)
 	if !ok {
@@ -871,12 +878,12 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown output target %q", ep.module)
 	}
-	if ep.port != "" {
-		ports, ok := inst.(engine.OutputPorts)
+	if ep.reply {
+		ro, ok := inst.(replyOutputter)
 		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose named output ports", ep.module)
+			return nil, fmt.Errorf("io module %q does not expose a reply output", ep.module)
 		}
-		return ports.OutputPort(ep.port)
+		return ro.ReplyOutput(), nil
 	}
 	out, ok := inst.(engine.Output)
 	if !ok {

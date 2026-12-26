@@ -411,10 +411,7 @@ func (f *fakeReplyParent) WriteReply(_ context.Context, _ *packet.Packet) error 
 
 func TestReplyOutputAndValidateIfaceName(t *testing.T) {
 	parent := &fakeReplyParent{name: "srv"}
-	r1, err := netutil.ReplyOutputPort("test", parent, "reply")
-	if err != nil {
-		t.Fatalf("ReplyOutputPort(reply): %v", err)
-	}
+	r1 := netutil.ReplyOutput[*fakeReplyParent]{Parent: parent}
 	r2 := netutil.ReplyOutput[*fakeReplyParent]{Parent: parent}
 	if r1 != r2 {
 		t.Fatal("expected ReplyOutput values for same parent to compare equal")
@@ -424,9 +421,6 @@ func TestReplyOutputAndValidateIfaceName(t *testing.T) {
 	}
 	if err := r1.Write(context.Background(), &packet.Packet{}); err != nil || parent.written != 1 {
 		t.Fatalf("Write: err=%v written=%d", err, parent.written)
-	}
-	if _, err := netutil.ReplyOutputPort("test", parent, "bogus"); err == nil {
-		t.Fatal("expected error for unknown output port")
 	}
 
 	for _, okName := range []string{"eth0", "wg0", "any", "br-123456789012"} {

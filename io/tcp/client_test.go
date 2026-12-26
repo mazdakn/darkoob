@@ -90,8 +90,8 @@ func TestOneWayForwarding(t *testing.T) {
 	}
 	defer func() { _ = cli.Close() }()
 
-	if _, err := cli.InputPort("reply"); err == nil {
-		t.Fatal("expected non-bidirectional InputPort(reply) to fail")
+	if err := cli.ReplyInput().Run(context.Background(), func(context.Context, *packet.Packet) error { return nil }); err == nil {
+		t.Fatal("expected non-bidirectional ReplyInput().Run() to fail")
 	}
 
 	if err := cli.Write(context.Background(), &packet.Packet{

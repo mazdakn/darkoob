@@ -119,19 +119,12 @@ func TestDeviceReadAndReplyOutput(t *testing.T) {
 		t.Fatalf("unexpected decoded packet: %+v", got[0])
 	}
 
-	reply, err := dev.OutputPort("reply")
-	if err != nil {
-		t.Fatalf("OutputPort(reply) error: %v", err)
-	}
+	reply := dev.ReplyOutput()
 	if err := reply.Write(context.Background(), got[0]); err != nil {
 		t.Fatalf("reply.Write() error: %v", err)
 	}
 	if len(fake.written) != 1 || !bytes.Equal(fake.written[0], raw) {
 		t.Fatalf("expected reply to write raw IP bytes back to TUN")
-	}
-
-	if _, err := dev.OutputPort("unknown"); err == nil {
-		t.Fatalf("expected error for unknown output port")
 	}
 }
 

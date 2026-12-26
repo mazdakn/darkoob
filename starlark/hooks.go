@@ -15,7 +15,6 @@ import (
 type Options struct {
 	Name     string
 	Code     string
-	HasCode  bool
 	File     string
 	Entry    string
 	MaxSteps uint64
@@ -32,7 +31,6 @@ func compileHook(opts Options, defaultName, defaultEntry string, predeclared sta
 	return CompileScript(ScriptConfig{
 		Name:        opts.Name,
 		Code:        opts.Code,
-		HasCode:     opts.HasCode,
 		File:        opts.File,
 		Entry:       opts.Entry,
 		MaxSteps:    opts.MaxSteps,

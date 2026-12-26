@@ -14,7 +14,6 @@ import (
 
 func TestFlowStarlarkLifecycleHooks(t *testing.T) {
 	onCreate, err := starlark.OnCreate(starlark.Options{
-		HasCode: true,
 		Code: `
 def on_create(ev):
     if ev.src_ip == "10.0.0.99" or ev.payload == "DENY":
@@ -30,7 +29,6 @@ def on_create(ev):
 	}
 
 	onEstablished, err := starlark.OnEstablished(starlark.Options{
-		HasCode: true,
 		Code: `
 def on_established(f):
     tier = f.get_meta("tier", "none")
@@ -43,7 +41,6 @@ def on_established(f):
 
 	var expireChecked atomic.Bool
 	onExpire, err := starlark.OnExpire(starlark.Options{
-		HasCode: true,
 		Code: `
 def on_expire(ev):
     if ev.state != "established" or ev.fwd_packets != 1 or ev.rev_packets != 1:

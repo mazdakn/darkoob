@@ -134,7 +134,7 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 
 | Package | Purpose |
 |---|---|
-| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `InputPorts`, `OutputPorts`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
+| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
 | `net/flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
@@ -147,10 +147,10 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | [`io/file`](docs/reference.md#iofile) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
 | [`io/pktgen`](docs/reference.md#iopktgen) | Synthetic random TCP/UDP packet generator `Input` (`io.pktgen`) and deterministic unit-test packet source |
-| [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` / `OutputPort("reply")` |
+| [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` |
 | [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
 | [`io/udp`](docs/reference.md#ioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
-| [`io/wireguard`](docs/reference.md#iowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
+| [`io/wireguard`](docs/reference.md#iowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` (in-memory virtual TUN + optional UAPI socket) |
 | `cmd/darkoob` | CLI binary (`run`, `validate`, `graph`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 

@@ -4,7 +4,7 @@
 // Packets written to Tunnel.Write (containing raw L3 IPv4/IPv6 bytes, such as
 // those emitted by io/tun or io/afpacket) are encrypted and sent to the
 // matching WireGuard peer over UDP. Decrypted inbound packets from peers are
-// emitted on ReplyInput() / InputPort("reply") for a reverse darkoob Chain.
+// emitted on ReplyInput() for a reverse darkoob Chain.
 package wireguard
 
 import (
@@ -133,7 +133,7 @@ func (c Config) LogValue() slog.Value {
 }
 
 // Tunnel is a userspace WireGuard Output I/O module with a paired ReplyInput()
-// / InputPort("reply") for decrypted inbound L3 packets.
+// for decrypted inbound L3 packets.
 type Tunnel struct {
 	name       string
 	mtu        int
@@ -150,7 +150,6 @@ type Tunnel struct {
 
 var (
 	_ engine.Output         = (*Tunnel)(nil)
-	_ engine.InputPorts     = (*Tunnel)(nil)
 	_ engine.StatusReporter = (*Tunnel)(nil)
 	_ io.Closer             = (*Tunnel)(nil)
 	_ engine.Input          = replyInput{}
@@ -287,17 +286,6 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 // received from WireGuard peers.
 func (t *Tunnel) ReplyInput() engine.Input {
 	return replyInput{tunnel: t}
-}
-
-// InputPort resolves a named secondary Input endpoint on the Tunnel.
-// Supported ports: "reply".
-func (t *Tunnel) InputPort(name string) (engine.Input, error) {
-	switch name {
-	case "reply":
-		return t.ReplyInput(), nil
-	default:
-		return nil, fmt.Errorf("wireguard %q: unknown input port %q (supported: reply)", t.name, name)
-	}
 }
 
 // Close shuts down the UAPI listener (if enabled), WireGuard device, and

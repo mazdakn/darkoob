@@ -1,11 +1,11 @@
 // Package tcp provides TCP I/O modules for darkoob:
 //
 //   - Server (engine.Input): accepts TCP connections, emits stream chunks as
-//     darkoob Packets, and exposes ReplyOutput() / OutputPort("reply") to write
-//     reverse-chain packets back over each client's established connection.
+//     darkoob Packets, and exposes ReplyOutput() to write reverse-chain packets
+//     back over each client's established connection.
 //   - Client (engine.Output): sends payloads over TCP in either one-way mode or
-//     session-aware bidirectional mode with ReplyInput() / InputPort("reply")
-//     emitting upstream stream chunks.
+//     session-aware bidirectional mode with ReplyInput() emitting upstream
+//     stream chunks.
 package tcp
 
 import (
@@ -70,9 +70,8 @@ func (c ServerConfig) Validate() error {
 }
 
 // Server is a TCP Input I/O module that accepts connections, reads stream
-// chunks, and emits darkoob Packets. It exposes ReplyOutput() /
-// OutputPort("reply") for writing reverse-chain packets back to connected
-// clients.
+// chunks, and emits darkoob Packets. It exposes ReplyOutput() for writing
+// reverse-chain packets back to connected clients.
 type Server struct {
 	name        string
 	ln          *net.TCPListener
@@ -88,7 +87,6 @@ type Server struct {
 
 var (
 	_ engine.Input          = (*Server)(nil)
-	_ engine.OutputPorts    = (*Server)(nil)
 	_ engine.StatusReporter = (*Server)(nil)
 	_ io.Closer             = (*Server)(nil)
 	_ netutil.ReplyWriter   = (*Server)(nil)
@@ -266,12 +264,6 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 // over the connected client's TCP socket identified by pkt.Dst.
 func (s *Server) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Server]{Parent: s}
-}
-
-// OutputPort resolves a named secondary Output endpoint on the server.
-// Supported ports: "reply".
-func (s *Server) OutputPort(name string) (engine.Output, error) {
-	return netutil.ReplyOutputPort("tcp server", s, name)
 }
 
 // Close closes the TCP listener and all active client connections. Safe to

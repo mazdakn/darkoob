@@ -33,7 +33,6 @@ func NewTransformer(opts Options) (*Transformer, error) {
 	script, err := CompileScript(ScriptConfig{
 		Name:     opts.Name,
 		Code:     opts.Code,
-		HasCode:  opts.HasCode,
 		File:     opts.File,
 		Entry:    opts.Entry,
 		MaxSteps: opts.MaxSteps,

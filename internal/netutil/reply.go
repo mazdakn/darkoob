@@ -2,14 +2,12 @@ package netutil
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
 // ReplyWriter is implemented by Input modules that accept reverse-chain
-// packets on a paired "reply" Output port.
+// packets on a paired ReplyOutput.
 type ReplyWriter interface {
 	Name() string
 	Close() error
@@ -39,14 +37,4 @@ func (r ReplyOutput[T]) Close() error { return r.Parent.Close() }
 // Write forwards pkt to the parent's WriteReply method.
 func (r ReplyOutput[T]) Write(ctx context.Context, pkt *packet.Packet) error {
 	return r.Parent.WriteReply(ctx, pkt)
-}
-
-// ReplyOutputPort resolves the standard "reply" output port for a ReplyWriter.
-func ReplyOutputPort[T comparableReplyWriter](label string, parent T, portName string) (engine.Output, error) {
-	switch portName {
-	case "reply":
-		return ReplyOutput[T]{Parent: parent}, nil
-	default:
-		return nil, fmt.Errorf("%s %q: unknown output port %q (supported: reply)", label, parent.Name(), portName)
-	}
 }
