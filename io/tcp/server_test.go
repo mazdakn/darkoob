@@ -18,7 +18,7 @@ func TestServerConfigValidation(t *testing.T) {
 		{},
 		{ListenAddr: "invalid"},
 		{ListenAddr: "127.0.0.1:0", ReadBufferSize: -1},
-		{ListenAddr: "127.0.0.1:0", MaxConnections: -2},
+		{ListenAddr: "127.0.0.1:0", MaxConnections: -1},
 		{ListenAddr: "127.0.0.1:0", IdleTimeout: -time.Second},
 	}
 	for _, cfg := range bad {
@@ -55,7 +55,7 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(srv, "echo")
+	_ = eng.Bind("echo", srv)
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

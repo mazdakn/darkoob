@@ -219,10 +219,10 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if len(args) > 0 {
 		return nil, fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
 	}
-	var cfg flow.TableConfig
+	cfg := flow.TableConfig{MaxFlows: flow.DefaultMaxFlows}
 	enabled := true
 	if err := starlark.UnpackArgs(fn.Name(), nil, kwargs,
-		"max_flows?", optLimitInt(&cfg.MaxFlows),
+		"max_flows?", optNonNegInt(&cfg.MaxFlows),
 		"default_timeout?", optDur(&cfg.DefaultTimeout, false),
 		"udp_timeout?", optDur(&cfg.UDPTimeout, false),
 		"tcp_timeout?", optDur(&cfg.TCPTimeout, false),
@@ -304,14 +304,14 @@ func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 }
 
 func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cfg udp.ClientConfig
+	cfg := udp.ClientConfig{MaxSessions: udp.DefaultMaxSessions}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"remote?", &cfg.RemoteAddr,
 		"use_packet_dst?", &cfg.UsePacketDst,
 		"bidirectional?", &cfg.Bidirectional,
 		"session_timeout?", optDur(&cfg.SessionTimeout, false),
-		"max_sessions?", optLimitInt(&cfg.MaxSessions),
+		"max_sessions?", optNonNegInt(&cfg.MaxSessions),
 		"read_buffer_size?", optPosInt(&cfg.ReadBufferSize),
 		"reply_buffer_size?", optPosInt(&cfg.ReplyBufferSize),
 	); err != nil {
@@ -326,12 +326,12 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 }
 
 func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cfg tcp.ServerConfig
+	cfg := tcp.ServerConfig{MaxConnections: tcp.DefaultMaxConnections}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"listen", &cfg.ListenAddr,
 		"read_buffer_size?", optPosInt(&cfg.ReadBufferSize),
-		"max_connections?", optLimitInt(&cfg.MaxConnections),
+		"max_connections?", optNonNegInt(&cfg.MaxConnections),
 		"idle_timeout?", optDur(&cfg.IdleTimeout, false),
 	); err != nil {
 		return nil, err
@@ -344,7 +344,7 @@ func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 }
 
 func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cfg tcp.ClientConfig
+	cfg := tcp.ClientConfig{MaxSessions: tcp.DefaultMaxSessions}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"remote?", &cfg.RemoteAddr,
@@ -352,7 +352,7 @@ func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 		"bidirectional?", &cfg.Bidirectional,
 		"dial_timeout?", optDur(&cfg.DialTimeout, false),
 		"session_timeout?", optDur(&cfg.SessionTimeout, false),
-		"max_sessions?", optLimitInt(&cfg.MaxSessions),
+		"max_sessions?", optNonNegInt(&cfg.MaxSessions),
 		"read_buffer_size?", optPosInt(&cfg.ReadBufferSize),
 		"reply_buffer_size?", optPosInt(&cfg.ReplyBufferSize),
 	); err != nil {

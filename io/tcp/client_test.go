@@ -51,7 +51,7 @@ func TestClientConfigValidation(t *testing.T) {
 		{RemoteAddr: "invalid"},
 		{RemoteAddr: "127.0.0.1:9000", DialTimeout: -time.Second},
 		{RemoteAddr: "127.0.0.1:9000", SessionTimeout: -time.Second},
-		{RemoteAddr: "127.0.0.1:9000", MaxSessions: -2},
+		{RemoteAddr: "127.0.0.1:9000", MaxSessions: -1},
 		{RemoteAddr: "127.0.0.1:9000", ReadBufferSize: -1},
 		{RemoteAddr: "127.0.0.1:9000", ReplyBufferSize: -1},
 	}
@@ -145,8 +145,8 @@ func TestBidirectionalTCPProxyWithFlowTracking(t *testing.T) {
 	eng := engine.New(engine.Config{Flows: tbl})
 	_ = eng.AddChain(fwd)
 	_ = eng.AddChain(rev)
-	_ = eng.Bind(srv, "forward")
-	_ = eng.Bind(cli.ReplyInput(), "reverse")
+	_ = eng.Bind("forward", srv)
+	_ = eng.Bind("reverse", cli.ReplyInput())
 
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)

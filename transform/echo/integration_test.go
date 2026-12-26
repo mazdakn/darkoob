@@ -32,7 +32,7 @@ func TestEndToEndUDPEcho(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(srv, "echo"); err != nil {
+	if err := eng.Bind("echo", srv); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 

@@ -64,8 +64,8 @@ func TestEndToEndBidirectionalUDPProxy(t *testing.T) {
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(fwdChain)
 	_ = eng.AddChain(revChain)
-	_ = eng.Bind(srv, "forward")
-	_ = eng.Bind(cli.ReplyInput(), "reverse")
+	_ = eng.Bind("forward", srv)
+	_ = eng.Bind("reverse", cli.ReplyInput())
 
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Engine.Start: %v", err)

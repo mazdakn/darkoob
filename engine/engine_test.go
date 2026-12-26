@@ -160,7 +160,7 @@ func TestChainSequentialAndDrop(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(in, "main"); err != nil {
+	if err := eng.Bind("main", in); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
@@ -233,7 +233,7 @@ func TestFanOutBroadcastClonesAndIsolates(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(&sliceInput{name: "in", pkts: pkts}, "ingress"); err != nil {
+	if err := eng.Bind("ingress", &sliceInput{name: "in", pkts: pkts}); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
@@ -261,14 +261,14 @@ func TestFanOutBroadcastClonesAndIsolates(t *testing.T) {
 	}
 }
 
-func TestFanOutRoutedAndDrop(t *testing.T) {
+func TestRouterDispatchAndDrop(t *testing.T) {
 	even := &captureOutput{name: "even"}
 	odd := &captureOutput{name: "odd"}
 
-	fo, err := engine.NewFanOut(engine.FanOutConfig{
+	rt, err := engine.NewRouter(engine.RouterConfig{
 		Name:     "router",
 		Branches: []engine.Output{even, odd},
-		Router: func(p *packet.Packet) int {
+		Route: func(p *packet.Packet) int {
 			switch string(p.Payload) {
 			case "drop":
 				return -1
@@ -280,20 +280,20 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewFanOut: %v", err)
+		t.Fatalf("NewRouter: %v", err)
 	}
 
-	ch, err := engine.NewChain(engine.ChainConfig{Name: "route-chain", Output: fo})
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "route-chain", Output: rt})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&sliceInput{
+	_ = eng.Bind("route-chain", &sliceInput{
 		name: "in",
 		pkts: []*packet.Packet{makeUDP("0"), makeUDP("1"), makeUDP("2"), makeUDP("drop")},
-	}, "route-chain")
+	})
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -302,14 +302,26 @@ func TestFanOutRoutedAndDrop(t *testing.T) {
 	if len(even.packets()) != 2 || len(odd.packets()) != 1 {
 		t.Errorf("routed counts even=%d odd=%d; want 2, 1", len(even.packets()), len(odd.packets()))
 	}
-	if fo.Stats().Dropped != 1 {
-		t.Errorf("fanout dropped = %d; want 1", fo.Stats().Dropped)
+	if rt.Stats().Dropped != 1 || rt.Stats().Dispatched != 3 || rt.Stats().PacketsIn != 4 {
+		t.Errorf("unexpected router stats: %+v", rt.Stats())
+	}
+	if even.closed.Load() != 1 || odd.closed.Load() != 1 {
+		t.Errorf("expected router branch closers closed once: even=%d odd=%d", even.closed.Load(), odd.closed.Load())
+	}
+	var foundMetric bool
+	for _, m := range eng.Metrics() {
+		if m.Name == "darkoob_router_dispatched_total" && m.Labels["router"] == "router" && m.Value == 3 {
+			foundMetric = true
+		}
+	}
+	if !foundMetric {
+		t.Errorf("expected darkoob_router_dispatched_total metric in Engine.Metrics()")
 	}
 }
 
 func TestFanInMultipleInputs(t *testing.T) {
 	out := &captureOutput{name: "merged"}
-	ch, err := engine.NewChain(engine.ChainConfig{Name: "merge", Output: out})
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "merge", BufferSize: 16, Output: out})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
@@ -321,8 +333,8 @@ func TestFanInMultipleInputs(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.BindFanIn("fanin-1", []engine.Input{in1, in2}, "merge", 16); err != nil {
-		t.Fatalf("BindFanIn: %v", err)
+	if err := eng.Bind("merge", in1, in2); err != nil {
+		t.Fatalf("Bind: %v", err)
 	}
 
 	if err := eng.Run(context.Background()); err != nil {
@@ -345,11 +357,11 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Transformers: []engine.Transformer{badTx}})
 	eng := engine.New(engine.Config{Logger: slog.New(&countingErrHandler{count: &handledErrs})})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&sliceInput{
+	_ = eng.Bind("c", &sliceInput{
 		name: "failing-in",
 		pkts: []*packet.Packet{makeUDP("x")},
 		err:  boom,
-	}, "c")
+	})
 
 	err := eng.Run(context.Background())
 	if !errors.Is(err, boom) {
@@ -376,13 +388,13 @@ func TestEngineStartStopAndValidation(t *testing.T) {
 	if err := eng.AddChain(ch); err == nil {
 		t.Error("duplicate AddChain expected error")
 	}
-	if err := eng.Bind(&sliceInput{name: "x"}, "missing"); err == nil {
+	if err := eng.Bind("missing", &sliceInput{name: "x"}); err == nil {
 		t.Error("Bind missing chain expected error")
 	}
 
 	// Blocking input to exercise Start + Stop cancellation.
 	blockingIn := &blockingInput{name: "blocker", started: make(chan struct{})}
-	if err := eng.Bind(blockingIn, "c1"); err != nil {
+	if err := eng.Bind("c1", blockingIn); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
@@ -433,14 +445,14 @@ func (n *nilCtxInput) Run(_ context.Context, emit engine.EmitFunc) error {
 
 func TestFanInNilEmitCtxDoesNotPanic(t *testing.T) {
 	out := &captureOutput{name: "sink"}
-	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: out})
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", FanIn: true, BufferSize: 4, Output: out})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	if err := eng.BindFanIn("fi", []engine.Input{&nilCtxInput{name: "nil-ctx", pkt: makeUDP("ok")}}, "c", 4); err != nil {
-		t.Fatalf("BindFanIn: %v", err)
+	if err := eng.Bind("c", &nilCtxInput{name: "nil-ctx", pkt: makeUDP("ok")}); err != nil {
+		t.Fatalf("Bind: %v", err)
 	}
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -465,7 +477,7 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 	}
 	eng := engine.New(engine.Config{Logger: slog.New(&countingErrHandler{count: &handled})})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("x")}}, "c")
+	_ = eng.Bind("c", &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("x")}})
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -482,7 +494,7 @@ func TestEngineRestartAndConcurrentStop(t *testing.T) {
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c"})
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&reusableBlockingInput{name: "in"}, "c")
+	_ = eng.Bind("c", &reusableBlockingInput{name: "in"})
 
 	for range 5 {
 		if err := eng.Start(context.Background()); err != nil {
@@ -565,8 +577,8 @@ func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 	eng := engine.New(engine.Config{Flows: tbl})
 	_ = eng.AddChain(trackedChain)
 	_ = eng.AddChain(untrackedChain)
-	_ = eng.Bind(&sliceInput{name: "in-tracked", pkts: []*packet.Packet{fwdPkt, revPkt, deniedPkt}}, "tracked")
-	_ = eng.Bind(&sliceInput{name: "in-untracked", pkts: []*packet.Packet{untrackedPkt}}, "untracked")
+	_ = eng.Bind("tracked", &sliceInput{name: "in-tracked", pkts: []*packet.Packet{fwdPkt, revPkt, deniedPkt}})
+	_ = eng.Bind("untracked", &sliceInput{name: "in-untracked", pkts: []*packet.Packet{untrackedPkt}})
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Engine.Run: %v", err)
@@ -653,7 +665,7 @@ func TestEngineDiamondFanOutAndDeduplicatedClosers(t *testing.T) {
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(root)
 	_ = eng.AddChain(midChain)
-	_ = eng.Bind(in, "root")
+	_ = eng.Bind("root", in)
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -676,7 +688,7 @@ func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
 
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
+	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -712,30 +724,30 @@ func (b *blockingOutput) Write(ctx context.Context, _ *packet.Packet) error {
 	}
 }
 
-func TestEngineRejectsDuplicateBindingsAndFanInNames(t *testing.T) {
-	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c1"})
+func TestEngineRejectsDuplicateBindings(t *testing.T) {
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c1", BufferSize: 8})
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 
 	in1 := &sliceInput{name: "in1"}
 	in2 := &sliceInput{name: "in2"}
-	if err := eng.Bind(in1, "c1"); err != nil {
+	if err := eng.Bind("c1"); err == nil {
+		t.Fatal("expected error binding zero inputs")
+	}
+	if err := eng.Bind("c1", in1); err != nil {
 		t.Fatalf("Bind(in1): %v", err)
 	}
-	if err := eng.Bind(in1, "c1"); err == nil {
-		t.Fatal("expected error binding duplicate input via Bind")
+	if err := eng.Bind("c1", in1); err == nil {
+		t.Fatal("expected error binding duplicate input")
 	}
-	if err := eng.BindFanIn("fi1", []engine.Input{in1}, "c1", 8); err == nil {
-		t.Fatal("expected error binding already-bound input via BindFanIn")
+	if err := eng.Bind("c1", in2, in1); err == nil {
+		t.Fatal("expected error binding already-bound input in multi-input Bind")
 	}
-	if err := eng.BindFanIn("fi1", []engine.Input{in2, in2}, "c1", 8); err == nil {
-		t.Fatal("expected error for duplicate input within BindFanIn")
+	if err := eng.Bind("c1", in2, in2); err == nil {
+		t.Fatal("expected error for duplicate input within Bind")
 	}
-	if err := eng.BindFanIn("fi1", []engine.Input{in2}, "c1", 8); err != nil {
-		t.Fatalf("BindFanIn(fi1): %v", err)
-	}
-	if err := eng.BindFanIn("fi1", []engine.Input{&sliceInput{name: "in3"}}, "c1", 8); err == nil {
-		t.Fatal("expected error for duplicate FanIn name")
+	if err := eng.Bind("c1", in2, &sliceInput{name: "in3"}); err != nil {
+		t.Fatalf("Bind(in2, in3): %v", err)
 	}
 }
 
@@ -752,7 +764,7 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(&blockingInput{name: "in", started: make(chan struct{})}, "c")
+	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -794,7 +806,7 @@ func TestEngineCloseWithoutStartClosesModulesAndFlows(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(in, "c"); err != nil {
+	if err := eng.Bind("c", in); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
@@ -826,7 +838,7 @@ func TestEngineCloseAfterRunDoesNotDoubleCloseModules(t *testing.T) {
 	}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(in, "c")
+	_ = eng.Bind("c", in)
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -885,7 +897,7 @@ func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
 
 	eng := engine.New(engine.Config{Flows: tbl})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(in, "tcp")
+	_ = eng.Bind("tcp", in)
 
 	if err := eng.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)

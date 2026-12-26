@@ -608,7 +608,7 @@ type buildState struct {
 	flows      *flow.Table
 	ioInsts    map[string]any
 	chainInsts map[string]*engine.Chain
-	foInsts    map[string]*engine.FanOut
+	foInsts    map[string]engine.Output
 	closers    []io.Closer
 }
 
@@ -636,7 +636,7 @@ func (e *scriptEnv) build() (*Result, error) {
 		logger:     e.runtimeLogger,
 		ioInsts:    make(map[string]any),
 		chainInsts: make(map[string]*engine.Chain),
-		foInsts:    make(map[string]*engine.FanOut),
+		foInsts:    make(map[string]engine.Output),
 	}
 
 	res, err := bs.run()
@@ -702,14 +702,8 @@ func (b *buildState) run() (*Result, error) {
 			}
 			inputs = append(inputs, in)
 		}
-		if ch.fanIn || len(inputs) > 1 {
-			if err := eng.BindFanIn(name+"-fanin", inputs, name, ch.fanInBufSize); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := eng.Bind(inputs[0], name); err != nil {
-				return nil, err
-			}
+		if err := eng.Bind(name, inputs...); err != nil {
+			return nil, err
 		}
 	}
 
@@ -732,6 +726,8 @@ func (b *buildState) buildChain(name string) (*engine.Chain, error) {
 		Name:                name,
 		Transformers:        def.transforms,
 		DisableFlowTracking: !def.trackFlows,
+		FanIn:               def.fanIn,
+		BufferSize:          def.fanInBufSize,
 	}
 	if def.to != nil {
 		out, err := b.resolveOutput(def.to)
@@ -749,46 +745,52 @@ func (b *buildState) buildChain(name string) (*engine.Chain, error) {
 	return ch, nil
 }
 
-func (b *buildState) buildFanOut(name string) (*engine.FanOut, error) {
+func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 	if existing, ok := b.foInsts[name]; ok {
 		return existing, nil
 	}
 	def := b.env.fanOutDefs[name]
 
-	bufSize := def.bufSize
-	if bufSize <= 0 && b.env.defaultBufSize > 0 {
-		bufSize = b.env.defaultBufSize
-	}
-	cfg := engine.FanOutConfig{
-		Name:         name,
-		BufferSize:   bufSize,
-		Backpressure: def.backpressure,
-	}
-
 	if len(def.branches) > 0 {
-		cfg.Branches = make([]engine.Output, 0, len(def.branches))
+		bufSize := def.bufSize
+		if bufSize <= 0 && b.env.defaultBufSize > 0 {
+			bufSize = b.env.defaultBufSize
+		}
+		branches := make([]engine.Output, 0, len(def.branches))
 		for _, br := range def.branches {
 			out, err := b.resolveOutput(br)
 			if err != nil {
 				return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), err)
 			}
-			cfg.Branches = append(cfg.Branches, out)
+			branches = append(branches, out)
 		}
-	} else {
-		branches, router, err := b.buildRoutedFanOut(name, def)
+		fo, err := engine.NewFanOut(engine.FanOutConfig{
+			Name:         name,
+			Branches:     branches,
+			BufferSize:   bufSize,
+			Backpressure: def.backpressure,
+		})
 		if err != nil {
 			return nil, err
 		}
-		cfg.Branches = branches
-		cfg.Router = router
+		b.foInsts[name] = fo
+		return fo, nil
 	}
 
-	fo, err := engine.NewFanOut(cfg)
+	branches, routerFn, err := b.buildRoutedFanOut(name, def)
 	if err != nil {
 		return nil, err
 	}
-	b.foInsts[name] = fo
-	return fo, nil
+	rt, err := engine.NewRouter(engine.RouterConfig{
+		Name:     name,
+		Branches: branches,
+		Route:    routerFn,
+	})
+	if err != nil {
+		return nil, err
+	}
+	b.foInsts[name] = rt
+	return rt, nil
 }
 
 func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Output, engine.RouteFunc, error) {

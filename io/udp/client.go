@@ -21,12 +21,12 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-// Unlimited disables the concurrent bidirectional session cap in
-// ClientConfig.MaxSessions. Leaving MaxSessions at its zero value applies the
-// safe default cap (512).
-const Unlimited = session.Unlimited
+// DefaultMaxSessions is the default concurrent session cap applied by Starlark
+// io.udp_client configurations when max_sessions is omitted.
+const DefaultMaxSessions = session.DefaultMaxSessions
 
-// ClientConfig configures a UDP Client. Zero values apply safe defaults.
+// ClientConfig configures a UDP Client. Zero values apply safe defaults
+// (MaxSessions: 0 means unlimited).
 type ClientConfig struct {
 	Name            string
 	RemoteAddr      string

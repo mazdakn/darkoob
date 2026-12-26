@@ -1,8 +1,8 @@
 // Package flow implements darkoob's pipeline-wide bidirectional flow/session
 // table.
 //
-// Flows are indexed by a 5-tuple (proto, src, dst) across a sharded,
-// lock-striped table with dual-tuple conntrack-style lookup:
+// Flows are indexed by a 5-tuple (proto, src, dst) with dual-tuple
+// conntrack-style lookup:
 //   - For symmetric L3 flows (e.g. io/tun <-> io/wireguard), forward packets
 //     (A -> B) and reverse packets (B -> A) automatically resolve to the same
 //     *Flow with DirForward and DirReverse respectively.

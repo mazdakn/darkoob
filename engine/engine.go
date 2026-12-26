@@ -35,7 +35,6 @@ type Config struct {
 }
 
 type inputBinding struct {
-	name      string // non-empty for FanIn bindings
 	inputs    []Input
 	chainName string
 	bufSize   int // >0 for FanIn bindings; 0 for direct Bind
@@ -116,75 +115,46 @@ func (e *Engine) AddChain(c *Chain) error {
 	return nil
 }
 
-// Bind connects an Input directly to a registered Chain. Packets emitted by in
-// are evaluated sequentially inside the Chain on in's goroutine (no extra
-// channel hop).
-func (e *Engine) Bind(in Input, chainName string) error {
-	if in == nil {
-		return fmt.Errorf("input must not be nil")
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.running {
-		return fmt.Errorf("cannot bind input %q while engine is running", in.Name())
-	}
-	if _, ok := e.chains[chainName]; !ok {
-		return fmt.Errorf("chain %q does not exist", chainName)
-	}
-	if e.hasBoundInputLocked(in) {
-		return fmt.Errorf("input %q is already bound", in.Name())
-	}
-	e.bindings = append(e.bindings, inputBinding{
-		inputs:    []Input{in},
-		chainName: chainName,
-	})
-	e.modulesClosed = false
-	return nil
-}
-
-// BindFanIn connects multiple Inputs to a single registered Chain via a
-// goroutine-backed bounded channel (Fan-In). If bufSize <= 0, the Engine's
-// default buffer size is used.
-func (e *Engine) BindFanIn(name string, inputs []Input, chainName string, bufSize int) error {
-	if name == "" {
-		return fmt.Errorf("fan-in name must not be empty")
-	}
+// Bind connects one or more Inputs to a registered Chain. A single Input runs
+// directly on its own goroutine unless the target Chain enables FanIn; multiple
+// Inputs are automatically multiplexed through a goroutine-backed bounded
+// channel (Fan-In).
+func (e *Engine) Bind(chainName string, inputs ...Input) error {
 	if len(inputs) == 0 {
-		return fmt.Errorf("fan-in %q: at least one input is required", name)
+		return fmt.Errorf("bind %q: at least one input is required", chainName)
 	}
 	for i, in := range inputs {
 		if in == nil {
-			return fmt.Errorf("fan-in %q: input must not be nil", name)
+			return fmt.Errorf("bind %q: input must not be nil", chainName)
 		}
 		for j := range i {
 			if sameModule(inputs[j], in) {
-				return fmt.Errorf("fan-in %q: duplicate input %q", name, in.Name())
+				return fmt.Errorf("bind %q: duplicate input %q", chainName, in.Name())
 			}
 		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.running {
-		return fmt.Errorf("cannot bind fan-in %q while engine is running", name)
+		return fmt.Errorf("cannot bind inputs to %q while engine is running", chainName)
 	}
-	for _, existing := range e.bindings {
-		if existing.name == name {
-			return fmt.Errorf("fan-in %q already exists", name)
-		}
-	}
-	if _, ok := e.chains[chainName]; !ok {
+	ch, ok := e.chains[chainName]
+	if !ok {
 		return fmt.Errorf("chain %q does not exist", chainName)
 	}
 	for _, in := range inputs {
 		if e.hasBoundInputLocked(in) {
-			return fmt.Errorf("fan-in %q: input %q is already bound", name, in.Name())
+			return fmt.Errorf("bind %q: input %q is already bound", chainName, in.Name())
 		}
 	}
-	if bufSize <= 0 {
-		bufSize = e.defaultBufSize
+	bufSize := 0
+	if len(inputs) > 1 || ch.fanIn {
+		bufSize = ch.bufSize
+		if bufSize <= 0 {
+			bufSize = e.defaultBufSize
+		}
 	}
 	e.bindings = append(e.bindings, inputBinding{
-		name:      name,
 		inputs:    slices.Clone(inputs),
 		chainName: chainName,
 		bufSize:   bufSize,
@@ -319,7 +289,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		}
 
 		ch := make(chan *packet.Packet, b.bufSize)
-		stage := fmt.Sprintf("fanin:%s->%s", b.name, chain.Name())
+		stage := fmt.Sprintf("fanin:%s", chain.Name())
 		fiInputWG := &sync.WaitGroup{}
 
 		fanInWG.Go(func() {
@@ -665,6 +635,12 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 			depthByFO[v] = depth
 			for _, b := range v.branches {
 				if err := walk(b, depth+1); err != nil {
+					return err
+				}
+			}
+		case *Router:
+			for _, b := range v.branches {
+				if err := walk(b, depth); err != nil {
 					return err
 				}
 			}

@@ -22,10 +22,6 @@ const (
 	DefaultReplyBufferSize = 256
 	DefaultSessionTimeout  = 60 * time.Second
 	DefaultMaxSessions     = 512
-
-	// Unlimited disables the concurrent bidirectional session cap. Leaving
-	// MaxSessions at zero applies DefaultMaxSessions.
-	Unlimited = -1
 )
 
 // ValidateClientConfig validates the shared fields of TCP and UDP client
@@ -42,8 +38,8 @@ func ValidateClientConfig(label, remoteAddr string, usePacketDst bool, sessionTi
 	if sessionTimeout < 0 {
 		return fmt.Errorf("session timeout must be positive, got %v", sessionTimeout)
 	}
-	if maxSessions < Unlimited {
-		return fmt.Errorf("max sessions must be >= %d, got %d", Unlimited, maxSessions)
+	if maxSessions < 0 {
+		return fmt.Errorf("max sessions must be non-negative, got %d", maxSessions)
 	}
 	if readBuf < 0 {
 		return fmt.Errorf("read buffer size must be positive, got %d", readBuf)
@@ -156,12 +152,6 @@ func New[T any](opts Options) *Table[T] {
 		timeout = DefaultSessionTimeout
 	}
 	maxSessions := opts.MaxSessions
-	switch maxSessions {
-	case 0:
-		maxSessions = DefaultMaxSessions
-	case Unlimited:
-		maxSessions = 0
-	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()

@@ -20,21 +20,26 @@ type ChainStats struct {
 
 // ChainConfig configures an immutable sequential Chain.
 // Flow tracking is enabled by default when the Engine has a flow Table; set
-// DisableFlowTracking to opt a Chain out.
+// DisableFlowTracking to opt a Chain out. Set FanIn (or bind multiple inputs)
+// to place a goroutine-backed bounded channel in front of the Chain.
 type ChainConfig struct {
 	Name                string
 	Transformers        []Transformer
 	Output              Output
 	DisableFlowTracking bool
+	FanIn               bool
+	BufferSize          int
 }
 
 // Chain evaluates an immutable, ordered sequence of Transformers synchronously
 // in the caller's goroutine and forwards surviving packets to its terminal
 // Output. Chain itself implements Output so chains can be composed or
-// attached as FanOut branches.
+// attached as FanOut/Router branches.
 type Chain struct {
 	name         string
 	trackFlows   bool
+	fanIn        bool
+	bufSize      int
 	transformers []Transformer
 	output       Output
 
@@ -51,6 +56,9 @@ func NewChain(cfg ChainConfig) (*Chain, error) {
 	if cfg.Name == "" {
 		return nil, fmt.Errorf("chain name must not be empty")
 	}
+	if cfg.BufferSize < 0 {
+		return nil, fmt.Errorf("chain %q: buffer size must be non-negative, got %d", cfg.Name, cfg.BufferSize)
+	}
 	for _, t := range cfg.Transformers {
 		if t == nil {
 			return nil, fmt.Errorf("chain %q: transformer must not be nil", cfg.Name)
@@ -59,6 +67,8 @@ func NewChain(cfg ChainConfig) (*Chain, error) {
 	return &Chain{
 		name:         cfg.Name,
 		trackFlows:   !cfg.DisableFlowTracking,
+		fanIn:        cfg.FanIn,
+		bufSize:      cfg.BufferSize,
 		transformers: slices.Clone(cfg.Transformers),
 		output:       cfg.Output,
 	}, nil

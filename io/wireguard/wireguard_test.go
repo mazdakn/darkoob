@@ -101,7 +101,7 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(replyIn, "ingress"); err != nil {
+	if err := eng.Bind("ingress", replyIn); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 

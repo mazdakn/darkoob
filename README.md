@@ -8,7 +8,7 @@
 - **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `starlark`).
 - **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
-- **FanOut / FanIn** (`engine.FanOut`, `engine.Engine.BindFanIn`): connects chains/branches across goroutines and bounded channels.
+- **FanOut / Router / FanIn** (`engine.FanOut`, `engine.Router`, `engine.Engine.Bind`): broadcasts cloned packets across goroutines/channels (`FanOut`), synchronously routes packets to a single branch (`Router`), or multiplexes multiple inputs into a chain (`Bind`).
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
 
 ## Quick Start (Library)
@@ -63,8 +63,8 @@ func main() {
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(fwdChain)
 	_ = eng.AddChain(revChain)
-	_ = eng.Bind(srv, "forward")
-	_ = eng.Bind(cli.ReplyInput(), "reverse")
+	_ = eng.Bind("forward", srv)
+	_ = eng.Bind("reverse", cli.ReplyInput())
 
 	if err := eng.Run(context.Background()); err != nil {
 		log.Fatal(err)
@@ -134,8 +134,8 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 
 | Package | Purpose |
 |---|---|
-| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, goroutine-backed `FanOut` & `FanIn`, lifecycle and stats |
-| `net/flow` | Sharded dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
+| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, synchronous `Router`, goroutine-backed `FanOut` & Fan-In, lifecycle and stats |
+| `net/flow` | Dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
 | [`starlark`](docs/reference.md#starlark-transformstarlark) | Sandboxed Starlark runtime, packet transformer (`NewTransformer`), flow lifecycle hooks (`OnCreate`, `OnEstablished`, `OnExpire`), and Starlark/Go conversion helpers |

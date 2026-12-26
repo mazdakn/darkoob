@@ -367,10 +367,10 @@ chain("ingress", input = wg.reply, output = out)
 	eng := engine.New(engine.Config{})
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "rev"})
 	_ = eng.AddChain(ch)
-	if err := eng.Bind(cli.ReplyInput(), "rev"); err != nil {
+	if err := eng.Bind("rev", cli.ReplyInput()); err != nil {
 		t.Fatalf("first Bind(ReplyInput): %v", err)
 	}
-	if err := eng.Bind(cli.ReplyInput(), "rev"); err == nil {
+	if err := eng.Bind("rev", cli.ReplyInput()); err == nil {
 		t.Fatal("expected duplicate Bind(cli.ReplyInput()) to fail")
 	}
 }

@@ -63,7 +63,7 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 	if err := eng.AddChain(fwdChain); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(srv, "forward"); err != nil {
+	if err := eng.Bind("forward", srv); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
@@ -156,7 +156,7 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind(srv, "ingress")
+	_ = eng.Bind("ingress", srv)
 
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Engine.Start: %v", err)
@@ -255,7 +255,7 @@ func TestPktGenTCPAndUDPPipeline(t *testing.T) {
 	if err := eng.AddChain(ch); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(gen, "main"); err != nil {
+	if err := eng.Bind("main", gen); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 

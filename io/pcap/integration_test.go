@@ -51,7 +51,7 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 	if err := eng.AddChain(fwd); err != nil {
 		t.Fatalf("AddChain: %v", err)
 	}
-	if err := eng.Bind(srv, "forward"); err != nil {
+	if err := eng.Bind("forward", srv); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if err := eng.Start(context.Background()); err != nil {

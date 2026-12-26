@@ -23,10 +23,6 @@ const (
 	BackpressureDropNewest
 )
 
-// RouteFunc selects a single branch index for pkt in routed FanOut mode.
-// Returning an out-of-range index (e.g. -1) drops the packet.
-type RouteFunc func(pkt *packet.Packet) int
-
 // FanOutStats holds counter snapshots for a FanOut connector.
 type FanOutStats struct {
 	Name       string
@@ -36,23 +32,21 @@ type FanOutStats struct {
 	Errors     uint64
 }
 
-// FanOutConfig configures a FanOut connector.
+// FanOutConfig configures a goroutine-backed broadcast FanOut connector.
 type FanOutConfig struct {
 	Name         string
 	Branches     []Output
 	BufferSize   int
 	Backpressure Backpressure
-	Router       RouteFunc
 }
 
-// FanOut implements Output and fans packets out across N downstream
+// FanOut implements Output and broadcasts cloned packets across N downstream
 // outputs connected via goroutines and bounded channels managed by Engine.
 type FanOut struct {
 	name         string
 	branches     []Output
 	bufSize      int
 	backpressure Backpressure
-	router       RouteFunc
 
 	mu      sync.RWMutex
 	chans   []chan *packet.Packet
@@ -71,7 +65,7 @@ type FanOut struct {
 
 var _ Output = (*FanOut)(nil)
 
-// NewFanOut creates a goroutine-backed FanOut connector.
+// NewFanOut creates a goroutine-backed broadcast FanOut connector.
 func NewFanOut(cfg FanOutConfig) (*FanOut, error) {
 	if cfg.Name == "" {
 		return nil, fmt.Errorf("fan-out name must not be empty")
@@ -95,7 +89,6 @@ func NewFanOut(cfg FanOutConfig) (*FanOut, error) {
 		branches:     slices.Clone(cfg.Branches),
 		bufSize:      cfg.BufferSize,
 		backpressure: cfg.Backpressure,
-		router:       cfg.Router,
 	}, nil
 }
 
@@ -161,8 +154,8 @@ func (f *FanOut) stop() {
 	f.wg.Wait()
 }
 
-// Write dispatches pkt to either the single routed branch or clones of pkt to
-// every branch. It must be called while Engine is running.
+// Write broadcasts cloned copies of pkt to every branch. It must be called
+// while Engine is running.
 func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		f.errors.Add(1)
@@ -181,18 +174,9 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	f.packetsIn.Add(1)
 
-	if f.router != nil {
-		idx := f.router(pkt)
-		if idx < 0 || idx >= len(chans) {
-			f.dropped.Add(1)
-			return nil
-		}
-		return f.enqueue(ctx, chans[idx], stopCh, pkt)
-	}
-
-	// Broadcast mode: clone for each branch except the last so parallel
-	// goroutines never share mutable Payload slices or Meta maps while avoiding
-	// an extra allocation on the final branch.
+	// Clone for each branch except the last so parallel goroutines never share
+	// mutable Payload slices or Meta maps while avoiding an extra allocation on
+	// the final branch.
 	last := len(chans) - 1
 	for i, ch := range chans {
 		outPkt := pkt

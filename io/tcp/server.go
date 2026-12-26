@@ -29,17 +29,18 @@ import (
 
 const (
 	defaultReadBufferSize = 32 * 1024
-	defaultMaxConnections = 1024
 	defaultIdleTimeout    = 60 * time.Second
+
+	// DefaultMaxConnections is the default concurrent connection cap applied by
+	// Starlark io.tcp_server configurations when max_connections is omitted.
+	DefaultMaxConnections = 1024
+	// DefaultMaxSessions is the default concurrent session cap applied by
+	// Starlark io.tcp_client configurations when max_sessions is omitted.
+	DefaultMaxSessions = session.DefaultMaxSessions
 )
 
-// Unlimited disables the concurrent connection cap in
-// ServerConfig.MaxConnections and the concurrent session cap in
-// ClientConfig.MaxSessions. Leaving either at its zero value applies its safe
-// default cap.
-const Unlimited = session.Unlimited
-
-// ServerConfig configures a TCP Server. Zero values apply safe defaults.
+// ServerConfig configures a TCP Server. Zero values apply safe defaults
+// (MaxConnections: 0 means unlimited).
 type ServerConfig struct {
 	Name           string
 	ListenAddr     string
@@ -60,8 +61,8 @@ func (c ServerConfig) Validate() error {
 	if c.ReadBufferSize < 0 {
 		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
 	}
-	if c.MaxConnections < Unlimited {
-		return fmt.Errorf("max connections must be >= %d, got %d", Unlimited, c.MaxConnections)
+	if c.MaxConnections < 0 {
+		return fmt.Errorf("max connections must be non-negative, got %d", c.MaxConnections)
 	}
 	if c.IdleTimeout < 0 {
 		return fmt.Errorf("idle timeout must be positive, got %v", c.IdleTimeout)
@@ -103,9 +104,6 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.ReadBufferSize == 0 {
 		cfg.ReadBufferSize = defaultReadBufferSize
 	}
-	if cfg.MaxConnections == 0 {
-		cfg.MaxConnections = defaultMaxConnections
-	}
 	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = defaultIdleTimeout
 	}
@@ -124,17 +122,12 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	localAP := netutil.NormalizeAddrPort(ln.Addr().(*net.TCPAddr).AddrPort())
 
-	maxConns := cfg.MaxConnections
-	if maxConns == Unlimited {
-		maxConns = 0
-	}
-
 	return &Server{
 		name:        cfg.Name,
 		ln:          ln,
 		localAddr:   localAP,
 		readBuf:     cfg.ReadBufferSize,
-		maxConns:    maxConns,
+		maxConns:    cfg.MaxConnections,
 		idleTimeout: cfg.IdleTimeout,
 		logger:      cfg.Logger,
 		conns: session.New[*tcpConn](session.Options{

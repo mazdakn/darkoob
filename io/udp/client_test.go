@@ -148,8 +148,8 @@ func TestClientValidation(t *testing.T) {
 	if _, err := udp.NewClient(udp.ClientConfig{RemoteAddr: "127.0.0.1:9000", SessionTimeout: -time.Second}); err == nil {
 		t.Error("negative SessionTimeout expected error")
 	}
-	if _, err := udp.NewClient(udp.ClientConfig{RemoteAddr: "127.0.0.1:9000", MaxSessions: -2}); err == nil {
-		t.Error("MaxSessions(-2) expected error")
+	if _, err := udp.NewClient(udp.ClientConfig{RemoteAddr: "127.0.0.1:9000", MaxSessions: -1}); err == nil {
+		t.Error("MaxSessions(-1) expected error")
 	}
 }
 
