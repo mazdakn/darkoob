@@ -14,11 +14,13 @@ func TestPayloadRegexPolicy(t *testing.T) {
 	tcp := mustParseProto(t, "tcp")
 
 	allowAPIKey, err := filter.NewRule(filter.RuleConfig{
-		Name:     "allow-api-key",
-		Protos:   []proto.Proto{tcp},
-		DstPorts: []uint16{8443},
-		Payload:  `(?i)api_key=[A-Za-z0-9_-]+`,
-		Action:   accept,
+		Name: "allow-api-key",
+		Match: filter.Criteria{
+			Protos:   []proto.Proto{tcp},
+			DstPorts: []uint16{8443},
+		},
+		Payload: `(?i)api_key=[A-Za-z0-9_-]+`,
+		Action:  accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)

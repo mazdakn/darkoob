@@ -41,7 +41,7 @@ func main() {
 
 	dropRule, _ := filter.NewRule(filter.RuleConfig{
 		Name:    "drop-bad",
-		Protos:  []proto.Proto{proto.UDP},
+		Match:   filter.Criteria{Protos: []proto.Proto{proto.UDP}},
 		Payload: "forbidden",
 		Action:  filter.Drop,
 	})

@@ -17,7 +17,7 @@ func TestFilterTransformerProcess(t *testing.T) {
 	dropBad, err := filter.NewRule(filter.RuleConfig{
 		Name:    "drop-bad",
 		Order:   10,
-		Protos:  []proto.Proto{proto.UDP},
+		Match:   filter.Criteria{Protos: []proto.Proto{proto.UDP}},
 		Payload: "forbidden",
 		Action:  filter.Drop,
 	})
@@ -82,8 +82,8 @@ func TestFilterTransformerProcess(t *testing.T) {
 
 func TestFilterDefaultDrop(t *testing.T) {
 	allowPort, _ := filter.NewRule(filter.RuleConfig{
-		DstPorts: []uint16{53},
-		Action:   filter.Accept,
+		Match:  filter.Criteria{DstPorts: []uint16{53}},
+		Action: filter.Accept,
 	})
 	f, err := filter.New(filter.Config{
 		DefaultAction: filter.Drop,
@@ -106,7 +106,7 @@ func TestFilterDefaultDrop(t *testing.T) {
 
 func TestFilterConcurrentProcess(t *testing.T) {
 	rule, _ := filter.NewRule(filter.RuleConfig{
-		Protos: []proto.Proto{proto.UDP},
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.UDP}},
 		Action: filter.Accept,
 	})
 	f, err := filter.New(filter.Config{Rules: []*filter.Rule{rule}})
@@ -134,14 +134,12 @@ func TestFilterConcurrentProcess(t *testing.T) {
 
 func TestFilterProcessFastPathZeroAllocs(t *testing.T) {
 	r1, _ := filter.NewRule(filter.RuleConfig{
-		Protos:   []proto.Proto{proto.TCP},
-		DstPorts: []uint16{443},
-		Action:   filter.Drop,
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{443}},
+		Action: filter.Drop,
 	})
 	r2, _ := filter.NewRule(filter.RuleConfig{
-		Protos:   []proto.Proto{proto.UDP},
-		DstPorts: []uint16{53},
-		Action:   filter.Accept,
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}},
+		Action: filter.Accept,
 	})
 	f, err := filter.New(filter.Config{
 		DefaultAction: filter.Accept,
@@ -191,7 +189,7 @@ func TestFilterWithPktGenTCPAndUDP(t *testing.T) {
 
 	allowTCP, err := filter.NewRule(filter.RuleConfig{
 		Name:   "allow-tcp",
-		Protos: []proto.Proto{proto.TCP},
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.TCP}},
 		Action: filter.Accept,
 	})
 	if err != nil {

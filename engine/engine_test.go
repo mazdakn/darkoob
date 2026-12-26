@@ -916,7 +916,7 @@ func (discardOutput) Write(_ context.Context, _ *packet.Packet) error { return n
 func BenchmarkChainWrite(b *testing.B) {
 	r, err := filter.NewRule(filter.RuleConfig{
 		Name:   "drop-bad",
-		Protos: []proto.Proto{proto.TCP},
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.TCP}},
 		Action: filter.Drop,
 	})
 	if err != nil {

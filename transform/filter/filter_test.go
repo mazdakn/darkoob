@@ -114,7 +114,7 @@ func TestNewNilRuleFails(t *testing.T) {
 }
 
 func TestNewUndecidedActionRuleFails(t *testing.T) {
-	r := newRule(RuleConfig{Name: "no-action", Protos: []proto.Proto{proto.UDP}})
+	r := newRule(RuleConfig{Name: "no-action", Match: Criteria{Protos: []proto.Proto{proto.UDP}}})
 	if _, err := New(Config{Rules: []*Rule{r}}); err == nil {
 		t.Fatal("New with Undecided action rule expected error, got nil")
 	}
@@ -152,18 +152,16 @@ func TestEvaluateNilPacketFails(t *testing.T) {
 
 func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 	highOrderDrop := newRule(RuleConfig{
-		Name:     "high-drop",
-		Order:    100,
-		Action:   Drop,
-		Protos:   []proto.Proto{proto.TCP},
-		DstPorts: []uint16{80},
+		Name:   "high-drop",
+		Order:  100,
+		Action: Drop,
+		Match:  Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}},
 	})
 	lowOrderAccept := newRule(RuleConfig{
-		Name:     "low-accept",
-		Order:    1,
-		Action:   Accept,
-		Protos:   []proto.Proto{proto.TCP},
-		DstPorts: []uint16{80},
+		Name:   "low-accept",
+		Order:  1,
+		Action: Accept,
+		Match:  Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}},
 	})
 
 	engine := mustNewFilter(t, Config{Rules: []*Rule{highOrderDrop, lowOrderAccept}})
@@ -186,10 +184,9 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 	engine := mustNewFilter(t, Config{
 		Rules: []*Rule{newRule(RuleConfig{
-			Name:     "allow-https",
-			Protos:   []proto.Proto{proto.TCP},
-			DstPorts: []uint16{443},
-			Action:   Accept,
+			Name:   "allow-https",
+			Match:  Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{443}},
+			Action: Accept,
 		})},
 	})
 
@@ -236,23 +233,29 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 	defer func() { _ = tbl.Close() }()
 
 	allowEst, err := NewRule(RuleConfig{
-		Name:       "allow-est-rev",
-		Order:      1,
-		States:     []flow.State{flow.StateEstablished},
-		Directions: []flow.Direction{flow.DirReverse},
-		Action:     Accept,
+		Name:  "allow-est-rev",
+		Order: 1,
+		Match: Criteria{
+			States:     []flow.State{flow.StateEstablished},
+			Directions: []flow.Direction{flow.DirReverse},
+		},
+		Action: Accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule allowEst: %v", err)
 	}
 	allowNewDNS, err := NewRule(RuleConfig{
-		Name:          "allow-new-dns",
-		Order:         2,
-		Protos:        []proto.Proto{proto.UDP},
-		DstPorts:      []uint16{53},
-		States:        []flow.State{flow.StateNew},
-		NotDirections: []flow.Direction{flow.DirReverse},
-		Action:        Accept,
+		Name:  "allow-new-dns",
+		Order: 2,
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.UDP},
+			DstPorts: []uint16{53},
+			States:   []flow.State{flow.StateNew},
+		},
+		Not: Criteria{
+			Directions: []flow.Direction{flow.DirReverse},
+		},
+		Action: Accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule allowNewDNS: %v", err)

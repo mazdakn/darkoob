@@ -607,45 +607,35 @@ func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args
 	return e.addTransform(fn, cfg.Name, tx, err)
 }
 
-func ruleMatchPairs(cfg *filter.RuleConfig) []any {
+func criteriaMatchPairs(prefix string, c *filter.Criteria) []any {
 	return []any{
-		"proto?", optParse(&cfg.Protos, unpackProtoList),
-		"not_proto?", optParse(&cfg.NotProtos, unpackProtoList),
-		"src_net?", optParse(&cfg.SrcNets, unpackStringList),
-		"not_src_net?", optParse(&cfg.NotSrcNets, unpackStringList),
-		"dst_net?", optParse(&cfg.DstNets, unpackStringList),
-		"not_dst_net?", optParse(&cfg.NotDstNets, unpackStringList),
-		"src_port?", optParse(&cfg.SrcPorts, unpackPortList),
-		"not_src_port?", optParse(&cfg.NotSrcPorts, unpackPortList),
-		"dst_port?", optParse(&cfg.DstPorts, unpackPortList),
-		"not_dst_port?", optParse(&cfg.NotDstPorts, unpackPortList),
-		"src_addr_port?", optParse(&cfg.SrcAddrPorts, unpackStringList),
-		"not_src_addr_port?", optParse(&cfg.NotSrcAddrPorts, unpackStringList),
-		"dst_addr_port?", optParse(&cfg.DstAddrPorts, unpackStringList),
-		"not_dst_addr_port?", optParse(&cfg.NotDstAddrPorts, unpackStringList),
-		"src_iface?", optParse(&cfg.SrcIfaces, unpackStringList),
-		"not_src_iface?", optParse(&cfg.NotSrcIfaces, unpackStringList),
-		"dst_iface?", optParse(&cfg.DstIfaces, unpackStringList),
-		"not_dst_iface?", optParse(&cfg.NotDstIfaces, unpackStringList),
-		"state?", optParsedStrings(&cfg.States, flow.ParseState),
-		"not_state?", optParsedStrings(&cfg.NotStates, flow.ParseState),
-		"direction?", optParsedStrings(&cfg.Directions, flow.ParseDirection),
-		"not_direction?", optParsedStrings(&cfg.NotDirections, flow.ParseDirection),
-		"meta?", optParse(&cfg.Meta, unpackMetaDict),
-		"not_meta?", optParse(&cfg.NotMeta, unpackMetaDict),
-		"flow_meta?", optParse(&cfg.FlowMeta, unpackMetaDict),
-		"not_flow_meta?", optParse(&cfg.NotFlowMeta, unpackMetaDict),
-		"ip_flags?", optParsedStrings(&cfg.IPFlags, packet.ParseIPFlags),
-		"not_ip_flags?", optParsedStrings(&cfg.NotIPFlags, packet.ParseIPFlags),
-		"ip_fragment?", optBoolPtr(&cfg.IPFragment),
-		"tcp_flags?", optParsedStrings(&cfg.TCPFlags, packet.ParseTCPFlags),
-		"not_tcp_flags?", optParsedStrings(&cfg.NotTCPFlags, packet.ParseTCPFlags),
-		"icmp_type?", optParse(&cfg.ICMPTypes, unpackUint8List),
-		"not_icmp_type?", optParse(&cfg.NotICMPTypes, unpackUint8List),
-		"icmp_code?", optParse(&cfg.ICMPCodes, unpackUint8List),
-		"not_icmp_code?", optParse(&cfg.NotICMPCodes, unpackUint8List),
-		"payload?", optString(&cfg.Payload),
+		prefix + "proto?", optParse(&c.Protos, unpackProtoList),
+		prefix + "src_net?", optParse(&c.SrcNets, unpackStringList),
+		prefix + "dst_net?", optParse(&c.DstNets, unpackStringList),
+		prefix + "src_port?", optParse(&c.SrcPorts, unpackPortList),
+		prefix + "dst_port?", optParse(&c.DstPorts, unpackPortList),
+		prefix + "src_addr_port?", optParse(&c.SrcAddrPorts, unpackStringList),
+		prefix + "dst_addr_port?", optParse(&c.DstAddrPorts, unpackStringList),
+		prefix + "src_iface?", optParse(&c.SrcIfaces, unpackStringList),
+		prefix + "dst_iface?", optParse(&c.DstIfaces, unpackStringList),
+		prefix + "state?", optParsedStrings(&c.States, flow.ParseState),
+		prefix + "direction?", optParsedStrings(&c.Directions, flow.ParseDirection),
+		prefix + "meta?", optParse(&c.Meta, unpackMetaDict),
+		prefix + "flow_meta?", optParse(&c.FlowMeta, unpackMetaDict),
+		prefix + "ip_flags?", optParsedStrings(&c.IPFlags, packet.ParseIPFlags),
+		prefix + "tcp_flags?", optParsedStrings(&c.TCPFlags, packet.ParseTCPFlags),
+		prefix + "icmp_type?", optParse(&c.ICMPTypes, unpackUint8List),
+		prefix + "icmp_code?", optParse(&c.ICMPCodes, unpackUint8List),
 	}
+}
+
+func ruleMatchPairs(cfg *filter.RuleConfig) []any {
+	pairs := criteriaMatchPairs("", &cfg.Match)
+	pairs = append(pairs, criteriaMatchPairs("not_", &cfg.Not)...)
+	return append(pairs,
+		"ip_fragment?", optBoolPtr(&cfg.IPFragment),
+		"payload?", optString(&cfg.Payload),
+	)
 }
 
 func builtinRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

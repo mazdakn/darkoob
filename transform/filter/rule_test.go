@@ -40,14 +40,14 @@ func dstAddrPkt(addr string) *packet.Packet {
 }
 
 func TestRuleMatchNilPacketReturnsFalse(t *testing.T) {
-	r := mustNew(RuleConfig{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}, Action: Accept})
+	r := mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}}, Action: Accept})
 	if r.Match(nil) {
 		t.Error("r.Match(nil) = true; want false")
 	}
 
 	// A nil packet must not satisfy a negated-only condition either
 	// (fail closed, not fail open).
-	rNegated := mustNew(RuleConfig{NotProtos: []proto.Proto{proto.TCP}})
+	rNegated := mustNew(RuleConfig{Not: Criteria{Protos: []proto.Proto{proto.TCP}}})
 	if rNegated.Match(nil) {
 		t.Error("rNegated.Match(nil) = true; want false")
 	}
@@ -74,10 +74,10 @@ func TestRuleIPFamilyMismatch(t *testing.T) {
 	pktV6 := makePkt(proto.TCP, "[dead:beef::1]:44444", "[cafe::1]:80")
 
 	ipv4Rules := []*Rule{
-		mustNew(RuleConfig{SrcNets: []string{"10.10.10.0/24"}}),
-		mustNew(RuleConfig{DstNets: []string{"1.1.1.1/32"}}),
-		mustNew(RuleConfig{SrcNets: []string{"10.10.10.0/24"}, DstNets: []string{"1.1.1.1/32"}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{proto.UDP}, SrcNets: []string{"10.10.10.0/24"}, DstNets: []string{"1.1.1.1/32"}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{"10.10.10.0/24"}}}),
+		mustNew(RuleConfig{Match: Criteria{DstNets: []string{"1.1.1.1/32"}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{"10.10.10.0/24"}, DstNets: []string{"1.1.1.1/32"}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.UDP}, SrcNets: []string{"10.10.10.0/24"}, DstNets: []string{"1.1.1.1/32"}}}),
 	}
 	for i, r := range ipv4Rules {
 		t.Run(fmt.Sprintf("IPv4 rule %d should not match IPv6 packet", i), func(t *testing.T) {
@@ -90,10 +90,10 @@ func TestRuleIPFamilyMismatch(t *testing.T) {
 	pktV4 := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
 
 	ipv6Rules := []*Rule{
-		mustNew(RuleConfig{SrcNets: []string{"dead:beef::/64"}}),
-		mustNew(RuleConfig{DstNets: []string{"cafe::/112"}}),
-		mustNew(RuleConfig{SrcNets: []string{"dead:beef::/64"}, DstNets: []string{"cafe::/112"}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{proto.TCP}, SrcNets: []string{"dead:beef::/64"}, DstNets: []string{"cafe::/112"}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{"dead:beef::/64"}}}),
+		mustNew(RuleConfig{Match: Criteria{DstNets: []string{"cafe::/112"}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{"dead:beef::/64"}, DstNets: []string{"cafe::/112"}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.TCP}, SrcNets: []string{"dead:beef::/64"}, DstNets: []string{"cafe::/112"}}}),
 	}
 	for i, r := range ipv6Rules {
 		t.Run(fmt.Sprintf("IPv6 rule %d should not match IPv4 packet", i), func(t *testing.T) {
@@ -216,12 +216,12 @@ func TestNewReturnsErrorOnInvalidCIDR(t *testing.T) {
 
 	for _, cidr := range tests {
 		t.Run(fmt.Sprintf("should error on %s (src)", cidr), func(t *testing.T) {
-			if _, err := NewRule(RuleConfig{SrcNets: []string{cidr}}); err == nil {
+			if _, err := NewRule(RuleConfig{Match: Criteria{SrcNets: []string{cidr}}}); err == nil {
 				t.Errorf("NewRule(SrcNets: %q) expected error, got nil", cidr)
 			}
 		})
 		t.Run(fmt.Sprintf("should error on %s (dst)", cidr), func(t *testing.T) {
-			if _, err := NewRule(RuleConfig{DstNets: []string{cidr}}); err == nil {
+			if _, err := NewRule(RuleConfig{Match: Criteria{DstNets: []string{cidr}}}); err == nil {
 				t.Errorf("NewRule(DstNets: %q) expected error, got nil", cidr)
 			}
 		})
@@ -229,7 +229,7 @@ func TestNewReturnsErrorOnInvalidCIDR(t *testing.T) {
 }
 
 func TestNewRuleSupportsSingleIPAddress(t *testing.T) {
-	r, err := NewRule(RuleConfig{SrcNets: []string{"10.10.10.1"}, Action: Accept})
+	r, err := NewRule(RuleConfig{Match: Criteria{SrcNets: []string{"10.10.10.1"}}, Action: Accept})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
@@ -244,34 +244,34 @@ func TestNewRuleSupportsSingleIPAddress(t *testing.T) {
 
 func makeCommonRules(srcNet, dstNet string, p proto.Proto, srcPort, dstPort uint16) []*Rule {
 	return []*Rule{
-		mustNew(RuleConfig{Protos: []proto.Proto{p}}),
-		mustNew(RuleConfig{SrcPorts: []uint16{srcPort}}),
-		mustNew(RuleConfig{DstPorts: []uint16{dstPort}}),
-		mustNew(RuleConfig{SrcNets: []string{srcNet}}),
-		mustNew(RuleConfig{DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{srcPort}}}),
+		mustNew(RuleConfig{Match: Criteria{DstPorts: []uint16{dstPort}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{srcNet}}}),
+		mustNew(RuleConfig{Match: Criteria{DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, SrcNets: []string{srcNet}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, SrcNets: []string{srcNet}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}}),
-		mustNew(RuleConfig{SrcPorts: []uint16{srcPort}, SrcNets: []string{srcNet}}),
-		mustNew(RuleConfig{SrcPorts: []uint16{srcPort}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{srcPort}, SrcNets: []string{srcNet}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{srcPort}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}}),
-		mustNew(RuleConfig{DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}}}),
+		mustNew(RuleConfig{Match: Criteria{DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{SrcNets: []string{srcNet}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{SrcNets: []string{srcNet}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}),
-		mustNew(RuleConfig{SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}}),
-		mustNew(RuleConfig{DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}}),
+		mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}}}),
+		mustNew(RuleConfig{Match: Criteria{DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}),
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, DstNets: []string{dstNet}}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}}),
 
-		mustNew(RuleConfig{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}),
+		mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{p}, SrcPorts: []uint16{srcPort}, DstPorts: []uint16{dstPort}, SrcNets: []string{srcNet}, DstNets: []string{dstNet}}}),
 	}
 }
 
@@ -318,7 +318,7 @@ func TestParseAction(t *testing.T) {
 }
 
 func TestRulePacketCounter(t *testing.T) {
-	rule := mustNew(RuleConfig{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}})
+	rule := mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}}})
 	pktMatch := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
 	pktNoMatch := makePkt(proto.TCP, "10.10.10.1:55555", "1.1.1.1:80")
 
@@ -346,7 +346,7 @@ func TestRulePacketCounter(t *testing.T) {
 }
 
 func TestRulePacketCounterConcurrency(t *testing.T) {
-	rule := mustNew(RuleConfig{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}})
+	rule := mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}}})
 	pktMatch := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
 
 	const numGoroutines = 100
@@ -369,7 +369,7 @@ func TestRulePacketCounterConcurrency(t *testing.T) {
 }
 
 func TestRuleByteCounter(t *testing.T) {
-	rule := mustNew(RuleConfig{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}})
+	rule := mustNew(RuleConfig{Match: Criteria{Protos: []proto.Proto{proto.UDP}, DstPorts: []uint16{53}}})
 	pktMatch := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
 	pktMatch.Payload = []byte("hi")
 	pktMatch.Size = 74
@@ -402,12 +402,12 @@ func TestRuleByteCounter(t *testing.T) {
 }
 
 func TestRuleAccessors(t *testing.T) {
-	ruleNoName := mustNew(RuleConfig{Action: Accept, Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}})
+	ruleNoName := mustNew(RuleConfig{Action: Accept, Match: Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}}})
 	if ruleNoName.Name() != "" || ruleNoName.Order() != 0 || ruleNoName.Action() != Accept {
 		t.Errorf("got (%q, %d, %v); want (\"\", 0, Accept)", ruleNoName.Name(), ruleNoName.Order(), ruleNoName.Action())
 	}
 
-	ruleWithName := mustNew(RuleConfig{Action: Drop, Order: 42, Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}, Name: "block-http"})
+	ruleWithName := mustNew(RuleConfig{Action: Drop, Order: 42, Match: Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}}, Name: "block-http"})
 	if ruleWithName.Name() != "block-http" || ruleWithName.Order() != 42 || ruleWithName.Action() != Drop {
 		t.Errorf("got (%q, %d, %v); want (block-http, 42, Drop)", ruleWithName.Name(), ruleWithName.Order(), ruleWithName.Action())
 	}
@@ -416,46 +416,48 @@ func TestRuleAccessors(t *testing.T) {
 func TestNegatedRuleMatch(t *testing.T) {
 	pkt := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
 
-	if mustNew(RuleConfig{NotProtos: []proto.Proto{proto.UDP}}).Match(pkt) {
-		t.Error("NotProtos(UDP) matched UDP")
+	if mustNew(RuleConfig{Not: Criteria{Protos: []proto.Proto{proto.UDP}}}).Match(pkt) {
+		t.Error("Not.Protos(UDP) matched UDP")
 	}
-	if !mustNew(RuleConfig{NotProtos: []proto.Proto{proto.TCP}}).Match(pkt) {
-		t.Error("NotProtos(TCP) did not match UDP")
+	if !mustNew(RuleConfig{Not: Criteria{Protos: []proto.Proto{proto.TCP}}}).Match(pkt) {
+		t.Error("Not.Protos(TCP) did not match UDP")
 	}
-	if mustNew(RuleConfig{NotSrcPorts: []uint16{55555}}).Match(pkt) {
-		t.Error("NotSrcPorts(55555) matched 55555")
+	if mustNew(RuleConfig{Not: Criteria{SrcPorts: []uint16{55555}}}).Match(pkt) {
+		t.Error("Not.SrcPorts(55555) matched 55555")
 	}
-	if !mustNew(RuleConfig{NotSrcPorts: []uint16{12345}}).Match(pkt) {
-		t.Error("NotSrcPorts(12345) did not match 55555")
+	if !mustNew(RuleConfig{Not: Criteria{SrcPorts: []uint16{12345}}}).Match(pkt) {
+		t.Error("Not.SrcPorts(12345) did not match 55555")
 	}
-	if mustNew(RuleConfig{NotDstPorts: []uint16{53}}).Match(pkt) {
-		t.Error("NotDstPorts(53) matched 53")
+	if mustNew(RuleConfig{Not: Criteria{DstPorts: []uint16{53}}}).Match(pkt) {
+		t.Error("Not.DstPorts(53) matched 53")
 	}
-	if !mustNew(RuleConfig{NotDstPorts: []uint16{80}}).Match(pkt) {
-		t.Error("NotDstPorts(80) did not match 53")
+	if !mustNew(RuleConfig{Not: Criteria{DstPorts: []uint16{80}}}).Match(pkt) {
+		t.Error("Not.DstPorts(80) did not match 53")
 	}
-	if mustNew(RuleConfig{NotSrcNets: []string{"10.10.10.0/24"}}).Match(pkt) {
-		t.Error("NotSrcNets matched 10.10.10.1")
+	if mustNew(RuleConfig{Not: Criteria{SrcNets: []string{"10.10.10.0/24"}}}).Match(pkt) {
+		t.Error("Not.SrcNets matched 10.10.10.1")
 	}
-	if !mustNew(RuleConfig{NotSrcNets: []string{"192.168.0.0/16"}}).Match(pkt) {
-		t.Error("NotSrcNets(192.168) did not match 10.10.10.1")
+	if !mustNew(RuleConfig{Not: Criteria{SrcNets: []string{"192.168.0.0/16"}}}).Match(pkt) {
+		t.Error("Not.SrcNets(192.168) did not match 10.10.10.1")
 	}
-	if mustNew(RuleConfig{NotDstNets: []string{"1.1.1.1/32"}}).Match(pkt) {
-		t.Error("NotDstNets matched 1.1.1.1")
+	if mustNew(RuleConfig{Not: Criteria{DstNets: []string{"1.1.1.1/32"}}}).Match(pkt) {
+		t.Error("Not.DstNets matched 1.1.1.1")
 	}
-	if !mustNew(RuleConfig{NotDstNets: []string{"2.2.2.2/32"}}).Match(pkt) {
-		t.Error("NotDstNets(2.2.2.2) did not match 1.1.1.1")
+	if !mustNew(RuleConfig{Not: Criteria{DstNets: []string{"2.2.2.2/32"}}}).Match(pkt) {
+		t.Error("Not.DstNets(2.2.2.2) did not match 1.1.1.1")
 	}
 }
 
 func TestNegatedRuleConfig(t *testing.T) {
 	rule := mustNew(RuleConfig{
-		Action:      Accept,
-		NotProtos:   []proto.Proto{proto.TCP},
-		NotSrcPorts: []uint16{80},
-		NotDstPorts: []uint16{443},
-		NotSrcNets:  []string{"10.0.0.0/8"},
-		NotDstNets:  []string{"192.168.0.0/16"},
+		Action: Accept,
+		Not: Criteria{
+			Protos:   []proto.Proto{proto.TCP},
+			SrcPorts: []uint16{80},
+			DstPorts: []uint16{443},
+			SrcNets:  []string{"10.0.0.0/8"},
+			DstNets:  []string{"192.168.0.0/16"},
+		},
 	})
 	if rule.neg.protos == nil || rule.neg.src == nil || rule.neg.src.ports == nil || rule.neg.src.ips == nil ||
 		rule.neg.dst == nil || rule.neg.dst.ports == nil || rule.neg.dst.ips == nil {
@@ -466,17 +468,21 @@ func TestNegatedRuleConfig(t *testing.T) {
 	}
 
 	ruleCombined := mustNew(RuleConfig{
-		Action:      Accept,
-		Protos:      []proto.Proto{proto.UDP},
-		NotProtos:   []proto.Proto{proto.TCP},
-		SrcPorts:    []uint16{12345},
-		NotSrcPorts: []uint16{80},
-		DstPorts:    []uint16{53},
-		NotDstPorts: []uint16{443},
-		SrcNets:     []string{"10.0.0.0/8"},
-		NotSrcNets:  []string{"10.10.0.0/16"},
-		DstNets:     []string{"1.1.1.0/24"},
-		NotDstNets:  []string{"1.1.1.100/32"},
+		Action: Accept,
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.UDP},
+			SrcPorts: []uint16{12345},
+			DstPorts: []uint16{53},
+			SrcNets:  []string{"10.0.0.0/8"},
+			DstNets:  []string{"1.1.1.0/24"},
+		},
+		Not: Criteria{
+			Protos:   []proto.Proto{proto.TCP},
+			SrcPorts: []uint16{80},
+			DstPorts: []uint16{443},
+			SrcNets:  []string{"10.10.0.0/16"},
+			DstNets:  []string{"1.1.1.100/32"},
+		},
 	})
 	if ruleCombined.pos.protos == nil || ruleCombined.neg.protos == nil ||
 		ruleCombined.pos.src == nil || ruleCombined.pos.src.ports == nil || ruleCombined.pos.src.ips == nil ||
@@ -488,7 +494,10 @@ func TestNegatedRuleConfig(t *testing.T) {
 }
 
 func TestCombinedPositiveAndNegativeRuleMatch(t *testing.T) {
-	rule := mustNew(RuleConfig{SrcNets: []string{"10.0.0.0/8"}, NotSrcNets: []string{"10.10.0.0/16"}})
+	rule := mustNew(RuleConfig{
+		Match: Criteria{SrcNets: []string{"10.0.0.0/8"}},
+		Not:   Criteria{SrcNets: []string{"10.10.0.0/16"}},
+	})
 
 	if !rule.Match(srcAddrPkt("10.1.2.3")) {
 		t.Error("rule.Match(10.1.2.3) = false; want true")
@@ -500,7 +509,10 @@ func TestCombinedPositiveAndNegativeRuleMatch(t *testing.T) {
 		t.Error("rule.Match(172.16.0.1) = true; want false")
 	}
 
-	ruleProto := mustNew(RuleConfig{Protos: []proto.Proto{proto.UDP}, NotProtos: []proto.Proto{proto.TCP}})
+	ruleProto := mustNew(RuleConfig{
+		Match: Criteria{Protos: []proto.Proto{proto.UDP}},
+		Not:   Criteria{Protos: []proto.Proto{proto.TCP}},
+	})
 	if !ruleProto.Match(&packet.Packet{Proto: proto.UDP}) {
 		t.Error("ruleProto.Match(UDP) = false; want true")
 	}
@@ -513,8 +525,8 @@ func TestCombinedPositiveAndNegativeRuleMatch(t *testing.T) {
 }
 
 func TestPortZeroRejectsUnsetEndpoint(t *testing.T) {
-	rSrc := mustNew(RuleConfig{SrcPorts: []uint16{0}})
-	rDst := mustNew(RuleConfig{DstPorts: []uint16{0}})
+	rSrc := mustNew(RuleConfig{Match: Criteria{SrcPorts: []uint16{0}}})
+	rDst := mustNew(RuleConfig{Match: Criteria{DstPorts: []uint16{0}}})
 
 	pktUnset := &packet.Packet{}
 	if rSrc.Match(pktUnset) {
@@ -535,10 +547,14 @@ func TestPortZeroRejectsUnsetEndpoint(t *testing.T) {
 
 func TestSrcAndDstAddrPortRuleMatch(t *testing.T) {
 	r := mustNew(RuleConfig{
-		SrcAddrPorts:    []string{"10.1.2.3:1234"},
-		DstAddrPorts:    []string{"1.1.1.1:443"},
-		NotSrcAddrPorts: []string{"10.1.2.3:9999"},
-		NotDstAddrPorts: []string{"1.1.1.1:80"},
+		Match: Criteria{
+			SrcAddrPorts: []string{"10.1.2.3:1234"},
+			DstAddrPorts: []string{"1.1.1.1:443"},
+		},
+		Not: Criteria{
+			SrcAddrPorts: []string{"10.1.2.3:9999"},
+			DstAddrPorts: []string{"1.1.1.1:80"},
+		},
 	})
 
 	if !r.Match(makePkt(0, "10.1.2.3:1234", "1.1.1.1:443")) {
@@ -548,10 +564,10 @@ func TestSrcAndDstAddrPortRuleMatch(t *testing.T) {
 		t.Error("r.Match(pktNoMatch) = true; want false")
 	}
 
-	if _, err := NewRule(RuleConfig{SrcAddrPorts: []string{"invalid"}}); err == nil {
+	if _, err := NewRule(RuleConfig{Match: Criteria{SrcAddrPorts: []string{"invalid"}}}); err == nil {
 		t.Error("SrcAddrPorts(invalid) expected error, got nil")
 	}
-	if _, err := NewRule(RuleConfig{DstAddrPorts: []string{"invalid"}}); err == nil {
+	if _, err := NewRule(RuleConfig{Match: Criteria{DstAddrPorts: []string{"invalid"}}}); err == nil {
 		t.Error("DstAddrPorts(invalid) expected error, got nil")
 	}
 }
@@ -561,12 +577,12 @@ func TestIngressIfaceMatch(t *testing.T) {
 	pktEth1 := &packet.Packet{Src: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), 0), IngressIface: "eth1"}
 	pktNoIface := srcAddrPkt("10.0.0.3")
 
-	r := mustNew(RuleConfig{SrcIfaces: []string{"eth0"}})
+	r := mustNew(RuleConfig{Match: Criteria{SrcIfaces: []string{"eth0"}}})
 	if !r.Match(pktEth0) || r.Match(pktEth1) || r.Match(pktNoIface) {
 		t.Error("SrcIfaces(eth0) mismatch")
 	}
 
-	rMulti := mustNew(RuleConfig{SrcIfaces: []string{"eth0", "eth1"}})
+	rMulti := mustNew(RuleConfig{Match: Criteria{SrcIfaces: []string{"eth0", "eth1"}}})
 	if !rMulti.Match(pktEth0) || !rMulti.Match(pktEth1) || rMulti.Match(pktNoIface) {
 		t.Error("SrcIfaces(eth0, eth1) mismatch")
 	}
@@ -582,15 +598,18 @@ func TestNotIngressIfaceMatch(t *testing.T) {
 	pktEth1 := &packet.Packet{Src: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), 0), IngressIface: "eth1"}
 	pktNoIface := srcAddrPkt("10.0.0.3")
 
-	r := mustNew(RuleConfig{NotSrcIfaces: []string{"eth0"}})
+	r := mustNew(RuleConfig{Not: Criteria{SrcIfaces: []string{"eth0"}}})
 	if r.Match(pktEth0) || !r.Match(pktEth1) || !r.Match(pktNoIface) {
-		t.Error("NotSrcIfaces(eth0) mismatch")
+		t.Error("Not.SrcIfaces(eth0) mismatch")
 	}
 
 	pktEth2 := &packet.Packet{Src: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.3"), 0), IngressIface: "eth2"}
-	rComb := mustNew(RuleConfig{SrcIfaces: []string{"eth0", "eth1"}, NotSrcIfaces: []string{"eth1"}})
+	rComb := mustNew(RuleConfig{
+		Match: Criteria{SrcIfaces: []string{"eth0", "eth1"}},
+		Not:   Criteria{SrcIfaces: []string{"eth1"}},
+	})
 	if !rComb.Match(pktEth0) || rComb.Match(pktEth1) || rComb.Match(pktEth2) {
-		t.Error("SrcIfaces + NotSrcIfaces mismatch")
+		t.Error("SrcIfaces + Not.SrcIfaces mismatch")
 	}
 }
 
@@ -599,12 +618,12 @@ func TestEgressIfaceMatch(t *testing.T) {
 	pktEth1 := &packet.Packet{Dst: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), 0), EgressIface: "eth1"}
 	pktNoIface := dstAddrPkt("10.0.0.3")
 
-	r := mustNew(RuleConfig{DstIfaces: []string{"eth0"}})
+	r := mustNew(RuleConfig{Match: Criteria{DstIfaces: []string{"eth0"}}})
 	if !r.Match(pktEth0) || r.Match(pktEth1) || r.Match(pktNoIface) {
 		t.Error("DstIfaces(eth0) mismatch")
 	}
 
-	rMulti := mustNew(RuleConfig{DstIfaces: []string{"eth0", "eth1"}})
+	rMulti := mustNew(RuleConfig{Match: Criteria{DstIfaces: []string{"eth0", "eth1"}}})
 	if !rMulti.Match(pktEth0) || !rMulti.Match(pktEth1) || rMulti.Match(pktNoIface) {
 		t.Error("DstIfaces(eth0, eth1) mismatch")
 	}
@@ -620,24 +639,31 @@ func TestNotEgressIfaceMatch(t *testing.T) {
 	pktEth1 := &packet.Packet{Dst: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), 0), EgressIface: "eth1"}
 	pktNoIface := dstAddrPkt("10.0.0.3")
 
-	r := mustNew(RuleConfig{NotDstIfaces: []string{"eth0"}})
+	r := mustNew(RuleConfig{Not: Criteria{DstIfaces: []string{"eth0"}}})
 	if r.Match(pktEth0) || !r.Match(pktEth1) || !r.Match(pktNoIface) {
-		t.Error("NotDstIfaces(eth0) mismatch")
+		t.Error("Not.DstIfaces(eth0) mismatch")
 	}
 
 	pktEth2 := &packet.Packet{Dst: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.3"), 0), EgressIface: "eth2"}
-	rComb := mustNew(RuleConfig{DstIfaces: []string{"eth0", "eth1"}, NotDstIfaces: []string{"eth1"}})
+	rComb := mustNew(RuleConfig{
+		Match: Criteria{DstIfaces: []string{"eth0", "eth1"}},
+		Not:   Criteria{DstIfaces: []string{"eth1"}},
+	})
 	if !rComb.Match(pktEth0) || rComb.Match(pktEth1) || rComb.Match(pktEth2) {
-		t.Error("DstIfaces + NotDstIfaces mismatch")
+		t.Error("DstIfaces + Not.DstIfaces mismatch")
 	}
 }
 
 func BenchmarkRuleMatchInline(b *testing.B) {
 	r := mustNew(RuleConfig{
-		Protos:      []proto.Proto{proto.TCP},
-		SrcNets:     []string{"10.0.0.0/8"},
-		DstPorts:    []uint16{80, 443},
-		NotSrcPorts: []uint16{22},
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.TCP},
+			SrcNets:  []string{"10.0.0.0/8"},
+			DstPorts: []uint16{80, 443},
+		},
+		Not: Criteria{
+			SrcPorts: []uint16{22},
+		},
 	})
 	pkt := makePkt(proto.TCP, "10.1.2.3:54321", "1.1.1.1:443")
 
@@ -648,24 +674,28 @@ func BenchmarkRuleMatchInline(b *testing.B) {
 }
 
 func TestMetaAndFlowMetaMatch(t *testing.T) {
-	if _, err := NewRule(RuleConfig{Meta: map[string]any{"": "v"}}); err == nil {
+	if _, err := NewRule(RuleConfig{Match: Criteria{Meta: map[string]any{"": "v"}}}); err == nil {
 		t.Fatal("expected error for empty Meta key")
 	}
-	if _, err := NewRule(RuleConfig{FlowMeta: map[string]any{"": "v"}}); err == nil {
+	if _, err := NewRule(RuleConfig{Match: Criteria{FlowMeta: map[string]any{"": "v"}}}); err == nil {
 		t.Fatal("expected error for empty FlowMeta key")
 	}
 
 	// Rule clones input Meta map values so later caller mutation cannot affect it.
 	rawTag := []byte("sig")
 	rMeta := mustNew(RuleConfig{
-		Meta: map[string]any{
-			"env":   "prod",
-			"score": int64(10),
-			"flag":  true,
-			"sig":   rawTag,
+		Match: Criteria{
+			Meta: map[string]any{
+				"env":   "prod",
+				"score": int64(10),
+				"flag":  true,
+				"sig":   rawTag,
+			},
 		},
-		NotMeta: map[string]any{
-			"blocked": true,
+		Not: Criteria{
+			Meta: map[string]any{
+				"blocked": true,
+			},
 		},
 	})
 	rawTag[0] = 'X'
@@ -685,7 +715,7 @@ func TestMetaAndFlowMetaMatch(t *testing.T) {
 	pktBlocked := pktOK.Clone()
 	pktBlocked.SetMeta("blocked", true)
 	if rMeta.Match(pktBlocked) {
-		t.Fatal("expected pktBlocked to be rejected by NotMeta")
+		t.Fatal("expected pktBlocked to be rejected by Not.Meta")
 	}
 
 	pktMissing := &packet.Packet{Meta: map[string]any{"env": "prod"}}
@@ -693,7 +723,7 @@ func TestMetaAndFlowMetaMatch(t *testing.T) {
 		t.Fatal("expected pktMissing to fail Meta rule")
 	}
 
-	// FlowMeta / NotFlowMeta tests.
+	// FlowMeta / Not.FlowMeta tests.
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
@@ -713,17 +743,17 @@ func TestMetaAndFlowMetaMatch(t *testing.T) {
 	f.SetMeta("priority", uint32(1))
 
 	rFlow := mustNew(RuleConfig{
-		FlowMeta:    map[string]any{"tier": "vip", "priority": 1},
-		NotFlowMeta: map[string]any{"suspect": true},
+		Match: Criteria{FlowMeta: map[string]any{"tier": "vip", "priority": 1}},
+		Not:   Criteria{FlowMeta: map[string]any{"suspect": true}},
 	})
 
 	untracked := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
 	if rFlow.Match(untracked) {
 		t.Fatal("expected untracked packet to fail FlowMeta rule")
 	}
-	rNotFlowOnly := mustNew(RuleConfig{NotFlowMeta: map[string]any{"suspect": true}})
+	rNotFlowOnly := mustNew(RuleConfig{Not: Criteria{FlowMeta: map[string]any{"suspect": true}}})
 	if !rNotFlowOnly.Match(untracked) {
-		t.Fatal("expected untracked packet to satisfy NotFlowMeta-only rule")
+		t.Fatal("expected untracked packet to satisfy Not.FlowMeta-only rule")
 	}
 
 	tracked := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
@@ -735,26 +765,36 @@ func TestMetaAndFlowMetaMatch(t *testing.T) {
 
 	f.SetMeta("suspect", true)
 	if rFlow.Match(tracked) {
-		t.Fatal("expected suspect flow to be rejected by NotFlowMeta")
+		t.Fatal("expected suspect flow to be rejected by Not.FlowMeta")
 	}
 }
 
 func TestRuleMatchDecodedHeaders(t *testing.T) {
 	// TCP flags: SYN-only (syn and not ack), XMAS, NULL scan, OR list, nil TCP.
 	synOnly := mustNew(RuleConfig{
-		Protos:      []proto.Proto{proto.TCP},
-		TCPFlags:    []packet.TCPFlags{packet.TCPFlagSYN},
-		NotTCPFlags: []packet.TCPFlags{packet.TCPFlagACK},
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.TCP},
+			TCPFlags: []packet.TCPFlags{packet.TCPFlagSYN},
+		},
+		Not: Criteria{
+			TCPFlags: []packet.TCPFlags{packet.TCPFlagACK},
+		},
 	})
 	nullScan := mustNew(RuleConfig{
-		Protos:   []proto.Proto{proto.TCP},
-		TCPFlags: []packet.TCPFlags{0},
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.TCP},
+			TCPFlags: []packet.TCPFlags{0},
+		},
 	})
 	finOrRst := mustNew(RuleConfig{
-		TCPFlags: []packet.TCPFlags{packet.TCPFlagFIN, packet.TCPFlagRST},
+		Match: Criteria{
+			TCPFlags: []packet.TCPFlags{packet.TCPFlagFIN, packet.TCPFlagRST},
+		},
 	})
 	notSyn := mustNew(RuleConfig{
-		NotTCPFlags: []packet.TCPFlags{packet.TCPFlagSYN},
+		Not: Criteria{
+			TCPFlags: []packet.TCPFlags{packet.TCPFlagSYN},
+		},
 	})
 
 	tcpSyn := makePkt(proto.TCP, "10.0.0.1:1234", "10.0.0.2:443")
@@ -785,8 +825,8 @@ func TestRuleMatchDecodedHeaders(t *testing.T) {
 	notFrag := false
 	rFrag := mustNew(RuleConfig{IPFragment: &isFrag})
 	rNotFrag := mustNew(RuleConfig{IPFragment: &notFrag})
-	rEvil := mustNew(RuleConfig{IPFlags: []packet.IPFlags{packet.IPFlagEvil}})
-	rNoDF := mustNew(RuleConfig{NotIPFlags: []packet.IPFlags{packet.IPFlagDF}})
+	rEvil := mustNew(RuleConfig{Match: Criteria{IPFlags: []packet.IPFlags{packet.IPFlagEvil}}})
+	rNoDF := mustNew(RuleConfig{Not: Criteria{IPFlags: []packet.IPFlags{packet.IPFlagDF}}})
 
 	pDF := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
 	pDF.IP = &packet.IPHeader{Version: 4, Flags: packet.IPFlagDF}
@@ -809,13 +849,17 @@ func TestRuleMatchDecodedHeaders(t *testing.T) {
 
 	// ICMP type & code.
 	rPing := mustNew(RuleConfig{
-		Protos:    []proto.Proto{proto.ICMP},
-		ICMPTypes: []uint8{8, 0},
-		ICMPCodes: []uint8{0},
+		Match: Criteria{
+			Protos:    []proto.Proto{proto.ICMP},
+			ICMPTypes: []uint8{8, 0},
+			ICMPCodes: []uint8{0},
+		},
 	})
 	rNotUnreachCode1 := mustNew(RuleConfig{
-		NotICMPTypes: []uint8{3},
-		NotICMPCodes: []uint8{1},
+		Not: Criteria{
+			ICMPTypes: []uint8{3},
+			ICMPCodes: []uint8{1},
+		},
 	})
 	pEcho := makePkt(proto.ICMP, "10.0.0.1:0", "10.0.0.2:0")
 	pEcho.ICMP = &packet.ICMPHeader{Type: 8, Code: 0}
@@ -850,9 +894,13 @@ func BenchmarkRuleMatchFlowMeta(b *testing.B) {
 	f.SetMeta("tier", "vip")
 
 	r := mustNew(RuleConfig{
-		Protos:      []proto.Proto{proto.UDP},
-		FlowMeta:    map[string]any{"tier": "vip"},
-		NotFlowMeta: map[string]any{"blocked": true},
+		Match: Criteria{
+			Protos:   []proto.Proto{proto.UDP},
+			FlowMeta: map[string]any{"tier": "vip"},
+		},
+		Not: Criteria{
+			FlowMeta: map[string]any{"blocked": true},
+		},
 	})
 	pkt := makePkt(proto.UDP, "10.0.0.1:1000", "10.0.0.2:53")
 	pkt.Flow = f

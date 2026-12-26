@@ -47,22 +47,26 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 	udp := mustParseProto(t, "udp")
 
 	allowAdminWeb, err := filter.NewRule(filter.RuleConfig{
-		Name:      "allow-admin-web",
-		SrcNets:   []string{"10.0.0.0/8"},
-		SrcIfaces: []string{"mgmt0"},
-		DstPorts:  []uint16{80, 443},
-		Protos:    []proto.Proto{tcp},
-		Action:    accept,
+		Name: "allow-admin-web",
+		Match: filter.Criteria{
+			SrcNets:   []string{"10.0.0.0/8"},
+			SrcIfaces: []string{"mgmt0"},
+			DstPorts:  []uint16{80, 443},
+			Protos:    []proto.Proto{tcp},
+		},
+		Action: accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
 	allowDNS, err := filter.NewRule(filter.RuleConfig{
-		Name:         "allow-public-dns",
-		DstAddrPorts: []string{"8.8.8.8:53"},
-		Protos:       []proto.Proto{udp},
-		Action:       accept,
+		Name: "allow-public-dns",
+		Match: filter.Criteria{
+			DstAddrPorts: []string{"8.8.8.8:53"},
+			Protos:       []proto.Proto{udp},
+		},
+		Action: accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
@@ -149,23 +153,27 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	tcp := mustParseProto(t, "tcp")
 
 	dropApp, err := filter.NewRule(filter.RuleConfig{
-		Name:     "drop-app",
-		Order:    20,
-		DstPorts: []uint16{8080},
-		Protos:   []proto.Proto{tcp},
-		Action:   drop,
+		Name:  "drop-app",
+		Order: 20,
+		Match: filter.Criteria{
+			DstPorts: []uint16{8080},
+			Protos:   []proto.Proto{tcp},
+		},
+		Action: drop,
 	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
 	allowTrustedApp, err := filter.NewRule(filter.RuleConfig{
-		Name:     "allow-trusted-app",
-		Order:    10,
-		SrcNets:  []string{"192.0.2.0/24"},
-		DstPorts: []uint16{8080},
-		Protos:   []proto.Proto{tcp},
-		Action:   accept,
+		Name:  "allow-trusted-app",
+		Order: 10,
+		Match: filter.Criteria{
+			SrcNets:  []string{"192.0.2.0/24"},
+			DstPorts: []uint16{8080},
+			Protos:   []proto.Proto{tcp},
+		},
+		Action: accept,
 	})
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)

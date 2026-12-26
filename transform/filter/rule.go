@@ -88,68 +88,39 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	return true
 }
 
+// Criteria holds packet and flow match conditions for one polarity (either
+// positive via RuleConfig.Match or negated via RuleConfig.Not). All specified
+// fields are ANDed together; multiple values within a slice are ORed.
+type Criteria struct {
+	Protos       []proto.Proto
+	SrcPorts     []uint16
+	DstPorts     []uint16
+	SrcNets      []string
+	DstNets      []string
+	SrcAddrPorts []string
+	DstAddrPorts []string
+	SrcIfaces    []string
+	DstIfaces    []string
+	States       []flow.State
+	Directions   []flow.Direction
+	Meta         map[string]any
+	FlowMeta     map[string]any
+	IPFlags      []packet.IPFlags
+	TCPFlags     []packet.TCPFlags
+	ICMPTypes    []uint8
+	ICMPCodes    []uint8
+}
+
 // RuleConfig configures a firewall Rule. All specified criteria are ANDed
 // together; multiple values within a slice are ORed.
 type RuleConfig struct {
-	Name            string
-	Order           uint64
-	Action          Action
-	Protos          []proto.Proto
-	NotProtos       []proto.Proto
-	SrcPorts        []uint16
-	NotSrcPorts     []uint16
-	DstPorts        []uint16
-	NotDstPorts     []uint16
-	SrcNets         []string
-	NotSrcNets      []string
-	DstNets         []string
-	NotDstNets      []string
-	SrcAddrPorts    []string
-	NotSrcAddrPorts []string
-	DstAddrPorts    []string
-	NotDstAddrPorts []string
-	SrcIfaces       []string
-	NotSrcIfaces    []string
-	DstIfaces       []string
-	NotDstIfaces    []string
-	States          []flow.State
-	NotStates       []flow.State
-	Directions      []flow.Direction
-	NotDirections   []flow.Direction
-	Meta            map[string]any
-	NotMeta         map[string]any
-	FlowMeta        map[string]any
-	NotFlowMeta     map[string]any
-	IPFlags         []packet.IPFlags
-	NotIPFlags      []packet.IPFlags
-	IPFragment      *bool
-	TCPFlags        []packet.TCPFlags
-	NotTCPFlags     []packet.TCPFlags
-	ICMPTypes       []uint8
-	NotICMPTypes    []uint8
-	ICMPCodes       []uint8
-	NotICMPCodes    []uint8
-	Payload         string
-}
-
-type criteriaInput struct {
-	protos       []proto.Proto
-	srcPorts     []uint16
-	srcNets      []string
-	srcAddrPorts []string
-	srcIfaces    []string
-	dstPorts     []uint16
-	dstNets      []string
-	dstAddrPorts []string
-	dstIfaces    []string
-	states       []flow.State
-	dirs         []flow.Direction
-	meta         map[string]any
-	flowMeta     map[string]any
-	ipFlags      []packet.IPFlags
-	tcpFlags     []packet.TCPFlags
-	icmpTypes    []uint8
-	icmpCodes    []uint8
+	Name       string
+	Order      uint64
+	Action     Action
+	Match      Criteria
+	Not        Criteria
+	IPFragment *bool
+	Payload    string
 }
 
 // matchCriteria holds compiled match conditions for one polarity (either
@@ -168,34 +139,34 @@ type matchCriteria struct {
 	icmpCodes *byteSet[uint8]
 }
 
-func compileCriteria(in criteriaInput) (matchCriteria, error) {
+func compileCriteria(in Criteria) (matchCriteria, error) {
 	var (
 		c   matchCriteria
 		err error
 	)
-	c.protos = newByteSet(in.protos)
-	if c.src, err = buildEndpoint(in.srcPorts, in.srcNets, in.srcAddrPorts, in.srcIfaces); err != nil {
+	c.protos = newByteSet(in.Protos)
+	if c.src, err = buildEndpoint(in.SrcPorts, in.SrcNets, in.SrcAddrPorts, in.SrcIfaces); err != nil {
 		return matchCriteria{}, err
 	}
-	if c.dst, err = buildEndpoint(in.dstPorts, in.dstNets, in.dstAddrPorts, in.dstIfaces); err != nil {
+	if c.dst, err = buildEndpoint(in.DstPorts, in.DstNets, in.DstAddrPorts, in.DstIfaces); err != nil {
 		return matchCriteria{}, err
 	}
-	if c.states, err = buildBitmask("flow state", in.states, flow.StateClosed); err != nil {
+	if c.states, err = buildBitmask("flow state", in.States, flow.StateClosed); err != nil {
 		return matchCriteria{}, err
 	}
-	if c.dirs, err = buildBitmask("flow direction", in.dirs, flow.DirReverse); err != nil {
+	if c.dirs, err = buildBitmask("flow direction", in.Directions, flow.DirReverse); err != nil {
 		return matchCriteria{}, err
 	}
-	if c.meta, err = newMetaMatcher(in.meta); err != nil {
+	if c.meta, err = newMetaMatcher(in.Meta); err != nil {
 		return matchCriteria{}, err
 	}
-	if c.flowMeta, err = newMetaMatcher(in.flowMeta); err != nil {
+	if c.flowMeta, err = newMetaMatcher(in.FlowMeta); err != nil {
 		return matchCriteria{}, err
 	}
-	c.ipFlags = newFlagSet(in.ipFlags)
-	c.tcpFlags = newFlagSet(in.tcpFlags)
-	c.icmpTypes = newByteSet(in.icmpTypes)
-	c.icmpCodes = newByteSet(in.icmpCodes)
+	c.ipFlags = newFlagSet(in.IPFlags)
+	c.tcpFlags = newFlagSet(in.TCPFlags)
+	c.icmpTypes = newByteSet(in.ICMPTypes)
+	c.icmpCodes = newByteSet(in.ICMPCodes)
 	return c, nil
 }
 
@@ -313,46 +284,10 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 	}
 
 	var err error
-	if r.pos, err = compileCriteria(criteriaInput{
-		protos:       cfg.Protos,
-		srcPorts:     cfg.SrcPorts,
-		srcNets:      cfg.SrcNets,
-		srcAddrPorts: cfg.SrcAddrPorts,
-		srcIfaces:    cfg.SrcIfaces,
-		dstPorts:     cfg.DstPorts,
-		dstNets:      cfg.DstNets,
-		dstAddrPorts: cfg.DstAddrPorts,
-		dstIfaces:    cfg.DstIfaces,
-		states:       cfg.States,
-		dirs:         cfg.Directions,
-		meta:         cfg.Meta,
-		flowMeta:     cfg.FlowMeta,
-		ipFlags:      cfg.IPFlags,
-		tcpFlags:     cfg.TCPFlags,
-		icmpTypes:    cfg.ICMPTypes,
-		icmpCodes:    cfg.ICMPCodes,
-	}); err != nil {
+	if r.pos, err = compileCriteria(cfg.Match); err != nil {
 		return nil, err
 	}
-	if r.neg, err = compileCriteria(criteriaInput{
-		protos:       cfg.NotProtos,
-		srcPorts:     cfg.NotSrcPorts,
-		srcNets:      cfg.NotSrcNets,
-		srcAddrPorts: cfg.NotSrcAddrPorts,
-		srcIfaces:    cfg.NotSrcIfaces,
-		dstPorts:     cfg.NotDstPorts,
-		dstNets:      cfg.NotDstNets,
-		dstAddrPorts: cfg.NotDstAddrPorts,
-		dstIfaces:    cfg.NotDstIfaces,
-		states:       cfg.NotStates,
-		dirs:         cfg.NotDirections,
-		meta:         cfg.NotMeta,
-		flowMeta:     cfg.NotFlowMeta,
-		ipFlags:      cfg.NotIPFlags,
-		tcpFlags:     cfg.NotTCPFlags,
-		icmpTypes:    cfg.NotICMPTypes,
-		icmpCodes:    cfg.NotICMPCodes,
-	}); err != nil {
+	if r.neg, err = compileCriteria(cfg.Not); err != nil {
 		return nil, err
 	}
 	return r, nil

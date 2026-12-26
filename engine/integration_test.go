@@ -34,7 +34,7 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 
 	dropRule, err := filter.NewRule(filter.RuleConfig{
 		Name:    "drop-secret",
-		Protos:  []proto.Proto{proto.UDP},
+		Match:   filter.Criteria{Protos: []proto.Proto{proto.UDP}},
 		Payload: "BLOCK",
 		Action:  filter.Drop,
 	})
@@ -226,7 +226,7 @@ func TestPktGenTCPAndUDPPipeline(t *testing.T) {
 
 	dropUDP, err := filter.NewRule(filter.RuleConfig{
 		Name:   "drop-udp",
-		Protos: []proto.Proto{proto.UDP},
+		Match:  filter.Criteria{Protos: []proto.Proto{proto.UDP}},
 		Action: filter.Drop,
 	})
 	if err != nil {
