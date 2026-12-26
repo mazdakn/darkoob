@@ -88,7 +88,7 @@ flt = transform.filter(
     ],
 )
 
-dispatch = fanout(
+dispatch = router(
     "http_router",
     routes = [
         route(to = api_up, name = "api", flow_meta = {"http.host": "api.local"}),

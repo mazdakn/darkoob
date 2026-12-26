@@ -43,7 +43,7 @@ type graphEdge struct {
 }
 
 func (e *scriptEnv) renderGraph(format string) string {
-	reach := e.reachable()
+	reach := e.reach
 
 	ids := make(map[string]string)
 	var nodes []struct {

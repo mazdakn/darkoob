@@ -80,12 +80,12 @@ Evaluates transforms strictly sequentially on a single goroutine and writes surv
 
 ### `fanout(name, ...)`
 
-Broadcasts cloned packets across multiple downstream endpoints via goroutines and bounded channels. (Also accepts `routes`/`default` as a backwards-compatible alias for [`router(...)`](#routername-).)
+Broadcasts cloned packets across multiple downstream endpoints via goroutines and bounded channels.
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
 | `name` | `string` (required) | — | Unique fanout identifier |
-| `branches` | `endpoint` or `list` | — | Broadcast mode: clones packet to every branch |
+| `branches` | `endpoint` or `list` (required) | — | Downstream endpoints receiving cloned packets |
 | `buffer_size` | `int` | `engine.default_buffer_size` | Per-branch channel capacity |
 | `backpressure` | `string` | `"block"` | `"block"` or `"drop_newest"` |
 

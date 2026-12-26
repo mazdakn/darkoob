@@ -31,15 +31,8 @@ const (
 	maxBuiltinBytes               = 256 * 1024
 )
 
-// ReadScriptFile opens path, verifies it is a regular file, and reads at most
-// maxBytes bytes.
-func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
+// ReadScript verifies f is a regular file and reads at most maxBytes bytes.
+func ReadScript(f *os.File, path string, maxBytes int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -55,6 +48,17 @@ func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("%q exceeds maximum script size (%d bytes)", path, maxBytes)
 	}
 	return data, nil
+}
+
+// ReadScriptFile opens path, verifies it is a regular file, and reads at most
+// maxBytes bytes.
+func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return ReadScript(f, path, maxBytes)
 }
 
 // ScriptConfig configures CompileScript.

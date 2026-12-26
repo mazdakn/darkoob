@@ -3,7 +3,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -132,7 +131,7 @@ type loadCacheEntry struct {
 
 type scriptEnv struct {
 	vars          map[string]string
-	loadDir       string
+	loadRoot      *os.Root
 	cache         map[string]*loadCacheEntry
 	logLevelVar   slog.LevelVar
 	runtimeLogger *slog.Logger
@@ -149,6 +148,7 @@ type scriptEnv struct {
 	ioDefs     map[string]*ioDef
 	fanOutDefs map[string]*fanOutDef
 	chainDefs  map[string]*chainDef
+	reach      reachableSet
 }
 
 type ioCaps struct {
@@ -217,7 +217,6 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 
 	env := &scriptEnv{
 		vars:       maps.Clone(cfg.Vars),
-		loadDir:    cfg.LoadDir,
 		cache:      make(map[string]*loadCacheEntry),
 		endpoints:  make(map[string]endpointKind),
 		txNames:    make(map[string]struct{}),
@@ -228,13 +227,25 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	env.logLevelVar.Set(slog.Level(math.MaxInt))
 	env.runtimeLogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &env.logLevelVar}))
 
-	if cfg.LoadDir != "" && filename != "" {
-		entryPath := filename
-		if !filepath.IsAbs(entryPath) {
-			entryPath = filepath.Join(cfg.LoadDir, entryPath)
+	if cfg.LoadDir != "" {
+		root, err := os.OpenRoot(cfg.LoadDir)
+		if err != nil {
+			return nil, fmt.Errorf("starlark %s: open config directory %q: %w", filename, cfg.LoadDir, err)
 		}
-		if resolved, err := evalSymlinksAllowMissing(filepath.Clean(entryPath)); err == nil {
-			env.cache[resolved] = nil
+		defer func() { _ = root.Close() }()
+		env.loadRoot = root
+
+		if filename != "" {
+			if baseAbs, err := filepath.Abs(cfg.LoadDir); err == nil {
+				entryPath := filename
+				if !filepath.IsAbs(entryPath) {
+					entryPath = filepath.Join(baseAbs, entryPath)
+				}
+				if rel, err := filepath.Rel(baseAbs, filepath.Clean(entryPath)); err == nil &&
+					rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					env.cache[filepath.ToSlash(rel)] = nil
+				}
+			}
 		}
 	}
 
@@ -287,165 +298,52 @@ func (e *scriptEnv) registerEndpoint(name string, kind endpointKind) error {
 }
 
 func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlark.StringDict, error) {
-	if e.loadDir == "" {
+	if e.loadRoot == nil {
 		return nil, fmt.Errorf("load(%q): module loading is disabled", modName)
 	}
-	target, err := e.resolveSandboxedPath(modName)
-	if err != nil {
-		return nil, fmt.Errorf("load(%q): %w", modName, err)
-	}
-
-	if entry, ok := e.cache[target]; ok {
+	key := filepath.ToSlash(filepath.Clean(filepath.FromSlash(modName)))
+	if entry, ok := e.cache[key]; ok {
 		if entry == nil {
 			return nil, fmt.Errorf("load(%q): cycle in load graph", modName)
 		}
 		return entry.globals, entry.err
 	}
 
-	e.cache[target] = nil
+	e.cache[key] = nil
 
-	data, err := dkstar.ReadScriptFile(target, dkstar.MaxScriptBytes)
+	data, err := e.readSandboxedFile(modName)
 	if err != nil {
-		e.cache[target] = &loadCacheEntry{err: err}
-		return nil, err
+		e.cache[key] = &loadCacheEntry{err: err}
+		return nil, fmt.Errorf("load(%q): %w", modName, err)
 	}
 
-	globals, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, target, data, e.predeclared())
-	e.cache[target] = &loadCacheEntry{globals: globals, err: err}
+	globals, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, modName, data, e.predeclared())
+	e.cache[key] = &loadCacheEntry{globals: globals, err: err}
 	return globals, err
 }
 
-func isPathWithinDir(dir, target string) bool {
-	rel, err := filepath.Rel(dir, target)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func evalSymlinksAllowMissing(path string) (string, error) {
-	var tail []string
-	cur := path
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return filepath.Clean(resolved), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("dangling symlink %q", cur)
-		}
-
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(path), nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
-}
-
-func (e *scriptEnv) resolveSandboxedPath(relPath string) (string, error) {
-	if e.loadDir == "" {
-		return "", fmt.Errorf("file path %q requires a config directory", relPath)
+func (e *scriptEnv) readSandboxedFile(relPath string) ([]byte, error) {
+	if e.loadRoot == nil {
+		return nil, fmt.Errorf("file path %q requires a config directory", relPath)
 	}
 	if relPath == "" {
-		return "", fmt.Errorf("file path must not be empty")
+		return nil, fmt.Errorf("file path must not be empty")
 	}
 	if filepath.IsAbs(relPath) {
-		return "", fmt.Errorf("absolute paths are not allowed: %q", relPath)
+		return nil, fmt.Errorf("absolute paths are not allowed: %q", relPath)
 	}
-	baseDir, err := filepath.Abs(e.loadDir)
+	f, err := e.loadRoot.Open(filepath.Clean(filepath.FromSlash(relPath)))
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("path %q: %w", relPath, err)
 	}
-	target := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
-	if !isPathWithinDir(baseDir, target) {
-		return "", fmt.Errorf("path %q escapes config directory", relPath)
-	}
-
-	realBase, err := evalSymlinksAllowMissing(baseDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve config directory: %w", err)
-	}
-	realTarget, err := evalSymlinksAllowMissing(target)
-	if err != nil {
-		return "", fmt.Errorf("path %q: %w", relPath, err)
-	}
-	if !isPathWithinDir(realBase, realTarget) {
-		return "", fmt.Errorf("path %q escapes config directory", relPath)
-	}
-	return realTarget, nil
+	defer func() { _ = f.Close() }()
+	return dkstar.ReadScript(f, relPath, dkstar.MaxScriptBytes)
 }
 
 type reachableSet struct {
 	io      map[string]bool
 	fanOuts map[string]bool
 	chains  map[string]bool
-}
-
-func (e *scriptEnv) reachable() reachableSet {
-	r := reachableSet{
-		io:      make(map[string]bool),
-		fanOuts: make(map[string]bool),
-		chains:  make(map[string]bool),
-	}
-
-	var visitEndpoint func(ep *endpointHandle)
-	var visitChain func(name string)
-	var visitFanOut func(name string)
-
-	visitEndpoint = func(ep *endpointHandle) {
-		if ep == nil {
-			return
-		}
-		switch ep.kind {
-		case kindIO:
-			r.io[ep.module] = true
-		case kindFanOut:
-			visitFanOut(ep.module)
-		case kindChain:
-			visitChain(ep.module)
-		}
-	}
-
-	visitChain = func(name string) {
-		if r.chains[name] {
-			return
-		}
-		ch, ok := e.chainDefs[name]
-		if !ok || !ch.enabled {
-			return
-		}
-		r.chains[name] = true
-		for _, from := range ch.from {
-			r.io[from.module] = true
-		}
-		visitEndpoint(ch.to)
-	}
-
-	visitFanOut = func(name string) {
-		if r.fanOuts[name] {
-			return
-		}
-		fo, ok := e.fanOutDefs[name]
-		if !ok {
-			return
-		}
-		r.fanOuts[name] = true
-		_ = fo.forEachTarget(func(ep *endpointHandle) error {
-			visitEndpoint(ep)
-			return nil
-		})
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(e.chainDefs)) {
-		ch := e.chainDefs[name]
-		if ch.enabled && len(ch.from) > 0 {
-			visitChain(name)
-		}
-	}
-	return r
 }
 
 func (e *scriptEnv) validateInputEndpoint(ep *endpointHandle) error {
@@ -531,11 +429,20 @@ func (e *scriptEnv) validate() error {
 		return fmt.Errorf("pipeline has no enabled chains with bound inputs")
 	}
 
+	reach := reachableSet{
+		io:      make(map[string]bool),
+		fanOuts: make(map[string]bool),
+		chains:  make(map[string]bool),
+	}
 	visiting := make(map[string]bool)
 	visited := make(map[string]bool)
 	var checkEndpoint func(ep *endpointHandle) error
 	checkEndpoint = func(ep *endpointHandle) error {
-		if ep == nil || ep.kind == kindIO {
+		if ep == nil {
+			return nil
+		}
+		if ep.kind == kindIO {
+			reach.io[ep.module] = true
 			return nil
 		}
 		key := string(ep.kind) + ":" + ep.module
@@ -554,6 +461,10 @@ func (e *scriptEnv) validate() error {
 			if ch == nil || !ch.enabled {
 				return nil
 			}
+			reach.chains[ep.module] = true
+			for _, from := range ch.from {
+				reach.io[from.module] = true
+			}
 			if ch.to != nil {
 				if err := e.validateOutputEndpoint(ch.to); err != nil {
 					return fmt.Errorf("chain %q: output %q: %w", ep.module, ch.to.String(), err)
@@ -567,6 +478,7 @@ func (e *scriptEnv) validate() error {
 			if fo == nil {
 				return nil
 			}
+			reach.fanOuts[ep.module] = true
 			for i, br := range fo.branches {
 				if err := e.validateOutputEndpoint(br); err != nil {
 					return fmt.Errorf("fanout %q branch[%d] %q: %w", ep.module, i, br.String(), err)
@@ -574,12 +486,12 @@ func (e *scriptEnv) validate() error {
 			}
 			for i, rt := range fo.routes {
 				if err := e.validateOutputEndpoint(rt.target); err != nil {
-					return fmt.Errorf("fanout %q route[%d] %q: %w", ep.module, i, rt.target.String(), err)
+					return fmt.Errorf("router %q route[%d] %q: %w", ep.module, i, rt.target.String(), err)
 				}
 			}
 			if fo.defaultTo != nil {
 				if err := e.validateOutputEndpoint(fo.defaultTo); err != nil {
-					return fmt.Errorf("fanout %q default %q: %w", ep.module, fo.defaultTo.String(), err)
+					return fmt.Errorf("router %q default %q: %w", ep.module, fo.defaultTo.String(), err)
 				}
 			}
 			if err := fo.forEachTarget(checkEndpoint); err != nil {
@@ -599,6 +511,7 @@ func (e *scriptEnv) validate() error {
 			}
 		}
 	}
+	e.reach = reach
 	return nil
 }
 
@@ -648,7 +561,7 @@ func (e *scriptEnv) build() (*Result, error) {
 }
 
 func (b *buildState) run() (*Result, error) {
-	reach := b.env.reachable()
+	reach := b.env.reach
 
 	if b.env.flowsEnabled && b.env.flowCfg != nil {
 		c := *b.env.flowCfg

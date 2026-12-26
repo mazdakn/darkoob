@@ -135,7 +135,7 @@ edge = io.udp_server("edge", listen = "127.0.0.1:0")
 up_a = io.udp_client("up_a", remote = %q, bidirectional = True)
 up_b = io.udp_client("up_b", remote = %q, bidirectional = True)
 
-dispatch = fanout(
+dispatch = router(
     "dispatch",
     routes = [
         route(to = up_a, name = "alpha", payload = "^alpha:"),
@@ -692,7 +692,7 @@ chain("c", input = srv, transforms = [tx])
 	cfgDir := t.TempDir()
 	insideFile := filepath.Join(cfgDir, "real.star")
 	_ = os.WriteFile(insideFile, []byte("def transform(pkt): return CONTINUE\n"), 0o600)
-	_ = os.Symlink(insideFile, filepath.Join(cfgDir, "alias.star"))
+	_ = os.Symlink("real.star", filepath.Join(cfgDir, "alias.star"))
 	_ = os.Symlink(outsideFile, filepath.Join(cfgDir, "evil_link.star"))
 	_ = os.Symlink(filepath.Join(outsideDir, "missing.star"), filepath.Join(cfgDir, "dangling.star"))
 
@@ -749,14 +749,14 @@ chain("c", input = srv, transforms = [tx])
 		t.Fatalf("expected code/file conflict error, got: %v", err)
 	}
 
-	// Positional code, None defaults, empty routes with broadcast branches,
-	// route(name=None), and hasattr(chain, "reply") == False all succeed.
+	// Positional code, None defaults, router with route(name=None), and
+	// hasattr(chain, "reply") == False all succeed.
 	if err := config.Validate("ergonomics.star", `
 srv = io.udp_server("edge", listen = "127.0.0.1:0")
 up  = io.udp_client("up", remote = "127.0.0.1:9000", bidirectional = True)
 tx  = transform.starlark("tx", "def transform(pkt): return CONTINUE")
-fo1 = fanout("fo1", branches = [up], routes = [], buffer_size = None)
-fo2 = fanout("fo2", routes = [route(up, name = None, proto = "udp")], buffer_size = None)
+fo1 = fanout("fo1", branches = [up], buffer_size = None)
+rt1 = router("rt1", routes = [route(up, name = None, proto = "udp")])
 c   = chain("main", input = srv, transforms = [tx], output = fo1, buffer_size = None)
 if hasattr(c, "reply") or getattr(c, "reply", None) != None:
     fail("non-io endpoint should not report reply attribute")
@@ -876,7 +876,7 @@ flt = transform.filter(
     ],
 )
 
-dispatch = fanout(
+dispatch = router(
     "dispatch",
     routes = [
         route(to = vip, name = "vip", flow_meta = {"tier": "vip"}),
@@ -1176,7 +1176,7 @@ api  = io.tcp_client("api", remote = %q, bidirectional = True)
 web  = io.tcp_client("web", remote = %q, bidirectional = True)
 l7   = transform.inspect("l7", protocols = ["http"], tag_flow = True)
 
-dispatch = fanout(
+dispatch = router(
     "http_router",
     routes = [
         route(to = api, name = "api", flow_meta = {"http.host": "api.local"}),
@@ -1317,7 +1317,7 @@ flt = transform.filter(
     ],
 )
 
-router = fanout(
+disp = router(
     "r",
     routes = [
         route(to = out1, name = "synack", proto = "tcp", tcp_flags = "syn,ack", not_ip_flags = "mf"),
@@ -1325,7 +1325,7 @@ router = fanout(
     default = out2,
 )
 
-chain("main", input = src, transforms = [flt], output = router)
+chain("main", input = src, transforms = [flt], output = disp)
 `
 	if err := config.Validate("headers.star", valid, config.LoadConfig{}); err != nil {
 		t.Fatalf("Validate(headers.star): %v", err)
@@ -1435,7 +1435,7 @@ edge = io.udp_server("edge", listen = "127.0.0.1:0")
 up_a = io.udp_client("up_a", remote = "127.0.0.1:9001", bidirectional = True)
 up_b = io.udp_client("up_b", remote = "127.0.0.1:9002", bidirectional = True)
 tap  = io.pcap("tap", path = "/tmp/tap.pcap")
-fwd  = fanout(
+fwd  = router(
     "dispatch",
     routes = [
         route(to = up_a, name = "r1", payload = "^a"),

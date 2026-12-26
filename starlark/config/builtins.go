@@ -175,15 +175,22 @@ type scriptSpec struct {
 	maxSteps uint64
 }
 
-func (e *scriptEnv) resolveScriptFile(sc *scriptSpec) error {
+func (e *scriptEnv) loadScriptSpec(sc *scriptSpec) error {
 	if sc.file == "" {
 		return nil
 	}
-	resolved, err := e.resolveSandboxedPath(sc.file)
+	if sc.code != "" {
+		return fmt.Errorf("specify either code or file, not both")
+	}
+	data, err := e.readSandboxedFile(sc.file)
 	if err != nil {
 		return err
 	}
-	sc.file = resolved
+	if len(data) == 0 {
+		return fmt.Errorf("file %q must not be empty", sc.file)
+	}
+	sc.code = string(data)
+	sc.file = ""
 	return nil
 }
 
@@ -278,7 +285,7 @@ func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]scriptSpec, error) {
 					return sc, fmt.Errorf("%s: %w", k, err)
 				}
 			}
-			return sc, e.resolveScriptFile(&sc)
+			return sc, e.loadScriptSpec(&sc)
 		default:
 			return scriptSpec{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
 		}
@@ -580,7 +587,7 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 	); err != nil {
 		return nil, err
 	}
-	if err := e.resolveScriptFile(&sc); err != nil {
+	if err := e.loadScriptSpec(&sc); err != nil {
 		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
 	tx, err := dkstar.NewTransformer(dkstar.Options{
@@ -721,13 +728,14 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 	var backpressure string
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
+		"branches", optList(&def.branches, true, "endpoint or list of endpoints", unpackEndpoint),
 		"buffer_size?", optNonNegInt(&def.bufSize),
 		"backpressure?", &backpressure,
-		"branches?", optList(&def.branches, true, "endpoint or list of endpoints", unpackEndpoint),
-		"routes?", optOpaqueList(&def.routes, "route"),
-		"default?", optParse(&def.defaultTo, unpackEndpoint),
 	); err != nil {
 		return nil, err
+	}
+	if len(def.branches) == 0 {
+		return nil, fmt.Errorf("fanout %q: at least one branch is required", def.name)
 	}
 	switch strings.ToLower(backpressure) {
 	case "", "block":
@@ -736,14 +744,6 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 		def.backpressure = engine.BackpressureDropNewest
 	default:
 		return nil, fmt.Errorf("fanout %q: unknown backpressure %q (supported: block, drop_newest)", def.name, backpressure)
-	}
-	hasBranches := len(def.branches) > 0
-	hasRouting := len(def.routes) > 0 || def.defaultTo != nil
-	if hasBranches && hasRouting {
-		return nil, fmt.Errorf("fanout %q: specify either branches or routes/default, not both", def.name)
-	}
-	if !hasBranches && !hasRouting {
-		return nil, fmt.Errorf("fanout %q: requires branches or routes/default", def.name)
 	}
 	if err := e.registerEndpoint(def.name, kindFanOut); err != nil {
 		return nil, err

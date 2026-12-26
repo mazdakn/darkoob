@@ -8,6 +8,23 @@ import (
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
+func hasFlagBuiltin[T ~uint8](name string, cur T, parse func(string) (T, error)) *starlark.Builtin {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var expr string
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "flag", &expr); err != nil {
+			return nil, err
+		}
+		want, err := parse(expr)
+		if err != nil {
+			return nil, err
+		}
+		if want == 0 {
+			return starlark.Bool(cur == 0), nil
+		}
+		return starlark.Bool(cur&want == want), nil
+	})
+}
+
 type ipHeaderView struct {
 	hdr *packet.IPHeader
 }
@@ -58,20 +75,7 @@ func (v *ipHeaderView) Attr(name string) (starlark.Value, error) {
 	case "flow_label":
 		return starlark.MakeUint64(uint64(h.FlowLabel)), nil
 	case "has_flag":
-		return starlark.NewBuiltin("ip_header.has_flag", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var expr string
-			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "flag", &expr); err != nil {
-				return nil, err
-			}
-			want, err := packet.ParseIPFlags(expr)
-			if err != nil {
-				return nil, err
-			}
-			if want == 0 {
-				return starlark.Bool(h.Flags == 0), nil
-			}
-			return starlark.Bool(h.Flags.Has(want)), nil
-		}), nil
+		return hasFlagBuiltin("ip_header.has_flag", h.Flags, packet.ParseIPFlags), nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("ip_header has no attribute %q", name))
 	}
@@ -123,20 +127,7 @@ func (v *tcpHeaderView) Attr(name string) (starlark.Value, error) {
 	case "flags_str":
 		return starlark.String(h.Flags.String()), nil
 	case "has_flag":
-		return starlark.NewBuiltin("tcp_header.has_flag", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var expr string
-			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "flag", &expr); err != nil {
-				return nil, err
-			}
-			want, err := packet.ParseTCPFlags(expr)
-			if err != nil {
-				return nil, err
-			}
-			if want == 0 {
-				return starlark.Bool(h.Flags == 0), nil
-			}
-			return starlark.Bool(h.Flags.Has(want)), nil
-		}), nil
+		return hasFlagBuiltin("tcp_header.has_flag", h.Flags, packet.ParseTCPFlags), nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("tcp_header has no attribute %q", name))
 	}

@@ -1,9 +1,7 @@
 package tcp
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -285,43 +283,22 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
-	buf := make([]byte, c.readBuf)
-	for {
-		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(c.sessionTimeout))
-		n, err := sess.Value.conn.Read(buf)
-		if n > 0 {
-			sess.Touch()
-			pkt := &packet.Packet{
-				Src:     sess.Target,
-				Dst:     sess.Key,
-				Proto:   proto.TCP,
-				Payload: bytes.Clone(buf[:n]),
-				Size:    uint32(n),
-			}
-			if !c.sessions.EmitReply(sess, pkt) {
-				return
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-				return
-			}
+	readTCPStream(
+		sess,
+		c.readBuf,
+		c.sessionTimeout,
+		sess.Target,
+		sess.Key,
+		func(pkt *packet.Packet) bool {
+			return c.sessions.EmitReply(sess, pkt)
+		},
+		func(err error) {
 			select {
 			case <-sess.Closed():
-				return
 			case <-c.sessions.Done():
-				return
 			default:
+				c.logger.Debug("tcp client upstream read error", "module", c.name, "client", sess.Key, "err", err)
 			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				if sess.IdleFor() < c.sessionTimeout {
-					continue
-				}
-				return
-			}
-			c.logger.Debug("tcp client upstream read error", "module", c.name, "client", sess.Key, "err", err)
-			return
-		}
-	}
+		},
+	)
 }

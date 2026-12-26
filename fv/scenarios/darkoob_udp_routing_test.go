@@ -59,7 +59,7 @@ edge = io.udp_server("edge", listen = "172.30.30.254:9000")
 up_a = io.udp_client("up_a", remote = "172.30.30.21:9100", bidirectional = True)
 up_b = io.udp_client("up_b", remote = "172.30.30.22:9200", bidirectional = True)
 
-dispatch = fanout(
+dispatch = router(
     "dispatch",
     routes = [
         route(to = up_a, name = "alpha", payload = "^alpha:"),

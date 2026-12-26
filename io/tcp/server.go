@@ -213,43 +213,79 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 	}
 }
 
-func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
-	buf := make([]byte, s.readBuf)
+func readTCPStream(
+	sess *session.Session[*tcpConn],
+	bufSize int,
+	timeout time.Duration,
+	src, dst netip.AddrPort,
+	onChunk func(*packet.Packet) bool,
+	onErr func(error),
+) (eof bool) {
+	buf := make([]byte, bufSize)
 	for {
-		if ctx.Err() != nil {
-			s.conns.Remove(sess)
-			return
-		}
-		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
+		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(timeout))
 		n, err := sess.Value.conn.Read(buf)
 		if n > 0 {
 			sess.Touch()
 			pkt := &packet.Packet{
-				Src:     sess.Key,
-				Dst:     s.localAddr,
+				Src:     src,
+				Dst:     dst,
 				Proto:   proto.TCP,
 				Payload: bytes.Clone(buf[:n]),
 				Size:    uint32(n),
 			}
-			if emitErr := emit(ctx, pkt); emitErr != nil && ctx.Err() == nil {
-				s.logger.Error("tcp server emit error", "module", s.name, "client", sess.Key, "err", emitErr)
+			if !onChunk(pkt) {
+				return false
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				// Client half-closed its write side; keep the connection open
-				// for reverse-chain replies until idle timeout or close.
-				return
+				return true
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return false
 			}
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
-				if sess.IdleFor() < s.idleTimeout {
+				if sess.IdleFor() < timeout {
 					continue
 				}
+				return false
 			}
-			s.conns.Remove(sess)
-			return
+			if onErr != nil {
+				onErr(err)
+			}
+			return false
 		}
+	}
+}
+
+func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
+	if ctx.Err() != nil {
+		s.conns.Remove(sess)
+		return
+	}
+	eof := readTCPStream(
+		sess,
+		s.readBuf,
+		s.idleTimeout,
+		sess.Key,
+		s.localAddr,
+		func(pkt *packet.Packet) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			if emitErr := emit(ctx, pkt); emitErr != nil && ctx.Err() == nil {
+				s.logger.Error("tcp server emit error", "module", s.name, "client", sess.Key, "err", emitErr)
+			}
+			return ctx.Err() == nil
+		},
+		nil,
+	)
+	if !eof {
+		// On io.EOF (client half-close), keep the connection open for
+		// reverse-chain replies until idle timeout or close.
+		s.conns.Remove(sess)
 	}
 }
 
