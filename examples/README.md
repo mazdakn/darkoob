@@ -10,7 +10,7 @@ Ready-to-use pipeline configurations demonstrating darkoob's core modules and to
 | [`udp_proxy_tap.star`](udp_proxy_tap.star) | Bidirectional UDP proxy (`io.udp_server` ↔ `io.udp_client`), `transform.filter`, and broadcast `fanout` to `io.pcap` |
 | [`tcp_proxy_filter.star`](tcp_proxy_filter.star) | Bidirectional L4 TCP proxy (`io.tcp_server` ↔ `io.tcp_client`) with flow tracking and `transform.filter` |
 | [`tls_sni_router.star`](tls_sni_router.star) | L4 TCP TLS-SNI passthrough router (`transform.inspect` + `flow_meta` routing, no TLS termination) |
-| [`udp_router.star`](udp_router.star) | Payload-routed `fanout` (`routes` + `default`) across two backends with a `fan_in` reverse chain |
+| [`udp_router.star`](udp_router.star) | Payload-routed `router` (`routes` + `default`) across two backends with auto fan-in `reverse = True` |
 | [`flow_hooks_rewrite.star`](flow_hooks_rewrite.star) | `flows(on_create=..., on_established=...)` admission/metadata hooks + `transform.starlark` packet rewriting |
 | [`wireguard_firewall.star`](wireguard_firewall.star) | Pure-Go userspace WireGuard tunnel (`io.tun` ↔ `io.wireguard`) with inline ICMP drop filter and `.pcap` tap |
 | [`packet_capture.star`](packet_capture.star) | Linux L3 `io.afpacket` → `transform.filter` → `io.pcap` capture pipeline (no `tcpdump` or `libpcap`) |

@@ -4,7 +4,7 @@ Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`,
 
 ## Table of Contents
 
-- [Core Builtins](#core-builtins) (`var`, `vars`, `engine`, `flows`, `chain`, `fanout`, `route`, `rule`, `peer`)
+- [Core Builtins](#core-builtins) (`var`, `vars`, `engine`, `flows`, `chain`, `fanout`, `router`, `route`, `rule`, `peer`)
 - [I/O Modules (`io.*`)](#io-modules)
   - [`io.udp_server` / `io.udp_client`](#ioudp)
   - [`io.tcp_server` / `io.tcp_client`](#iotcp)
@@ -80,20 +80,28 @@ Evaluates transforms strictly sequentially on a single goroutine and writes surv
 
 ### `fanout(name, ...)`
 
-Connects a chain to multiple downstream endpoints across goroutines and bounded channels. Specify either `branches` (broadcast) **or** `routes`/`default` (content-based routing), not both.
+Broadcasts cloned packets across multiple downstream endpoints via goroutines and bounded channels. (Also accepts `routes`/`default` as a backwards-compatible alias for [`router(...)`](#routername-).)
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
 | `name` | `string` (required) | — | Unique fanout identifier |
 | `branches` | `endpoint` or `list` | — | Broadcast mode: clones packet to every branch |
-| `routes` | `list` of `route(...)` | — | Routed mode: first matching `route` receives the packet |
-| `default` | `endpoint` | — | Routed mode fallback when no `route` matches (otherwise drops) |
 | `buffer_size` | `int` | `engine.default_buffer_size` | Per-branch channel capacity |
 | `backpressure` | `string` | `"block"` | `"block"` or `"drop_newest"` |
 
+### `router(name, ...)`
+
+Synchronously dispatches each packet to the first matching `route(...)` (or `default` when none match; otherwise drops), without spawning extra goroutines or channels.
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | `string` (required) | — | Unique router identifier |
+| `routes` | `list` of `route(...)` | — | Ordered routes evaluated per packet |
+| `default` | `endpoint` | — | Fallback output when no `route` matches (otherwise drops) |
+
 ### `route(to, name=..., <matchers...>)`
 
-Matches packets inside a routed `fanout` using the same matcher kwargs as [`rule(...)`](#rule-criteria). `to` may be passed positionally or as a keyword argument. Examples: [`examples/udp_router.star`](../examples/udp_router.star), [`examples/tls_sni_router.star`](../examples/tls_sni_router.star).
+Matches packets inside a `router` using the same matcher kwargs as [`rule(...)`](#rule-criteria). `to` may be passed positionally or as a keyword argument. Examples: [`examples/udp_router.star`](../examples/udp_router.star), [`examples/tls_sni_router.star`](../examples/tls_sni_router.star).
 
 ### Ports
 

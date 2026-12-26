@@ -74,11 +74,10 @@ func (e *scriptEnv) renderGraph(format string) string {
 			return nodeID(kindIO, ep.String(), "io: "+ep.String())
 		case kindFanOut:
 			fo := e.fanOutDefs[ep.module]
-			mode := "broadcast"
 			if len(fo.branches) == 0 {
-				mode = "route"
+				return nodeID(kindFanOut, ep.module, "router: "+ep.module)
 			}
-			return nodeID(kindFanOut, ep.module, fmt.Sprintf("fanout: %s (%s)", ep.module, mode))
+			return nodeID(kindFanOut, ep.module, "fanout: "+ep.module)
 		case kindChain:
 			return nodeID(kindChain, ep.module, e.chainLabel(ep.module))
 		default:

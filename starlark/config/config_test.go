@@ -1013,7 +1013,7 @@ edge = io.udp_server("edge", listen = "127.0.0.1:0")
 up_a = io.udp_client("up_a", remote = "127.0.0.1:9101", bidirectional = True)
 up_b = io.udp_client("up_b", remote = "127.0.0.1:9102", bidirectional = True)
 flt  = transform.filter("ingress", rules = [rule(name = "ok", proto = "udp", action = "accept")])
-disp = fanout("disp", routes = [route(up_a, name = "alpha", payload = "^a")], default = up_b)
+disp = router("disp", routes = [route(up_a, name = "alpha", payload = "^a")], default = up_b)
 
 chain("forward", input = edge, transforms = [flt], output = disp)
 chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
@@ -1022,7 +1022,7 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 	if err != nil {
 		t.Fatalf("RenderGraph(mermaid): %v", err)
 	}
-	for _, want := range []string{"flowchart LR", "io: edge", "chain: forward [ingress]", "fanout: disp (route)", "alpha", "default", "fan-in"} {
+	for _, want := range []string{"flowchart LR", "io: edge", "chain: forward [ingress]", "router: disp", "alpha", "default", "fan-in"} {
 		if !strings.Contains(mmd, want) {
 			t.Errorf("mermaid graph missing %q:\n%s", want, mmd)
 		}
@@ -1032,10 +1032,18 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 	if err != nil {
 		t.Fatalf("RenderGraph(dot): %v", err)
 	}
-	for _, want := range []string{"digraph darkoob", "rankdir=LR", "chain: forward [ingress]", "fanout: disp (route)"} {
+	for _, want := range []string{"digraph darkoob", "rankdir=LR", "chain: forward [ingress]", "router: disp"} {
 		if !strings.Contains(dot, want) {
 			t.Errorf("dot graph missing %q:\n%s", want, dot)
 		}
+	}
+
+	if err := config.Validate("empty_router.star", `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+r = router("empty")
+chain("c", input = edge, output = r)
+`, config.LoadConfig{}); err == nil {
+		t.Fatal("expected error for router without routes or default")
 	}
 
 	if _, err := config.RenderGraph("g.star", script, config.LoadConfig{}, "svg"); err == nil {

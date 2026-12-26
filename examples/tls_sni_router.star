@@ -23,7 +23,7 @@ web_up = io.tcp_client("web_up", remote = var("web_remote", "127.0.0.1:9444"), b
 
 l7 = transform.inspect("l7", protocols = ["tls"], tag_flow = True)
 
-dispatch = fanout(
+dispatch = router(
     "sni_router",
     routes = [
         route(to = api_up, name = "api", flow_meta = {"tls.sni": var("api_sni", "api.example.com")}),

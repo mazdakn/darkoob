@@ -17,6 +17,53 @@ type CaptureMeta struct {
 	OrigLen     uint32
 }
 
+type flagEntry[T ~uint8] struct {
+	bit  T
+	name string
+}
+
+func formatFlags[T ~uint8](v T, table []flagEntry[T]) string {
+	if v == 0 {
+		return ""
+	}
+	var parts []string
+	for _, e := range table {
+		if v&e.bit != 0 {
+			parts = append(parts, e.name)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseFlags[T ~uint8](kind, supported, s string, table []flagEntry[T]) (T, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return 0, fmt.Errorf("%s flags must not be empty (supported: %s)", kind, supported)
+	}
+	if strings.EqualFold(trimmed, "none") {
+		return 0, nil
+	}
+	var out T
+	for part := range strings.SplitSeq(trimmed, ",") {
+		tok := strings.TrimSpace(part)
+		if strings.EqualFold(tok, "none") {
+			return 0, fmt.Errorf("%s flags %q: \"none\" cannot be combined with other flags", kind, s)
+		}
+		matched := false
+		for _, e := range table {
+			if strings.EqualFold(tok, e.name) {
+				out |= e.bit
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return 0, fmt.Errorf("unknown %s flag %q (supported: %s)", kind, strings.ToLower(tok), supported)
+		}
+	}
+	return out, nil
+}
+
 // IPFlags represents IP header flags (IPv4 header flags and IPv6 Fragment M flag).
 type IPFlags uint8
 
@@ -29,62 +76,26 @@ const (
 	IPFlagMF
 )
 
-// Has reports whether all flag bits in flag are set in f.
-func (f IPFlags) Has(flag IPFlags) bool {
-	return f&flag == flag
+var ipFlagTable = []flagEntry[IPFlags]{
+	{IPFlagDF, "DF"},
+	{IPFlagMF, "MF"},
+	{IPFlagEvil, "EVIL"},
 }
 
+// Has reports whether all flag bits in flag are set in f.
+func (f IPFlags) Has(flag IPFlags) bool { return f&flag == flag }
+
 // HasAny reports whether any flag bit in flag is set in f.
-func (f IPFlags) HasAny(flag IPFlags) bool {
-	return f&flag != 0
-}
+func (f IPFlags) HasAny(flag IPFlags) bool { return f&flag != 0 }
 
 // String returns a canonical comma-separated list of set IP flags (e.g. "DF,MF"),
 // or "" when no flags are set.
-func (f IPFlags) String() string {
-	if f == 0 {
-		return ""
-	}
-	var parts []string
-	if f&IPFlagDF != 0 {
-		parts = append(parts, "DF")
-	}
-	if f&IPFlagMF != 0 {
-		parts = append(parts, "MF")
-	}
-	if f&IPFlagEvil != 0 {
-		parts = append(parts, "EVIL")
-	}
-	return strings.Join(parts, ",")
-}
+func (f IPFlags) String() string { return formatFlags(f, ipFlagTable) }
 
 // ParseIPFlags parses a comma-separated IP flag expression (case-insensitive:
 // "df", "mf", "evil", or "none") into an IPFlags bitmask.
 func ParseIPFlags(s string) (IPFlags, error) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return 0, fmt.Errorf("ip flags must not be empty (supported: df, mf, evil, none)")
-	}
-	if strings.EqualFold(trimmed, "none") {
-		return 0, nil
-	}
-	var out IPFlags
-	for part := range strings.SplitSeq(trimmed, ",") {
-		tok := strings.ToLower(strings.TrimSpace(part))
-		switch tok {
-		case "df":
-			out |= IPFlagDF
-		case "mf":
-			out |= IPFlagMF
-		case "evil":
-			out |= IPFlagEvil
-		case "none":
-			return 0, fmt.Errorf("ip flags %q: \"none\" cannot be combined with other flags", s)
-		default:
-			return 0, fmt.Errorf("unknown ip flag %q (supported: df, mf, evil, none)", tok)
-		}
-	}
-	return out, nil
+	return parseFlags("ip", "df, mf, evil, none", s, ipFlagTable)
 }
 
 // IPHeader holds decoded L3 IPv4 or IPv6 header fields.
@@ -120,88 +131,32 @@ const (
 	TCPFlagCWR                      // 0x80
 )
 
-// Has reports whether all flag bits in flag are set in f.
-func (f TCPFlags) Has(flag TCPFlags) bool {
-	return f&flag == flag
+var tcpFlagTable = []flagEntry[TCPFlags]{
+	{TCPFlagSYN, "SYN"},
+	{TCPFlagACK, "ACK"},
+	{TCPFlagFIN, "FIN"},
+	{TCPFlagRST, "RST"},
+	{TCPFlagPSH, "PSH"},
+	{TCPFlagURG, "URG"},
+	{TCPFlagECE, "ECE"},
+	{TCPFlagCWR, "CWR"},
 }
 
+// Has reports whether all flag bits in flag are set in f.
+func (f TCPFlags) Has(flag TCPFlags) bool { return f&flag == flag }
+
 // HasAny reports whether any flag bit in flag is set in f.
-func (f TCPFlags) HasAny(flag TCPFlags) bool {
-	return f&flag != 0
-}
+func (f TCPFlags) HasAny(flag TCPFlags) bool { return f&flag != 0 }
 
 // String returns a canonical comma-separated list of set TCP flags (e.g.
 // "SYN,ACK"), or "" when no flags are set.
-func (f TCPFlags) String() string {
-	if f == 0 {
-		return ""
-	}
-	var parts []string
-	if f&TCPFlagSYN != 0 {
-		parts = append(parts, "SYN")
-	}
-	if f&TCPFlagACK != 0 {
-		parts = append(parts, "ACK")
-	}
-	if f&TCPFlagFIN != 0 {
-		parts = append(parts, "FIN")
-	}
-	if f&TCPFlagRST != 0 {
-		parts = append(parts, "RST")
-	}
-	if f&TCPFlagPSH != 0 {
-		parts = append(parts, "PSH")
-	}
-	if f&TCPFlagURG != 0 {
-		parts = append(parts, "URG")
-	}
-	if f&TCPFlagECE != 0 {
-		parts = append(parts, "ECE")
-	}
-	if f&TCPFlagCWR != 0 {
-		parts = append(parts, "CWR")
-	}
-	return strings.Join(parts, ",")
-}
+func (f TCPFlags) String() string { return formatFlags(f, tcpFlagTable) }
 
 // ParseTCPFlags parses a comma-separated TCP flag expression (case-insensitive:
 // "fin", "syn", "rst", "psh", "ack", "urg", "ece", "cwr", or "none") into a
 // TCPFlags bitmask.
 func ParseTCPFlags(s string) (TCPFlags, error) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return 0, fmt.Errorf("tcp flags must not be empty (supported: fin, syn, rst, psh, ack, urg, ece, cwr, none)")
-	}
-	if strings.EqualFold(trimmed, "none") {
-		return 0, nil
-	}
-	var out TCPFlags
-	for part := range strings.SplitSeq(trimmed, ",") {
-		tok := strings.ToLower(strings.TrimSpace(part))
-		switch tok {
-		case "fin":
-			out |= TCPFlagFIN
-		case "syn":
-			out |= TCPFlagSYN
-		case "rst":
-			out |= TCPFlagRST
-		case "psh":
-			out |= TCPFlagPSH
-		case "ack":
-			out |= TCPFlagACK
-		case "urg":
-			out |= TCPFlagURG
-		case "ece":
-			out |= TCPFlagECE
-		case "cwr":
-			out |= TCPFlagCWR
-		case "none":
-			return 0, fmt.Errorf("tcp flags %q: \"none\" cannot be combined with other flags", s)
-		default:
-			return 0, fmt.Errorf("unknown tcp flag %q (supported: fin, syn, rst, psh, ack, urg, ece, cwr, none)", tok)
-		}
-	}
-	return out, nil
+	return parseFlags("tcp", "fin, syn, rst, psh, ack, urg, ece, cwr, none", s, tcpFlagTable)
 }
 
 // TCPHeader holds decoded L4 TCP header fields.

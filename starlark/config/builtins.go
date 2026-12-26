@@ -72,6 +72,7 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 		"rule":      starlark.NewBuiltin("rule", builtinRule),
 		"peer":      starlark.NewBuiltin("peer", builtinPeer),
 		"route":     starlark.NewBuiltin("route", builtinRoute),
+		"router":    starlark.NewBuiltin("router", e.builtinRouter),
 		"fanout":    starlark.NewBuiltin("fanout", e.builtinFanOut),
 		"chain":     starlark.NewBuiltin("chain", e.builtinChain),
 		"var":       starlark.NewBuiltin("var", e.builtinVar),
@@ -743,6 +744,25 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 	}
 	if !hasBranches && !hasRouting {
 		return nil, fmt.Errorf("fanout %q: requires branches or routes/default", def.name)
+	}
+	if err := e.registerEndpoint(def.name, kindFanOut); err != nil {
+		return nil, err
+	}
+	e.fanOutDefs[def.name] = &def
+	return &endpointHandle{module: def.name, kind: kindFanOut}, nil
+}
+
+func (e *scriptEnv) builtinRouter(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var def fanOutDef
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
+		"name", &def.name,
+		"routes?", optOpaqueList(&def.routes, "route"),
+		"default?", optParse(&def.defaultTo, unpackEndpoint),
+	); err != nil {
+		return nil, err
+	}
+	if len(def.routes) == 0 && def.defaultTo == nil {
+		return nil, fmt.Errorf("router %q: requires routes or default", def.name)
 	}
 	if err := e.registerEndpoint(def.name, kindFanOut); err != nil {
 		return nil, err
