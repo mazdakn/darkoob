@@ -74,9 +74,7 @@ func TestIPPortSet(t *testing.T) {
 	s, err := newIPPortSet([]string{
 		"10.0.0.1:80",
 		"[::ffff:10.0.0.2]:443",
-		"192.0.2.0/24,http",
-		"198.51.100.0/24,1000-1010",
-		"2001:db8::/32,53",
+		"[2001:db8::1]:53",
 	})
 	if err != nil {
 		t.Fatalf("newIPPortSet: %v", err)
@@ -86,19 +84,18 @@ func TestIPPortSet(t *testing.T) {
 		"10.0.0.1:80",
 		"[::ffff:10.0.0.1]:80",
 		"10.0.0.2:443",
-		"192.0.2.55:80",
-		"198.51.100.9:1000",
-		"198.51.100.9:1010",
 		"[2001:db8::1]:53",
 	} {
 		if !s.match(netip.MustParseAddrPort(raw)) {
 			t.Errorf("expected ipPortSet to match %q", raw)
 		}
 	}
+	if s.match(netip.AddrPort{}) {
+		t.Error("expected ipPortSet not to match invalid AddrPort")
+	}
 	for _, raw := range []string{
 		"10.0.0.1:81",
-		"192.0.2.55:443",
-		"198.51.100.9:1011",
+		"10.0.0.2:80",
 		"[2001:db8::1]:54",
 	} {
 		if s.match(netip.MustParseAddrPort(raw)) {
@@ -108,11 +105,9 @@ func TestIPPortSet(t *testing.T) {
 
 	for _, bad := range []string{
 		"invalid",
-		"10.0.0.1,80,90",
-		"badip,80",
-		"10.0.0.1,badport",
-		"10.0.0.1,200-100",
-		"10.0.0.1,70000",
+		"10.0.0.1",
+		"10.0.0.1:70000",
+		"192.0.2.0/24,http",
 	} {
 		if _, err := newIPPortSet([]string{bad}); err == nil {
 			t.Errorf("expected error for invalid ipPortSet member %q", bad)

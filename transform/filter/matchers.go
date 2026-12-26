@@ -7,8 +7,6 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/util"
@@ -171,137 +169,30 @@ func (s *ipSet) match(ip netip.Addr) bool {
 	return false
 }
 
-type portRange struct {
-	start, end uint16
-}
+// ipPortSet is an immutable set of exact ip:port endpoints.
+type ipPortSet map[netip.AddrPort]struct{}
 
-func (r portRange) contains(p uint16) bool {
-	return p >= r.start && p <= r.end
-}
-
-var wellKnownPorts = map[string]uint16{
-	"ftp":        21,
-	"ssh":        22,
-	"telnet":     23,
-	"smtp":       25,
-	"dns":        53,
-	"http":       80,
-	"pop3":       110,
-	"imap":       143,
-	"ldap":       389,
-	"https":      443,
-	"smb":        445,
-	"mysql":      3306,
-	"rdp":        3389,
-	"postgresql": 5432,
-	"redis":      6379,
-	"mongodb":    27017,
-}
-
-func parsePortRange(s string) (portRange, error) {
-	if startStr, endStr, ok := strings.Cut(s, "-"); ok && startStr != "" {
-		start, err := strconv.ParseUint(startStr, 10, 16)
-		if err != nil {
-			return portRange{}, fmt.Errorf("invalid port range start %q in %q", startStr, s)
-		}
-		end, err := strconv.ParseUint(endStr, 10, 16)
-		if err != nil {
-			return portRange{}, fmt.Errorf("invalid port range end %q in %q", endStr, s)
-		}
-		if end < start {
-			return portRange{}, fmt.Errorf("port range end %d must be >= start %d", end, start)
-		}
-		return portRange{start: uint16(start), end: uint16(end)}, nil
-	}
-	if n, ok := wellKnownPorts[strings.ToLower(s)]; ok {
-		return portRange{start: n, end: n}, nil
-	}
-	n, err := strconv.ParseUint(s, 10, 16)
-	if err != nil {
-		return portRange{}, fmt.Errorf("unknown port: %s", s)
-	}
-	return portRange{start: uint16(n), end: uint16(n)}, nil
-}
-
-type ipPortMember struct {
-	net   netip.Prefix
-	ports portRange
-}
-
-func (m ipPortMember) isExact() bool {
-	return m.net.IsSingleIP() && m.ports.start == m.ports.end
-}
-
-// ipPortSet is an immutable set of exact ip:port pairs and CIDR/port-range
-// members.
-type ipPortSet struct {
-	exact   map[netip.AddrPort]struct{}
-	members []ipPortMember
-}
-
-func newIPPortSet(entries []string) (*ipPortSet, error) {
+func newIPPortSet(entries []string) (ipPortSet, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	s := &ipPortSet{}
+	s := make(ipPortSet, len(entries))
 	for _, raw := range entries {
-		m, err := parseIPPortMember(raw)
+		ap, err := netip.ParseAddrPort(raw)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid addr:port %q: %w", raw, err)
 		}
-		if m.isExact() {
-			if s.exact == nil {
-				s.exact = make(map[netip.AddrPort]struct{})
-			}
-			s.exact[netip.AddrPortFrom(m.net.Addr(), m.ports.start)] = struct{}{}
-			continue
-		}
-		if !slices.Contains(s.members, m) {
-			s.members = append(s.members, m)
-		}
+		s[netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port())] = struct{}{}
 	}
 	return s, nil
 }
 
-func (s *ipPortSet) match(ap netip.AddrPort) bool {
-	ip := normalizeAddr(ap.Addr())
-	p := ap.Port()
-	if _, ok := s.exact[netip.AddrPortFrom(ip, p)]; ok {
-		return true
+func (s ipPortSet) match(ap netip.AddrPort) bool {
+	if !ap.IsValid() {
+		return false
 	}
-	for _, m := range s.members {
-		if m.net.Contains(ip) && m.ports.contains(p) {
-			return true
-		}
-	}
-	return false
-}
-
-func parseIPPortMember(v string) (ipPortMember, error) {
-	ipExpr, portExpr, ok := strings.Cut(v, ",")
-	if !ok {
-		if ap, err := netip.ParseAddrPort(v); err == nil {
-			addr := normalizeAddr(ap.Addr())
-			p := ap.Port()
-			return ipPortMember{
-				net:   netip.PrefixFrom(addr, addr.BitLen()),
-				ports: portRange{start: p, end: p},
-			}, nil
-		}
-		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
-	}
-	if strings.Contains(portExpr, ",") {
-		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
-	}
-	ipnet, err := parseCIDROrIP(strings.TrimSpace(ipExpr))
-	if err != nil {
-		return ipPortMember{}, fmt.Errorf("invalid ip in %q: %w", v, err)
-	}
-	pr, err := parsePortRange(strings.TrimSpace(portExpr))
-	if err != nil {
-		return ipPortMember{}, fmt.Errorf("invalid port in %q: %w", v, err)
-	}
-	return ipPortMember{net: ipnet, ports: pr}, nil
+	_, ok := s[netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port())]
+	return ok
 }
 
 type metaEntry struct {
