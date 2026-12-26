@@ -783,6 +783,47 @@ func TestValidateAllExamples(t *testing.T) {
 			}
 		})
 	}
+
+	varCases := []struct {
+		name string
+		file string
+		vars map[string]string
+	}{
+		{
+			name: "udp_proxy_filtered_oneway",
+			file: "udp_proxy.star",
+			vars: map[string]string{
+				"bidirectional": "false",
+				"drop_src":      "192.0.2.0/24, 198.51.100.1",
+				"drop_payload":  "forbidden",
+			},
+		},
+		{
+			name: "echo_udp",
+			file: "echo.star",
+			vars: map[string]string{"proto": "udp", "prefix": "re:"},
+		},
+		{
+			name: "cat_udp_file",
+			file: "cat.star",
+			vars: map[string]string{
+				"proto":       "udp",
+				"output":      "/tmp/out.txt",
+				"append":      "true",
+				"delimiter":   "\n",
+				"sync":        "true",
+				"max_packets": "5",
+			},
+		},
+	}
+	for _, tc := range varCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join("..", "..", "examples", tc.file)
+			if err := config.ValidateFile(p, config.LoadConfig{Vars: tc.vars}); err != nil {
+				t.Fatalf("ValidateFile(%s, %v): %v", tc.file, tc.vars, err)
+			}
+		})
+	}
 }
 
 func TestFlowMetaRoutingAndFiltering(t *testing.T) {

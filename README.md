@@ -113,16 +113,13 @@ docker run --rm -v "$PWD/examples:/examples:ro" darkoob validate /examples/udp_p
 ```sh
 make build
 ./bin/darkoob run --config pipeline.star
-./bin/darkoob proxy --listen 127.0.0.1:9000 --remote 127.0.0.1:9001 --bidirectional
+./bin/darkoob run examples/udp_proxy.star --var listen=127.0.0.1:9000 --var remote=127.0.0.1:9001
 ```
 
 Commands:
 - `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`, `--metrics-addr`; supports `SIGHUP` config reload)
 - `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
 - `darkoob graph` — render a Starlark pipeline topology as a Mermaid (`--format mermaid`) or Graphviz DOT (`--format dot`) diagram
-- `darkoob proxy` — run a quick UDP forwarding proxy with optional packet filtering
-- `darkoob echo` — run a TCP (or UDP with `-u/--udp`) server that echoes packets back to senders (`--listen`, `--udp`, `--prefix`)
-- `darkoob cat` — listen for TCP (or UDP with `-u/--udp`) packets and write payloads to stdout or a file (`--listen`, `--udp`, `--output`, `--append`, `--delimiter`, `--sync`, `--max-packets`)
 - `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel (`--socket`)
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
@@ -132,15 +129,6 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 - `--var` — config script variable in `key=value` form (repeatable)
 - `--metrics-addr` (`run` only) — HTTP address serving Prometheus `/metrics`, JSON `/debug/flows`, and `/healthz` (also configurable via `engine(metrics_addr = "127.0.0.1:9100")`)
 - `-f, --format` (`graph` only) — diagram output format (`mermaid` or `dot`, default `mermaid`)
-
-Flags (`darkoob proxy`):
-- `-l, --listen` — local UDP listen address (default `127.0.0.1:9000`)
-- `-r, --remote` — remote UDP destination address (required)
-- `-b, --bidirectional` — enable session-backed reverse chain for upstream replies (default `true`)
-- `--session-timeout` — idle timeout for bidirectional UDP sessions (default `60s`)
-- `--drop-src` — source IPs/CIDRs to drop (repeatable or comma-separated)
-- `--drop-payload` — regex patterns of payloads to drop (repeatable)
-- `--default-action` — default filter action (`accept` or `drop`, default `accept`)
 - `--log-level` — `debug`, `info`, `warn`, or `error` (persistent flag)
 
 ## Packages
@@ -164,7 +152,7 @@ Flags (`darkoob proxy`):
 | [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
 | [`io/udp`](docs/reference.md#ioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
 | [`io/wireguard`](docs/reference.md#iowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` / `InputPort("reply")` (in-memory virtual TUN + optional UAPI socket) |
-| `cmd/darkoob` | CLI binary (`run`, `proxy`, `echo`, `cat`, `wg`, `version`) |
+| `cmd/darkoob` | CLI binary (`run`, `validate`, `graph`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 
 ## Testing & Verification

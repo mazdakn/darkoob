@@ -223,7 +223,7 @@ Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Inpu
 
 ### `io/file`
 
-File and stdio `Output` sink writing raw `pkt.Payload` bytes (optionally delimited). Paths `"-"` and `"stdout"` write to stdout; `"stderr"` writes to stderr (use `"./stdout"` for a literal file).
+File and stdio `Output` sink writing raw `pkt.Payload` bytes (optionally delimited). Paths `"-"` and `"stdout"` write to stdout; `"stderr"` writes to stderr (use `"./stdout"` for a literal file). Example: [`examples/cat.star`](../examples/cat.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -309,7 +309,7 @@ Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and 
 
 ### `transform/echo`
 
-Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in place, optionally prepending `prefix` to `pkt.Payload`.
+Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in place, optionally prepending `prefix` to `pkt.Payload`. Example: [`examples/echo.star`](../examples/echo.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |

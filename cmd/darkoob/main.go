@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"maps"
-	"net/netip"
 	"os"
 	"os/signal"
 	"slices"
@@ -14,8 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/tcp"
-	"github.com/mazdakn/darkoob/io/udp"
 )
 
 var version = "dev"
@@ -52,72 +48,11 @@ func newRootCmd() *cobra.Command {
 		newRunCmd(&logLevel),
 		newValidateCmd(&logLevel),
 		newGraphCmd(&logLevel),
-		newProxyCmd(&logLevel),
-		newEchoCmd(&logLevel),
-		newCatCmd(&logLevel),
 		newWGCmd(),
 		newVersionCmd(),
 	)
 
 	return root
-}
-
-type listenerServer interface {
-	engine.Input
-	io.Closer
-	Addr() netip.AddrPort
-	ReplyOutput() engine.Output
-}
-
-func listenServer(listenAddr string, useUDP bool, logger *slog.Logger) (listenerServer, string, error) {
-	if useUDP {
-		srv, err := udp.NewServer(udp.ServerConfig{
-			Name:       "udp-in",
-			ListenAddr: listenAddr,
-			Logger:     logger,
-		})
-		if err != nil {
-			return nil, "", err
-		}
-		return srv, "udp", nil
-	}
-	srv, err := tcp.NewServer(tcp.ServerConfig{
-		Name:       "tcp-in",
-		ListenAddr: listenAddr,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return srv, "tcp", nil
-}
-
-type chainSpec struct {
-	name         string
-	input        engine.Input
-	transformers []engine.Transformer
-	output       engine.Output
-}
-
-func buildEngine(logger *slog.Logger, chains ...chainSpec) (*engine.Engine, error) {
-	eng := engine.New(engine.Config{Logger: logger})
-	for _, cs := range chains {
-		ch, err := engine.NewChain(engine.ChainConfig{
-			Name:         cs.name,
-			Transformers: cs.transformers,
-			Output:       cs.output,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := eng.AddChain(ch); err != nil {
-			return nil, err
-		}
-		if err := eng.Bind(cs.input, cs.name); err != nil {
-			return nil, err
-		}
-	}
-	return eng, nil
 }
 
 func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {
