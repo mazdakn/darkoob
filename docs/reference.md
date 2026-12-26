@@ -13,7 +13,6 @@ Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`,
   - [`io.wireguard`](#iowireguard)
   - [`io.pcap` / `io.pcap_reader`](#iopcap)
   - [`io.file`](#iofile)
-  - [`io.pktgen`](#iopktgen)
 - [Transform Modules (`transform.*`)](#transform-modules)
   - [`transform.filter`](#transformfilter)
   - [`transform.inspect`](#transforminspect)
@@ -247,23 +246,6 @@ File and stdio `Output` sink writing raw `pkt.Payload` bytes (optionally delimit
 | `delimiter` | `string` | `""` | Byte sequence appended after each payload |
 | `sync` | `bool` | `False` | Fsync regular files after each packet write |
 | `max_packets` | `int` | `0` | Cap total packets written (`0` = unlimited) |
-
-### `io/pktgen`
-
-Synthetic random TCP/UDP packet generator `Input` (also usable directly in Go tests via `Next()` / `Generate(n)`).
-
-| Argument | Type | Default | Description |
-| --- | --- | --- | --- |
-| `name` | `string` (required) | — | Module name |
-| `protos` | `string` or `list` | `["tcp", "udp"]` | Protocols (`"tcp"`, `"udp"`, or both) |
-| `src_cidr` / `dst_cidr` | `string` | `"10.0.0.0/8"` / `"198.51.100.0/24"` | IPv4 or IPv6 CIDR for generated `Src`/`Dst` IPs |
-| `src_port_min` / `src_port_max` | `int` | `1024` / `65535` | Inclusive source port range |
-| `dst_port_min` / `dst_port_max` | `int` | `1` / `65535` | Inclusive destination port range |
-| `min_payload` / `max_payload` | `int` | `16` / `256` | Payload byte length bounds (max `65535`) |
-| `ingress_iface` | `string` | `""` | Optional `pkt.IngressIface` tag |
-| `max_packets` | `int` | `0` | Stop cleanly after emitting `n` packets (`0` = unlimited) |
-| `interval` | `duration` | `"0s"` | Delay between emitted packets |
-| `seed` | `int` | random | Deterministic PRNG seed |
 
 ---
 

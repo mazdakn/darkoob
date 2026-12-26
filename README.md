@@ -4,7 +4,7 @@
 
 ## Architecture
 
-- **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/pktgen`, `io/udp` & `io/tcp` client reply ports).
+- **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udp` & `io/tcp` client reply ports).
 - **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `starlark`).
 - **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
@@ -146,7 +146,6 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | [`io/afpacket`](docs/reference.md#ioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
 | [`io/file`](docs/reference.md#iofile) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
-| [`io/pktgen`](docs/reference.md#iopktgen) | Synthetic random TCP/UDP packet generator `Input` (`io.pktgen`) and deterministic unit-test packet source |
 | [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` |
 | [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
 | [`io/udp`](docs/reference.md#ioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |

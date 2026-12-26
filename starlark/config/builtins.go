@@ -16,7 +16,6 @@ import (
 	"github.com/mazdakn/darkoob/io/afpacket"
 	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/pktgen"
 	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/io/tun"
 	"github.com/mazdakn/darkoob/io/udp"
@@ -48,7 +47,6 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"file":        starlark.NewBuiltin("io.file", e.builtinFile),
 			"pcap":        starlark.NewBuiltin("io.pcap", e.builtinPCAP),
 			"pcap_reader": starlark.NewBuiltin("io.pcap_reader", e.builtinPCAPReader),
-			"pktgen":      starlark.NewBuiltin("io.pktgen", e.builtinPktGen),
 			"tun":         starlark.NewBuiltin("io.tun", e.builtinTUN),
 			"wireguard":   starlark.NewBuiltin("io.wireguard", e.builtinWireGuard),
 		},
@@ -451,43 +449,6 @@ func unpackPCAPLinkType(v starlark.Value) (uint32, error) {
 	default:
 		return 0, fmt.Errorf("link_type must be a name or int, got %s", v.Type())
 	}
-}
-
-func (e *scriptEnv) builtinPktGen(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cfg pktgen.Config
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
-		"name", &cfg.Name,
-		"protos?", optList(&cfg.Protos, true, "protocol or list of protocols", func(v starlark.Value) (proto.Proto, error) {
-			return dkstar.UnpackProto("proto", v)
-		}),
-		"src_cidr?", &cfg.SrcCIDR,
-		"dst_cidr?", &cfg.DstCIDR,
-		"src_port_min?", optBounded(&cfg.SrcPortMin, 1, math.MaxUint16),
-		"src_port_max?", optBounded(&cfg.SrcPortMax, 1, math.MaxUint16),
-		"dst_port_min?", optBounded(&cfg.DstPortMin, 1, math.MaxUint16),
-		"dst_port_max?", optBounded(&cfg.DstPortMax, 1, math.MaxUint16),
-		"min_payload?", optNonNegInt(&cfg.MinPayload),
-		"max_payload?", optNonNegInt(&cfg.MaxPayload),
-		"ingress_iface?", &cfg.IngressIface,
-		"max_packets?", optNonNegInt(&cfg.MaxPackets),
-		"interval?", optDur(&cfg.Interval, true),
-		"seed?", optUnpacker(func(v starlark.Value) error {
-			n, err := dkstar.UnpackInt64("value", v)
-			if err != nil {
-				return err
-			}
-			cfg.Seed = n
-			cfg.HasSeed = true
-			return nil
-		}),
-	); err != nil {
-		return nil, err
-	}
-	return e.registerIO(fn, cfg.Name, cfg, inputCaps, func(b *buildState) (any, error) {
-		c := cfg
-		c.Logger = b.logger
-		return pktgen.New(c)
-	})
 }
 
 func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
