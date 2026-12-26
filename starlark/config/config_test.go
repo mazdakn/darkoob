@@ -225,8 +225,8 @@ edge = io.udp_server("edge", listen = "127.0.0.1:0", workers = 2)
 tx1  = transform.starlark("tx1", file = "pkt.star")
 tx2  = transform.echo("ec", prefix = PREFIX)
 
-# Disabled chain and unreachable file sink must never be instantiated.
-unused_sink = io.file("unused", path = var("unused_path"))
+# Disabled chain and unreachable pcap sink must never be instantiated.
+unused_sink = io.pcap("unused", path = var("unused_path"))
 chain("disabled", input = edge, output = unused_sink, enabled = False)
 
 chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
@@ -247,7 +247,7 @@ chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
 	defer func() { _ = res.Close() }()
 
 	if _, err := os.Stat(unusedFile); !os.IsNotExist(err) {
-		t.Fatalf("unreachable io.file should not have created %q", unusedFile)
+		t.Fatalf("unreachable io.pcap should not have created %q", unusedFile)
 	}
 
 	if err := res.Engine.Start(context.Background()); err != nil {
@@ -803,18 +803,6 @@ func TestValidateAllExamples(t *testing.T) {
 			file: "echo.star",
 			vars: map[string]string{"proto": "udp", "prefix": "re:"},
 		},
-		{
-			name: "cat_udp_file",
-			file: "cat.star",
-			vars: map[string]string{
-				"proto":       "udp",
-				"output":      "/tmp/out.txt",
-				"append":      "true",
-				"delimiter":   "\n",
-				"sync":        "true",
-				"max_packets": "5",
-			},
-		},
 	}
 	for _, tc := range varCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1242,8 +1230,8 @@ chain("c", input = edge, transforms = [l7])
 func TestDecodedHeaderRuleAndRouteDSL(t *testing.T) {
 	valid := `
 src = io.afpacket("cap", max_packets = 1)
-out1 = io.file("o1", path = "-")
-out2 = io.file("o2", path = "-")
+out1 = io.pcap("o1", path = "/tmp/o1.pcap")
+out2 = io.pcap("o2", path = "/tmp/o2.pcap")
 
 flt = transform.filter(
     "hdr_filter",

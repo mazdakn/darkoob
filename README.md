@@ -6,7 +6,7 @@
 
 - **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udp` & `io/tcp` client reply ports).
 - **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `starlark`).
-- **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/file`, `io/tun` reply port, `io/wireguard`).
+- **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/tun` reply port, `io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / Router / FanIn** (`engine.FanOut`, `engine.Router`, `engine.Engine.Bind`): broadcasts cloned packets across goroutines/channels (`FanOut`), synchronously routes packets to a single branch (`Router`), or multiplexes multiple inputs into a chain (`Bind`).
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
@@ -144,7 +144,6 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | [`transform/inspect`](docs/reference.md#transforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
 | [`transform/echo`](docs/reference.md#transformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
 | [`io/afpacket`](docs/reference.md#ioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
-| [`io/file`](docs/reference.md#iofile) | File and stdio (`stdout`/`stderr`) packet payload sink `Output` |
 | [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
 | [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` |
 | [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |

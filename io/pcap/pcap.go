@@ -17,11 +17,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/internal/sink"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -32,7 +33,19 @@ const (
 	globalHeaderSize         = 24
 	packetHeaderSize         = 16
 	defaultSnapLen    uint32 = 65535
+	defaultScratchCap        = 4096
 )
+
+type syncer interface {
+	Sync() error
+}
+
+var scratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, defaultScratchCap)
+		return &b
+	},
+}
 
 // Standard libpcap LINKTYPE / DLT values.
 const (
@@ -89,11 +102,21 @@ func (c Config) Validate() error {
 // Writer is a libpcap Output I/O module that writes darkoob Packets in standard
 // .pcap format (microsecond resolution, little-endian).
 type Writer struct {
-	name     string
-	path     string
-	snapLen  uint32
-	linkType uint32
-	sink     *sink.Sink
+	name       string
+	path       string
+	snapLen    uint32
+	linkType   uint32
+	syncWrites bool
+	maxPackets uint64
+
+	mu        sync.Mutex
+	w         io.Writer
+	syncFile  syncer
+	ownedFile *os.File
+	closed    atomic.Bool
+
+	packetsWritten atomic.Uint64
+	closeOnce      sync.Once
 }
 
 var (
@@ -101,6 +124,22 @@ var (
 	_ engine.StatusReporter = (*Writer)(nil)
 	_ io.Closer             = (*Writer)(nil)
 )
+
+func resolveSyncer(w io.Writer) syncer {
+	if f, ok := w.(*os.File); ok {
+		if f == os.Stdout || f == os.Stderr {
+			return nil
+		}
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
+			return f
+		}
+		return nil
+	}
+	if s, ok := w.(syncer); ok {
+		return s
+	}
+	return nil
+}
 
 // New creates a pcap Writer, opens the target file when Path is used, and
 // immediately writes the 24-byte libpcap global header.
@@ -133,7 +172,7 @@ func New(cfg Config) (*Writer, error) {
 		ownedFile = f
 	}
 
-	s := sink.New(fmt.Sprintf("pcap %q", cfg.Name), dst, ownedFile, cfg.Sync, cfg.MaxPackets)
+	syncFile := resolveSyncer(dst)
 
 	var hdr [globalHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:4], pcapMagicMicrosec)
@@ -143,19 +182,31 @@ func New(cfg Config) (*Writer, error) {
 	binary.LittleEndian.PutUint32(hdr[16:20], cfg.SnapLen)
 	binary.LittleEndian.PutUint32(hdr[20:24], cfg.LinkType)
 
-	if err := s.WriteHeader(hdr[:]); err != nil {
+	if _, err := dst.Write(hdr[:]); err != nil {
 		if ownedFile != nil {
 			_ = ownedFile.Close()
 		}
-		return nil, err
+		return nil, fmt.Errorf("pcap %q: write header: %w", cfg.Name, err)
+	}
+	if cfg.Sync && syncFile != nil {
+		if err := syncFile.Sync(); err != nil {
+			if ownedFile != nil {
+				_ = ownedFile.Close()
+			}
+			return nil, fmt.Errorf("pcap %q: sync header: %w", cfg.Name, err)
+		}
 	}
 
 	return &Writer{
-		name:     cfg.Name,
-		path:     cfg.Path,
-		snapLen:  cfg.SnapLen,
-		linkType: cfg.LinkType,
-		sink:     s,
+		name:       cfg.Name,
+		path:       cfg.Path,
+		snapLen:    cfg.SnapLen,
+		linkType:   cfg.LinkType,
+		syncWrites: cfg.Sync,
+		maxPackets: uint64(cfg.MaxPackets),
+		w:          dst,
+		syncFile:   syncFile,
+		ownedFile:  ownedFile,
 	}, nil
 }
 
@@ -193,51 +244,103 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("pcap %q: nil packet", w.name)
 	}
-	return w.sink.Write(ctx, func(dst []byte) ([]byte, error) {
-		raw, origLen, err := w.extractFrame(pkt)
-		if err != nil {
-			return nil, fmt.Errorf("pcap %q: %w", w.name, err)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+	}
+	if w.closed.Load() {
+		return fmt.Errorf("pcap %q: writer is closed", w.name)
+	}
+	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
+		return nil
+	}
 
-		inclLen := len(raw)
-		if uint64(inclLen) > uint64(w.snapLen) {
-			inclLen = int(w.snapLen)
-			raw = raw[:inclLen]
-		}
-		if uint64(origLen) < uint64(inclLen) {
-			origLen = uint32(inclLen)
-		}
+	raw, origLen, err := w.extractFrame(pkt)
+	if err != nil {
+		return fmt.Errorf("pcap %q: %w", w.name, err)
+	}
 
-		ts := extractTimestamp(pkt)
-		var tsSec, tsUsec uint32
-		if sec := ts.Unix(); sec > 0 {
-			if uint64(sec) > math.MaxUint32 {
-				tsSec = math.MaxUint32
-			} else {
-				tsSec = uint32(sec)
-			}
-			tsUsec = uint32(ts.Nanosecond() / 1000)
-		}
+	inclLen := len(raw)
+	if uint64(inclLen) > uint64(w.snapLen) {
+		inclLen = int(w.snapLen)
+		raw = raw[:inclLen]
+	}
+	if uint64(origLen) < uint64(inclLen) {
+		origLen = uint32(inclLen)
+	}
 
-		need := packetHeaderSize + inclLen
-		if cap(dst) < need {
-			dst = make([]byte, need)
+	ts := extractTimestamp(pkt)
+	var tsSec, tsUsec uint32
+	if sec := ts.Unix(); sec > 0 {
+		if uint64(sec) > math.MaxUint32 {
+			tsSec = math.MaxUint32
 		} else {
-			dst = dst[:need]
+			tsSec = uint32(sec)
 		}
-		binary.LittleEndian.PutUint32(dst[0:4], tsSec)
-		binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
-		binary.LittleEndian.PutUint32(dst[8:12], uint32(inclLen))
-		binary.LittleEndian.PutUint32(dst[12:16], origLen)
-		copy(dst[packetHeaderSize:], raw)
-		return dst, nil
-	})
+		tsUsec = uint32(ts.Nanosecond() / 1000)
+	}
+
+	bp := scratchPool.Get().(*[]byte)
+	defer scratchPool.Put(bp)
+
+	need := packetHeaderSize + inclLen
+	dst := (*bp)[:0]
+	if cap(dst) < need {
+		dst = make([]byte, need)
+		*bp = dst
+	} else {
+		dst = dst[:need]
+	}
+	binary.LittleEndian.PutUint32(dst[0:4], tsSec)
+	binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
+	binary.LittleEndian.PutUint32(dst[8:12], uint32(inclLen))
+	binary.LittleEndian.PutUint32(dst[12:16], origLen)
+	copy(dst[packetHeaderSize:], raw)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed.Load() {
+		return fmt.Errorf("pcap %q: writer is closed", w.name)
+	}
+	if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
+		return nil
+	}
+
+	if _, err := w.w.Write(dst); err != nil {
+		return fmt.Errorf("pcap %q: write: %w", w.name, err)
+	}
+	if w.syncWrites && w.syncFile != nil {
+		if err := w.syncFile.Sync(); err != nil {
+			return fmt.Errorf("pcap %q: sync: %w", w.name, err)
+		}
+	}
+
+	w.packetsWritten.Add(1)
+	return nil
 }
 
 // Close flushes and closes the underlying file (if opened via Path).
 // Safe to call multiple times.
 func (w *Writer) Close() error {
-	return w.sink.Close()
+	var closeErr error
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.closed.Store(true)
+		if w.ownedFile != nil {
+			if w.syncFile != nil {
+				if err := w.syncFile.Sync(); err != nil {
+					closeErr = err
+				}
+			}
+			if err := w.ownedFile.Close(); err != nil && closeErr == nil {
+				closeErr = err
+			}
+		}
+	})
+	return closeErr
 }
 
 func (w *Writer) extractFrame(pkt *packet.Packet) ([]byte, uint32, error) {

@@ -12,7 +12,6 @@ Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`,
   - [`io.tun`](#iotun)
   - [`io.wireguard`](#iowireguard)
   - [`io.pcap` / `io.pcap_reader`](#iopcap)
-  - [`io.file`](#iofile)
 - [Transform Modules (`transform.*`)](#transform-modules)
   - [`transform.filter`](#transformfilter)
   - [`transform.inspect`](#transforminspect)
@@ -233,19 +232,6 @@ Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Inpu
 | `path` | `string` (required) | — | Input `.pcap` file path |
 | `max_packets` | `int` | `0` | Stop after emitting `n` packets (`0` = unlimited) |
 | `realtime` | `bool` | `False` | Pace replay using inter-packet capture timestamps |
-
-### `io/file`
-
-File and stdio `Output` sink writing raw `pkt.Payload` bytes (optionally delimited). Paths `"-"` and `"stdout"` write to stdout; `"stderr"` writes to stderr (use `"./stdout"` for a literal file). Example: [`examples/cat.star`](../examples/cat.star).
-
-| Argument | Type | Default | Description |
-| --- | --- | --- | --- |
-| `name` | `string` (required) | — | Module name |
-| `path` | `string` | `"-"` | `"-"`, `"stdout"`, `"stderr"`, or file path |
-| `append` | `bool` | `False` | Append instead of truncating |
-| `delimiter` | `string` | `""` | Byte sequence appended after each payload |
-| `sync` | `bool` | `False` | Fsync regular files after each packet write |
-| `max_packets` | `int` | `0` | Cap total packets written (`0` = unlimited) |
 
 ---
 

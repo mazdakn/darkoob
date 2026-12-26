@@ -14,7 +14,6 @@ import (
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/io/afpacket"
-	"github.com/mazdakn/darkoob/io/file"
 	"github.com/mazdakn/darkoob/io/pcap"
 	"github.com/mazdakn/darkoob/io/tcp"
 	"github.com/mazdakn/darkoob/io/tun"
@@ -44,7 +43,6 @@ func (e *scriptEnv) predeclared() starlark.StringDict {
 			"tcp_server":  starlark.NewBuiltin("io.tcp_server", e.builtinTCPServer),
 			"tcp_client":  starlark.NewBuiltin("io.tcp_client", e.builtinTCPClient),
 			"afpacket":    starlark.NewBuiltin("io.afpacket", e.builtinAFPacket),
-			"file":        starlark.NewBuiltin("io.file", e.builtinFile),
 			"pcap":        starlark.NewBuiltin("io.pcap", e.builtinPCAP),
 			"pcap_reader": starlark.NewBuiltin("io.pcap_reader", e.builtinPCAPReader),
 			"tun":         starlark.NewBuiltin("io.tun", e.builtinTUN),
@@ -386,23 +384,6 @@ func (e *scriptEnv) builtinAFPacket(_ *starlark.Thread, fn *starlark.Builtin, ar
 		c := cfg
 		c.Logger = b.logger
 		return afpacket.New(c)
-	})
-}
-
-func (e *scriptEnv) builtinFile(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cfg file.Config
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
-		"name", &cfg.Name,
-		"path?", &cfg.Path,
-		"append?", &cfg.Append,
-		"delimiter?", optBytes(&cfg.Delimiter),
-		"sync?", &cfg.Sync,
-		"max_packets?", optNonNegInt(&cfg.MaxPackets),
-	); err != nil {
-		return nil, err
-	}
-	return e.registerIO(fn, cfg.Name, cfg, outputCaps, func(_ *buildState) (any, error) {
-		return file.New(cfg)
 	})
 }
 
