@@ -738,6 +738,7 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 
 func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	def := chainDef{enabled: true, trackFlows: true}
+	var reverseVal starlark.Value
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
 		"input?", optList(&def.from, true, "endpoint or list of endpoints", unpackEndpoint),
@@ -747,12 +748,186 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"buffer_size?", optNonNegInt(&def.fanInBufSize),
 		"enabled?", &def.enabled,
 		"track_flows?", &def.trackFlows,
+		"reverse?", &reverseVal,
 	); err != nil {
 		return nil, err
 	}
+
+	var revDef *chainDef
+	if reverseVal != nil && reverseVal != starlark.None {
+		var err error
+		revDef, err = e.unpackReverseChain(def, reverseVal)
+		if err != nil {
+			return nil, fmt.Errorf("chain %q: reverse: %w", def.name, err)
+		}
+	}
+
 	if err := e.registerEndpoint(def.name, kindChain); err != nil {
 		return nil, err
 	}
 	e.chainDefs[def.name] = &def
+
+	if revDef != nil {
+		if err := e.registerEndpoint(revDef.name, kindChain); err != nil {
+			delete(e.endpoints, def.name)
+			delete(e.chainDefs, def.name)
+			return nil, err
+		}
+		e.chainDefs[revDef.name] = revDef
+	}
 	return &endpointHandle{module: def.name, kind: kindChain}, nil
+}
+
+func (e *scriptEnv) unpackReverseChain(fwd chainDef, v starlark.Value) (*chainDef, error) {
+	rev := chainDef{
+		name:         fwd.name + "-reverse",
+		enabled:      fwd.enabled,
+		trackFlows:   fwd.trackFlows,
+		fanInBufSize: fwd.fanInBufSize,
+	}
+	hasExplicitInput := false
+
+	switch x := v.(type) {
+	case starlark.Bool:
+		if !bool(x) {
+			return nil, nil
+		}
+	case *transformHandle, *starlark.List, starlark.Tuple:
+		txs, err := unpackSequence(v, true, "transform or list of transforms", unpackTransform)
+		if err != nil {
+			return nil, err
+		}
+		rev.transforms = txs
+	case *starlark.Dict:
+		for _, kv := range x.Items() {
+			k, err := unpackString(kv[0])
+			if err != nil {
+				return nil, fmt.Errorf("dict keys: %w", err)
+			}
+			if kv[1] == starlark.None {
+				continue
+			}
+			switch k {
+			case "name":
+				err = optString(&rev.name).Unpack(kv[1])
+			case "input":
+				hasExplicitInput = true
+				err = optList(&rev.from, true, "endpoint or list of endpoints", unpackEndpoint).Unpack(kv[1])
+			case "transforms":
+				err = optList(&rev.transforms, true, "transform or list of transforms", unpackTransform).Unpack(kv[1])
+			case "output":
+				err = optEndpoint(&rev.to).Unpack(kv[1])
+			case "fan_in":
+				err = optBool(&rev.fanIn).Unpack(kv[1])
+			case "buffer_size":
+				err = optNonNegInt(&rev.fanInBufSize).Unpack(kv[1])
+			case "enabled":
+				err = optBool(&rev.enabled).Unpack(kv[1])
+			case "track_flows":
+				err = optBool(&rev.trackFlows).Unpack(kv[1])
+			default:
+				return nil, fmt.Errorf("unknown reverse key %q", k)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", k, err)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("expected bool, transform, list of transforms, or dict, got %s", v.Type())
+	}
+
+	if hasExplicitInput && len(rev.from) == 0 {
+		return nil, fmt.Errorf("input must not be empty")
+	}
+	if rev.enabled {
+		if len(rev.from) == 0 {
+			if fwd.to == nil {
+				return nil, fmt.Errorf("requires a forward output or explicit reverse input")
+			}
+			inferred := e.collectReplyInputs(fwd.to)
+			if len(inferred) == 0 {
+				return nil, fmt.Errorf("no reply input port found on output %q (enable bidirectional = True or set reverse input)", fwd.to.String())
+			}
+			rev.from = inferred
+		}
+		if rev.to == nil {
+			out, err := e.inferReplyOutput(fwd.from)
+			if err != nil {
+				return nil, err
+			}
+			rev.to = out
+		}
+	}
+	return &rev, nil
+}
+
+func (e *scriptEnv) collectReplyInputs(ep *endpointHandle) []*endpointHandle {
+	var out []*endpointHandle
+	seenIO := make(map[string]bool)
+	visitedChain := make(map[string]bool)
+	visitedFO := make(map[string]bool)
+
+	var visit func(h *endpointHandle)
+	visit = func(h *endpointHandle) {
+		if h == nil {
+			return
+		}
+		switch h.kind {
+		case kindIO:
+			if h.port != "" || seenIO[h.module] {
+				return
+			}
+			def, ok := e.ioDefs[h.module]
+			if ok && slices.Contains(def.caps.inputPorts, "reply") {
+				seenIO[h.module] = true
+				out = append(out, &endpointHandle{module: h.module, port: "reply", kind: kindIO})
+			}
+		case kindFanOut:
+			if visitedFO[h.module] {
+				return
+			}
+			visitedFO[h.module] = true
+			fo, ok := e.fanOutDefs[h.module]
+			if !ok {
+				return
+			}
+			for _, br := range fo.branches {
+				visit(br)
+			}
+			for _, rt := range fo.routes {
+				visit(rt.target)
+			}
+			visit(fo.defaultTo)
+		case kindChain:
+			if visitedChain[h.module] {
+				return
+			}
+			visitedChain[h.module] = true
+			ch, ok := e.chainDefs[h.module]
+			if !ok || !ch.enabled {
+				return
+			}
+			visit(ch.to)
+		}
+	}
+	visit(ep)
+	return out
+}
+
+func (e *scriptEnv) inferReplyOutput(from []*endpointHandle) (*endpointHandle, error) {
+	if len(from) == 0 {
+		return nil, fmt.Errorf("requires a forward input or explicit reverse output")
+	}
+	if len(from) > 1 {
+		return nil, fmt.Errorf("cannot infer reply output from multiple forward inputs (set reverse output explicitly)")
+	}
+	in := from[0]
+	if in.kind != kindIO || in.port != "" {
+		return nil, fmt.Errorf("cannot infer reply output from %q (set reverse output explicitly)", in.String())
+	}
+	def, ok := e.ioDefs[in.module]
+	if !ok || !slices.Contains(def.caps.outputPorts, "reply") {
+		return nil, fmt.Errorf("input %q does not expose a \"reply\" output port (set reverse output explicitly)", in.module)
+	}
+	return &endpointHandle{module: in.module, port: "reply", kind: kindIO}, nil
 }

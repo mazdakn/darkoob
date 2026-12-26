@@ -88,8 +88,7 @@ flt = transform.filter(
     ],
 )
 
-chain("forward", input = edge, transforms = [flt], output = up)
-chain("reverse", input = up.reply, output = edge.reply)
+chain("proxy", input = edge, transforms = [flt], output = up, reverse = True)
 ```
 
 Run a Starlark pipeline with optional `--var` overrides (see [`docs/reference.md`](docs/reference.md) for the full DSL/module reference and [`examples/`](examples/README.md) for ready-to-use recipes):

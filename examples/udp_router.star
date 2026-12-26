@@ -21,5 +21,4 @@ dispatch = fanout(
     default = up_b,
 )
 
-chain("forward", input = edge, output = dispatch)
-chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.reply)
+chain("router", input = edge, output = dispatch, reverse = True)

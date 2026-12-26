@@ -48,5 +48,12 @@ ingress_filter = transform.filter(
 tap = io.pcap("tap", path = var("pcap", "/tmp/wg-ingress.pcap"), link_type = "raw", sync = True)
 ingress_out = fanout("ingress_tap", backpressure = "drop_newest", branches = [tun_dev.reply, tap])
 
-chain("egress", input = tun_dev, output = wg)
-chain("ingress", input = wg.reply, transforms = [ingress_filter], output = ingress_out)
+chain(
+    "tunnel",
+    input = tun_dev,
+    output = wg,
+    reverse = {
+        "transforms": [ingress_filter],
+        "output": ingress_out,
+    },
+)

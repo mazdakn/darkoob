@@ -32,5 +32,4 @@ flt = transform.filter(
 # Drop newest on congestion so slow pcap writes never stall forwarded traffic.
 fwd = fanout("fwd_tap", backpressure = "drop_newest", branches = [up, tap])
 
-chain("forward", input = edge, transforms = [flt], output = fwd)
-chain("reverse", input = up.reply, output = edge.reply)
+chain("proxy", input = edge, transforms = [flt], output = fwd, reverse = True)

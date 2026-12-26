@@ -1341,3 +1341,279 @@ chain("main", input = src, transforms = [flt], output = router)
 		})
 	}
 }
+
+func TestChainReverseSugar(t *testing.T) {
+	// Live end-to-end UDP proxy using reverse = transform (applies a Starlark
+	// rewrite on the reverse path) and verifies both directions work.
+	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP upstream: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := upstream.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			_, _ = upstream.WriteToUDPAddrPort(append([]byte("up:"), buf[:n]...), from)
+		}
+	}()
+
+	script := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = var("remote"), bidirectional = True)
+rev_tx = transform.starlark("rev_tag", code = """
+def transform(pkt):
+    pkt.payload = "rev:" + pkt.payload
+    return CONTINUE
+""")
+chain("proxy", input = edge, output = up, reverse = rev_tx)
+`
+	res, err := config.Load("reverse.star", script, config.LoadConfig{
+		Vars: map[string]string{"remote": upstream.LocalAddr().String()},
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if res.Chains != 2 {
+		t.Fatalf("res.Chains = %d; want 2 (proxy + proxy-reverse)", res.Chains)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := res.Engine.Start(ctx); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+
+	srv := res.IO["edge"].(*udp.Server)
+	cliConn, err := net.Dial("udp", srv.Addr().String())
+	if err != nil {
+		t.Fatalf("Dial edge: %v", err)
+	}
+	defer func() { _ = cliConn.Close() }()
+
+	if _, err := cliConn.Write([]byte("ping")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	_ = cliConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 128)
+	n, err := cliConn.Read(buf)
+	if err != nil {
+		t.Fatalf("Read reply: %v", err)
+	}
+	if got := string(buf[:n]); got != "rev:up:ping" {
+		t.Fatalf("reply = %q; want rev:up:ping", got)
+	}
+
+	cancel()
+	if err := res.Engine.Stop(context.Background()); err != nil {
+		t.Fatalf("Engine.Stop: %v", err)
+	}
+
+	stats := res.Engine.Stats()
+	if stats.Chains["proxy"].PacketsOut != 1 || stats.Chains["proxy-reverse"].PacketsOut != 1 {
+		t.Fatalf("unexpected chain stats: %+v", stats.Chains)
+	}
+}
+
+func TestChainReverseVariantsAndErrors(t *testing.T) {
+	// Routed fanout + reverse = True auto-deduplicates reply inputs and wires fan-in.
+	routedScript := `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up_a = io.udp_client("up_a", remote = "127.0.0.1:9001", bidirectional = True)
+up_b = io.udp_client("up_b", remote = "127.0.0.1:9002", bidirectional = True)
+tap  = io.pcap("tap", path = "/tmp/tap.pcap")
+fwd  = fanout(
+    "dispatch",
+    routes = [
+        route(to = up_a, name = "r1", payload = "^a"),
+        route(to = up_a, name = "r2", payload = "^b"),
+        route(to = tap,  name = "tap_only", payload = "^t"),
+    ],
+    default = up_b,
+)
+chain("router", input = edge, output = fwd, reverse = True)
+`
+	graph, err := config.RenderGraph("routed.star", routedScript, config.LoadConfig{}, "mermaid")
+	if err != nil {
+		t.Fatalf("RenderGraph(routed): %v", err)
+	}
+	for _, want := range []string{
+		"chain: router",
+		"chain: router-reverse",
+		"io: up_a.reply",
+		"io: up_b.reply",
+		"io: edge.reply",
+		`-->|"fan-in"|`,
+	} {
+		if !strings.Contains(graph, want) {
+			t.Errorf("routed graph missing %q:\n%s", want, graph)
+		}
+	}
+
+	// Valid reverse variants: False, None, empty list, dict with custom name/output/transforms, disabled chain.
+	validCases := []struct {
+		name   string
+		script string
+	}{
+		{
+			name: "reverse_false_unidirectional",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = False)
+chain("fwd", input = edge, output = up, reverse = False)
+`,
+		},
+		{
+			name: "reverse_empty_list",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("fwd", input = edge, output = up, reverse = [])
+`,
+		},
+		{
+			name: "reverse_broadcast_fanout_skips_tap",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+tap  = io.pcap("tap", path = "/tmp/tap.pcap")
+fwd  = fanout("fwd_tap", branches = [up, tap])
+chain("proxy", input = edge, output = fwd, reverse = True)
+`,
+		},
+		{
+			name: "reverse_dict_custom",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+tap  = io.pcap("tap", path = "/tmp/tap.pcap")
+flt  = transform.filter("rf", rules = [])
+out  = fanout("rev_tap", branches = [edge.reply, tap])
+chain("proxy", input = edge, output = up, reverse = {
+    "name": "custom_rev",
+    "transforms": [flt],
+    "output": out,
+    "fan_in": True,
+    "buffer_size": 64,
+    "track_flows": False,
+})
+`,
+		},
+		{
+			name: "reverse_subchain_output",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+sub  = chain("sub", output = up)
+chain("proxy", input = edge, output = sub, reverse = True)
+`,
+		},
+		{
+			name: "disabled_chain_skips_reverse_inference",
+			script: `
+edge  = io.udp_server("edge", listen = "127.0.0.1:0")
+edge2 = io.udp_server("edge2", listen = "127.0.0.1:0")
+up    = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = False)
+chain("disabled", input = edge, output = up, enabled = False, reverse = True)
+chain("active", input = edge2, output = up)
+`,
+		},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := config.Validate(tc.name+".star", tc.script, config.LoadConfig{}); err != nil {
+				t.Fatalf("Validate(%s): %v", tc.name, err)
+			}
+		})
+	}
+
+	// Error cases.
+	invalidCases := []struct {
+		name   string
+		script string
+	}{
+		{
+			name: "non_bidirectional_output",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = False)
+chain("p", input = edge, output = up, reverse = True)
+`,
+		},
+		{
+			name: "missing_output",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("p", input = edge, reverse = True)
+`,
+		},
+		{
+			name: "missing_input",
+			script: `
+up = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", output = up, reverse = True)
+`,
+		},
+		{
+			name: "multi_input_ambiguous_output",
+			script: `
+e1 = io.udp_server("e1", listen = "127.0.0.1:0")
+e2 = io.udp_server("e2", listen = "127.0.0.1:0")
+up = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = [e1, e2], output = up, reverse = True)
+`,
+		},
+		{
+			name: "input_without_reply_port",
+			script: `
+src = io.pktgen("src")
+up  = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = src, output = up, reverse = True)
+`,
+		},
+		{
+			name: "unknown_dict_key",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = edge, output = up, reverse = {"bogus": 1})
+`,
+		},
+		{
+			name: "invalid_reverse_type",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = edge, output = up, reverse = 123)
+`,
+		},
+		{
+			name: "duplicate_reverse_name",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = edge, output = up, reverse = {"name": "p"})
+`,
+		},
+		{
+			name: "empty_explicit_reverse_input",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = edge, output = up, reverse = {"input": []})
+`,
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := config.Validate(tc.name+".star", tc.script, config.LoadConfig{}); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}

@@ -71,6 +71,12 @@ Evaluates transforms strictly sequentially on a single goroutine and writes surv
 | `buffer_size` | `int` | `engine.default_buffer_size` | Fan-in channel capacity |
 | `enabled` | `bool` | `True` | Disabled chains and unreachable modules are not instantiated |
 | `track_flows` | `bool` | `True` | Opt out of `flows(...)` tracking for this chain when `False` |
+| `reverse` | `bool`, `transform`, `list`, or `dict` | `False` | Auto-wire a companion reverse chain (`<name>-reverse`) from downstream `.reply` input(s) back to `input.reply` (see below) |
+
+`reverse` accepts:
+- `True` — infer `.reply` input(s) from `output` (walking through `fanout` branches/routes/default and ignoring one-way taps like `io.pcap`) and wire them back to `input.reply` (auto-enabling fan-in when multiple reply inputs are collected).
+- `transform` or `[transform, ...]` — same as `True`, applying the given transform(s) on the reverse path.
+- `dict` — full customization with optional keys `name`, `input`, `transforms`, `output`, `fan_in`, `buffer_size`, `enabled`, and `track_flows` (omitted `input`/`output` are inferred; `enabled`, `track_flows`, and `buffer_size` inherit from the forward chain).
 
 ### `fanout(name, ...)`
 

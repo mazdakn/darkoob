@@ -33,5 +33,4 @@ flt = transform.filter(
     ],
 )
 
-chain("forward", input = edge, transforms = [flt], output = up)
-chain("reverse", input = up.reply, output = edge.reply)
+chain("proxy", input = edge, transforms = [flt], output = up, reverse = True)

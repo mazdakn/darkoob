@@ -272,13 +272,23 @@ func unpackUint8List(v starlark.Value) ([]uint8, error) {
 	})
 }
 
-func optBoolPtr(dst **bool) starlark.Unpacker {
+func optBool(dst *bool) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
 		b, ok := v.(starlark.Bool)
 		if !ok {
 			return fmt.Errorf("must be a bool, got %s", v.Type())
 		}
-		val := bool(b)
+		*dst = bool(b)
+		return nil
+	})
+}
+
+func optBoolPtr(dst **bool) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		var val bool
+		if err := optBool(&val).Unpack(v); err != nil {
+			return err
+		}
 		*dst = &val
 		return nil
 	})

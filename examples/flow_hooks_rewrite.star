@@ -44,5 +44,4 @@ def transform(pkt):
 """,
 )
 
-chain("forward", input = edge, transforms = [rewrite], output = up)
-chain("reverse", input = up.reply, output = edge.reply)
+chain("proxy", input = edge, transforms = [rewrite], output = up, reverse = True)

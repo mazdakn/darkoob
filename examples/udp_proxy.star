@@ -36,6 +36,4 @@ flt = transform.filter(
     rules = rules,
 )
 
-chain("forward", input = edge, transforms = [flt], output = up)
-if bidirectional:
-    chain("reverse", input = up.reply, output = edge.reply)
+chain("proxy", input = edge, transforms = [flt], output = up, reverse = bidirectional)

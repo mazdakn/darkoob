@@ -31,5 +31,4 @@ dispatch = fanout(
     default = web_up,
 )
 
-chain("forward", input = edge, transforms = [l7], output = dispatch)
-chain("reverse", input = [api_up.reply, web_up.reply], fan_in = True, output = edge.reply)
+chain("proxy", input = edge, transforms = [l7], output = dispatch, reverse = True)
