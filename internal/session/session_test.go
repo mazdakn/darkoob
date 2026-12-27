@@ -396,3 +396,108 @@ func TestShardedReplyInputPreservesPerSessionFIFO(t *testing.T) {
 		t.Fatal("per-session FIFO order violated across sharded ReplyInput")
 	}
 }
+
+func TestGetOrCreateDeduplicatesConcurrentDialsAndBoundsCapacity(t *testing.T) {
+	t.Run("same key deduplicates dial", func(t *testing.T) {
+		tbl := session.New(session.Options[int]{
+			Label:          "test",
+			Name:           "dedup",
+			Timeout:        time.Second,
+			DisableReplies: true,
+		})
+		defer func() { _ = tbl.Close() }()
+
+		var dials atomic.Int32
+		gate := make(chan struct{})
+		dialStarted := make(chan struct{}, 1)
+		key := netip.MustParseAddrPort("10.0.0.1:4000")
+		target := netip.MustParseAddrPort("10.0.0.2:80")
+
+		const callers = 8
+		results := make([]*session.Session[int], callers)
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Go(func() {
+				results[i], errs[i] = tbl.GetOrCreate(key, target, func() (int, error) {
+					dials.Add(1)
+					select {
+					case dialStarted <- struct{}{}:
+					default:
+					}
+					<-gate
+					return 42, nil
+				})
+			})
+		}
+
+		<-dialStarted
+		time.Sleep(15 * time.Millisecond)
+		close(gate)
+		wg.Wait()
+
+		if dials.Load() != 1 {
+			t.Fatalf("dial count = %d; want 1", dials.Load())
+		}
+		for i := range callers {
+			if errs[i] != nil {
+				t.Fatalf("caller %d err: %v", i, errs[i])
+			}
+			if results[i] != results[0] {
+				t.Fatalf("caller %d got different session", i)
+			}
+		}
+	})
+
+	t.Run("in-flight dials respect MaxSessions", func(t *testing.T) {
+		tbl := session.New(session.Options[int]{
+			Label:          "test",
+			Name:           "cap",
+			Timeout:        time.Second,
+			MaxSessions:    2,
+			DisableReplies: true,
+		})
+		defer func() { _ = tbl.Close() }()
+
+		var dials atomic.Int32
+		gate := make(chan struct{})
+		target := netip.MustParseAddrPort("10.0.0.2:80")
+
+		const callers = 8
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			key := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}), uint16(5000+i))
+			wg.Go(func() {
+				_, errs[i] = tbl.GetOrCreate(key, target, func() (int, error) {
+					dials.Add(1)
+					<-gate
+					return i, nil
+				})
+			})
+		}
+
+		deadline := time.Now().Add(time.Second)
+		for dials.Load() < 2 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(15 * time.Millisecond)
+		close(gate)
+		wg.Wait()
+
+		if dials.Load() != 2 {
+			t.Fatalf("dial count = %d; want 2 (MaxSessions)", dials.Load())
+		}
+		var okCount, errCount int
+		for _, err := range errs {
+			if err == nil {
+				okCount++
+			} else {
+				errCount++
+			}
+		}
+		if okCount != 2 || errCount != callers-2 {
+			t.Fatalf("ok=%d err=%d; want 2/%d", okCount, errCount, callers-2)
+		}
+	})
+}

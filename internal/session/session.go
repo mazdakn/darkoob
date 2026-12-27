@@ -73,6 +73,10 @@ func (s *Session[T]) close(onClose func(T)) {
 	})
 }
 
+type pendingSession struct {
+	done chan struct{}
+}
+
 // Table manages bounded, idle-reaped bidirectional sessions keyed by client
 // address and buffers upstream reply packets for a ReplyInput consumer.
 type Table[T any] struct {
@@ -85,10 +89,13 @@ type Table[T any] struct {
 	onClose        func(T)
 	readLoop       func(*Session[T])
 
-	mu            sync.RWMutex
-	sessions      map[netip.AddrPort]*Session[T]
-	closed        bool
-	reaperStarted bool
+	mu              sync.RWMutex
+	sessions        map[netip.AddrPort]*Session[T]
+	creating        map[netip.AddrPort]*pendingSession
+	inFlight        int
+	lastInlineEvict int64
+	closed          bool
+	reaperStarted   bool
 
 	replyShards []chan *packet.Packet
 	hashSeed    maphash.Seed
@@ -129,6 +136,7 @@ func New[T any](opts Options[T]) *Table[T] {
 		onClose:        opts.OnClose,
 		readLoop:       opts.ReadLoop,
 		sessions:       make(map[netip.AddrPort]*Session[T]),
+		creating:       make(map[netip.AddrPort]*pendingSession),
 		replyShards:    replyShards,
 		hashSeed:       maphash.MakeSeed(),
 		done:           make(chan struct{}),
@@ -150,7 +158,7 @@ func (t *Table[T]) Get(key netip.AddrPort) (*Session[T], bool) {
 // session for key and evicting expired sessions if at capacity. If Add fails,
 // the table's OnClose callback is invoked on val.
 func (t *Table[T]) Add(key, target netip.AddrPort, val T) (*Session[T], error) {
-	return t.insert(t.newSession(key, target, val), false, false)
+	return t.insert(t.newSession(key, target, val), false, false, false, nil)
 }
 
 func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
@@ -169,8 +177,11 @@ func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
 	return sess
 }
 
-func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop bool) (*Session[T], error) {
+func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop, reserved bool, releasePending func()) (*Session[T], error) {
 	t.mu.Lock()
+	if releasePending != nil {
+		releasePending()
+	}
 	if t.closed {
 		t.mu.Unlock()
 		sess.close(t.onClose)
@@ -189,7 +200,7 @@ func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop bool) (*S
 		}
 		replaced = existing
 		delete(t.sessions, sess.Key)
-	} else {
+	} else if !reserved {
 		var capErr error
 		expired, capErr = t.ensureCapacityLocked()
 		if capErr != nil {
@@ -232,9 +243,10 @@ func (t *Table[T]) Len() int {
 }
 
 // GetOrCreate returns an active session for key, or dials a new one and starts
-// the table's ReadLoop goroutine (plus the lazy idle reaper). When MatchTarget
-// is true and the existing session targets a different address, the old session
-// is replaced and closed.
+// the table's ReadLoop goroutine (plus the lazy idle reaper). Concurrent calls
+// for the same key deduplicate on a single dial, and in-flight dials count
+// toward MaxSessions. When MatchTarget is true and the existing session targets
+// a different address, the old session is replaced and closed.
 func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error)) (*Session[T], error) {
 	// Fast path: existing session lookup under a shared read lock.
 	t.mu.RLock()
@@ -249,33 +261,77 @@ func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error
 	}
 	t.mu.RUnlock()
 
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	if sess, ok := t.sessions[key]; ok {
-		if !t.matchTarget || sess.Target == target {
+	var (
+		pending  *pendingSession
+		reserved bool
+	)
+	for {
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		if sess, ok := t.sessions[key]; ok && (!t.matchTarget || sess.Target == target) {
 			t.mu.Unlock()
 			sess.Touch()
 			return sess, nil
 		}
-		t.mu.Unlock()
-	} else {
-		expired, capErr := t.ensureCapacityLocked()
+		if wait := t.creating[key]; wait != nil {
+			t.mu.Unlock()
+			select {
+			case <-wait.done:
+				continue
+			case <-t.done:
+				return nil, net.ErrClosed
+			}
+		}
+		_, replacing := t.sessions[key]
+		var expired []*Session[T]
+		if !replacing {
+			var capErr error
+			expired, capErr = t.ensureCapacityLocked()
+			if capErr != nil {
+				t.mu.Unlock()
+				t.closeAll(expired)
+				return nil, capErr
+			}
+			t.inFlight++
+			reserved = true
+		}
+		pending = &pendingSession{done: make(chan struct{})}
+		t.creating[key] = pending
 		t.mu.Unlock()
 		t.closeAll(expired)
-		if capErr != nil {
-			return nil, capErr
-		}
+		break
 	}
+
+	released := false
+	releaseLocked := func() {
+		if released {
+			return
+		}
+		released = true
+		delete(t.creating, key)
+		if reserved {
+			t.inFlight--
+		}
+		close(pending.done)
+	}
+	defer func() {
+		if released {
+			return
+		}
+		t.mu.Lock()
+		releaseLocked()
+		t.mu.Unlock()
+	}()
 
 	val, err := dial()
 	if err != nil {
 		return nil, err
 	}
 
-	return t.insert(t.newSession(key, target, val), true, true)
+	return t.insert(t.newSession(key, target, val), true, true, reserved, releaseLocked)
 }
 
 // Remove closes sess and removes it from the table if still registered.
@@ -373,11 +429,17 @@ func (t *Table[T]) evictExpiredLocked() []*Session[T] {
 }
 
 func (t *Table[T]) ensureCapacityLocked() ([]*Session[T], error) {
-	if t.maxSessions <= 0 || len(t.sessions) < t.maxSessions {
+	if t.maxSessions <= 0 || len(t.sessions)+t.inFlight < t.maxSessions {
 		return nil, nil
 	}
-	expired := t.evictExpiredLocked()
-	if len(t.sessions) >= t.maxSessions {
+	var expired []*Session[T]
+	now := int64(time.Since(monoEpoch))
+	minInterval := int64(min(t.timeout/2, minReapInterval))
+	if t.lastInlineEvict == 0 || now-t.lastInlineEvict >= minInterval {
+		t.lastInlineEvict = now
+		expired = t.evictExpiredLocked()
+	}
+	if len(t.sessions)+t.inFlight >= t.maxSessions {
 		return expired, fmt.Errorf("%s %q: max sessions limit (%d) reached", t.label, t.name, t.maxSessions)
 	}
 	return expired, nil
