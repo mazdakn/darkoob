@@ -344,7 +344,8 @@ func (c *Client) emitReplyEOF(sess *session.Session[*tcpConn]) {
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 	outcome := readTCPStream(
-		sess,
+		sess.Value,
+		sess.Touch,
 		c.readBuf,
 		sess.Target,
 		sess.Key,

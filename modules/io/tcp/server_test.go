@@ -189,3 +189,115 @@ func TestServerEvictsIdleConnAtMaxConnections(t *testing.T) {
 		t.Fatalf("Run error: %v", err)
 	}
 }
+
+func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	chunk := make([]byte, 32*1024)
+	for i := range chunk {
+		chunk[i] = 'X'
+	}
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 64)
+				n, err := conn.Read(buf)
+				if err != nil || n == 0 {
+					return
+				}
+				switch string(buf[:n]) {
+				case "flood":
+					for range 512 { // 16 MiB to saturate loopback send+recv buffers and reply queue
+						if _, err := conn.Write(chunk); err != nil {
+							return
+						}
+					}
+				case "ping":
+					_, _ = conn.Write([]byte("pong"))
+				}
+			}(c)
+		}
+	}()
+
+	srv, err := tcp.NewServer(tcp.ServerConfig{
+		Name:        "edge",
+		ListenAddr:  "127.0.0.1:0",
+		IdleTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:           "up",
+		RemoteAddr:     ln.Addr().String(),
+		Bidirectional:  true,
+		SessionTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		_ = srv.Close()
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	fwd, _ := engine.NewChain(engine.ChainConfig{Name: "forward", Output: cli})
+	rev, _ := engine.NewChain(engine.ChainConfig{Name: "reverse", Output: srv.ReplyOutput()})
+
+	eng := engine.New(engine.Config{})
+	_ = eng.AddChain(fwd)
+	_ = eng.AddChain(rev)
+	_ = eng.Bind("forward", srv)
+	_ = eng.Bind("reverse", cli.ReplyInput())
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = eng.Stop(stopCtx)
+	}()
+
+	// Open a slow client that triggers a 16 MiB response and never reads it.
+	slow, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial slow: %v", err)
+	}
+	defer func() { _ = slow.Close() }()
+	if tc, ok := slow.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+	if _, err := slow.Write([]byte("flood")); err != nil {
+		t.Fatalf("slow Write: %v", err)
+	}
+
+	// Give the flood a moment to fill buffers and trigger slow-client eviction.
+	time.Sleep(200 * time.Millisecond)
+
+	// A healthy client must still get its reply promptly rather than stalling
+	// behind slow's 30s IdleTimeout write deadline.
+	fast, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial fast: %v", err)
+	}
+	defer func() { _ = fast.Close() }()
+
+	if _, err := fast.Write([]byte("ping")); err != nil {
+		t.Fatalf("fast Write: %v", err)
+	}
+	_ = fast.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(fast, got); err != nil {
+		t.Fatalf("fast client stalled behind slow client: %v", err)
+	}
+	if string(got) != "pong" {
+		t.Fatalf("fast reply = %q; want pong", got)
+	}
+}

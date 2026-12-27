@@ -28,8 +28,10 @@ import (
 )
 
 const (
-	defaultReadBufferSize = 32 * 1024
-	defaultIdleTimeout    = 60 * time.Second
+	defaultReadBufferSize      = 32 * 1024
+	defaultIdleTimeout         = 60 * time.Second
+	defaultReplyQueueSize      = 32
+	defaultReplyEnqueueTimeout = 100 * time.Millisecond
 
 	// DefaultMaxConnections is the default concurrent connection cap applied by
 	// Starlark io.tcp_server configurations when max_connections is omitted.
@@ -38,6 +40,20 @@ const (
 	// Starlark io.tcp_client configurations when max_sessions is omitted.
 	DefaultMaxSessions = session.DefaultMaxSessions
 )
+
+type replyItem struct {
+	payload []byte
+	eof     bool
+}
+
+type serverConn struct {
+	*tcpConn
+	replyCh chan replyItem
+}
+
+func closeServerConn(sc *serverConn) {
+	closeTCPConn(sc.tcpConn)
+}
 
 // ServerConfig configures a TCP Server. Zero values apply safe defaults
 // (MaxConnections: 0 means unlimited).
@@ -82,7 +98,7 @@ type Server struct {
 	idleTimeout time.Duration
 	logger      *slog.Logger
 
-	conns   *session.Table[*tcpConn]
+	conns   *session.Table[*serverConn]
 	onceCls sync.Once
 }
 
@@ -131,13 +147,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		maxConns:    cfg.MaxConnections,
 		idleTimeout: cfg.IdleTimeout,
 		logger:      cfg.Logger,
-		conns: session.New(session.Options[*tcpConn]{
+		conns: session.New(session.Options[*serverConn]{
 			Label:          "tcp server",
 			Name:           cfg.Name,
 			Timeout:        cfg.IdleTimeout,
 			MaxSessions:    cfg.MaxConnections,
 			DisableReplies: true,
-			OnClose:        closeTCPConn,
+			OnClose:        closeServerConn,
 		}),
 	}, nil
 }
@@ -211,7 +227,11 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 		}
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
-		sess, err := s.conns.Add(remoteAP, s.localAddr, &tcpConn{conn: conn})
+		sc := &serverConn{
+			tcpConn: &tcpConn{conn: conn},
+			replyCh: make(chan replyItem, defaultReplyQueueSize),
+		}
+		sess, err := s.conns.Add(remoteAP, s.localAddr, sc)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
@@ -223,6 +243,9 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 
 		connWG.Go(func() {
 			s.readConnLoop(runCtx, sess, emit)
+		})
+		connWG.Go(func() {
+			s.writeConnLoop(sess)
 		})
 	}
 }
@@ -236,7 +259,8 @@ const (
 )
 
 func readTCPStream(
-	sess *session.Session[*tcpConn],
+	tc *tcpConn,
+	touch func(),
 	bufSize int,
 	src, dst netip.AddrPort,
 	onChunk func(*packet.Packet) bool,
@@ -244,9 +268,9 @@ func readTCPStream(
 ) streamOutcome {
 	buf := make([]byte, bufSize)
 	for {
-		n, err := sess.Value.conn.Read(buf)
+		n, err := tc.conn.Read(buf)
 		if n > 0 {
-			sess.Touch()
+			touch()
 			pkt := &packet.Packet{
 				Src:     src,
 				Dst:     dst,
@@ -273,13 +297,14 @@ func readTCPStream(
 	}
 }
 
-func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
+func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*serverConn], emit engine.EmitFunc) {
 	if ctx.Err() != nil {
 		s.conns.Remove(sess)
 		return
 	}
 	outcome := readTCPStream(
-		sess,
+		sess.Value.tcpConn,
+		sess.Touch,
 		s.readBuf,
 		sess.Key,
 		s.localAddr,
@@ -316,7 +341,30 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 	}
 }
 
-func (s *Server) emitEOF(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
+func (s *Server) writeConnLoop(sess *session.Session[*serverConn]) {
+	sc := sess.Value
+	for {
+		select {
+		case <-sess.Closed():
+			return
+		case item := <-sc.replyCh:
+			if item.eof {
+				bothClosed, err := sc.closeWrite()
+				if bothClosed || err != nil {
+					s.conns.Remove(sess)
+				}
+				return
+			}
+			if err := sc.write(item.payload, s.idleTimeout); err != nil {
+				s.conns.Remove(sess)
+				return
+			}
+			sess.Touch()
+		}
+	}
+}
+
+func (s *Server) emitEOF(ctx context.Context, sess *session.Session[*serverConn], emit engine.EmitFunc) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -350,8 +398,9 @@ func (s *Server) Close() error {
 	return closeErr
 }
 
-// WriteReply writes pkt.Payload back over the connected client's TCP socket
-// identified by pkt.Dst.
+// WriteReply enqueues pkt.Payload onto the connected client's per-connection
+// reply queue identified by pkt.Dst so a slow-reading client cannot stall
+// reply delivery for other clients.
 func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if pkt != nil && pkt.EOF {
 		return s.WriteReplyControl(ctx, pkt)
@@ -370,17 +419,12 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	if err := sess.Value.write(pkt.Payload, s.idleTimeout); err != nil {
-		s.conns.Remove(sess)
-		return fmt.Errorf("tcp server %q reply write to %s: %w", s.name, dst, err)
-	}
-	sess.Touch()
-	return nil
+	return s.enqueueReply(ctx, sess, replyItem{payload: bytes.Clone(pkt.Payload)})
 }
 
 // WriteReplyControl handles reverse-chain transport control packets (such as
-// pkt.EOF) by half-closing the matching client TCP connection and removing
-// the session once both halves have closed.
+// pkt.EOF) by enqueuing a TCP half-close behind any pending reply data for the
+// matching client connection.
 func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("tcp server %q reply: nil packet", s.name)
@@ -398,9 +442,42 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 	if !ok {
 		return nil
 	}
-	bothClosed, err := sess.Value.closeWrite()
-	if bothClosed || err != nil {
-		s.conns.Remove(sess)
+	if err := s.enqueueReply(ctx, sess, replyItem{eof: true}); err != nil && ctx != nil && ctx.Err() != nil {
+		return err
 	}
 	return nil
+}
+
+func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], item replyItem) error {
+	select {
+	case <-sess.Closed():
+		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
+	default:
+	}
+	select {
+	case <-sess.Closed():
+		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
+	case sess.Value.replyCh <- item:
+		return nil
+	default:
+	}
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	timer := time.NewTimer(min(defaultReplyEnqueueTimeout, s.idleTimeout))
+	defer timer.Stop()
+
+	select {
+	case <-sess.Closed():
+		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
+	case <-ctxDone:
+		return ctx.Err()
+	case sess.Value.replyCh <- item:
+		return nil
+	case <-timer.C:
+		s.conns.Remove(sess)
+		return fmt.Errorf("tcp server %q reply queue full for %s; closed slow client", s.name, sess.Key)
+	}
 }
