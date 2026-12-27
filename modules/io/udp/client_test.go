@@ -374,3 +374,119 @@ func TestClientDropsSpoofedUpstreamReplies(t *testing.T) {
 		t.Fatalf("ReplyInput.Run: %v", err)
 	}
 }
+
+func TestClientUsePacketDstDropsSpoofedReplies(t *testing.T) {
+	up1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP up1: %v", err)
+	}
+	defer func() { _ = up1.Close() }()
+
+	up2, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP up2: %v", err)
+	}
+	defer func() { _ = up2.Close() }()
+
+	spoofer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP spoofer: %v", err)
+	}
+	defer func() { _ = spoofer.Close() }()
+
+	client, err := udp.NewClient(udp.ClientConfig{
+		UsePacketDst:  true,
+		Bidirectional: true,
+	})
+	if err != nil {
+		t.Fatalf("udp.NewClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replies := make(chan string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.ReplyInput().Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			replies <- string(pkt.Payload)
+			return nil
+		})
+	}()
+
+	clientSrc := netip.MustParseAddrPort("127.0.0.1:43002")
+	up1Addr := up1.LocalAddr().(*net.UDPAddr).AddrPort()
+	up2Addr := up2.LocalAddr().(*net.UDPAddr).AddrPort()
+
+	// Send first datagram to up1.
+	if err := client.Write(ctx, &packet.Packet{
+		Src:     clientSrc,
+		Dst:     up1Addr,
+		Proto:   proto.UDP,
+		Payload: []byte("req1"),
+	}); err != nil {
+		t.Fatalf("Write up1: %v", err)
+	}
+
+	buf := make([]byte, 64)
+	_ = up1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, sessAddr, err := up1.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("up1 read: %v", err)
+	}
+
+	// Spoofer and uncontacted up2 must both be dropped before up2 is contacted.
+	if _, err := spoofer.WriteToUDPAddrPort([]byte("spoofed"), sessAddr); err != nil {
+		t.Fatalf("spoofer write: %v", err)
+	}
+	if _, err := up2.WriteToUDPAddrPort([]byte("unsolicited-up2"), sessAddr); err != nil {
+		t.Fatalf("up2 unsolicited write: %v", err)
+	}
+	if _, err := up1.WriteToUDPAddrPort([]byte("legit1"), sessAddr); err != nil {
+		t.Fatalf("up1 reply: %v", err)
+	}
+
+	select {
+	case got := <-replies:
+		if got != "legit1" {
+			t.Fatalf("reply 1 = %q; want legit1 (spoofed/unsolicited packet leaked)", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for legit1")
+	}
+
+	// Now contact up2 on the same session; its reply must be accepted while spoofer stays dropped.
+	if err := client.Write(ctx, &packet.Packet{
+		Src:     clientSrc,
+		Dst:     up2Addr,
+		Proto:   proto.UDP,
+		Payload: []byte("req2"),
+	}); err != nil {
+		t.Fatalf("Write up2: %v", err)
+	}
+	_ = up2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := up2.ReadFromUDPAddrPort(buf); err != nil {
+		t.Fatalf("up2 read: %v", err)
+	}
+
+	if _, err := spoofer.WriteToUDPAddrPort([]byte("spoofed2"), sessAddr); err != nil {
+		t.Fatalf("spoofer write 2: %v", err)
+	}
+	if _, err := up2.WriteToUDPAddrPort([]byte("legit2"), sessAddr); err != nil {
+		t.Fatalf("up2 reply: %v", err)
+	}
+
+	select {
+	case got := <-replies:
+		if got != "legit2" {
+			t.Fatalf("reply 2 = %q; want legit2", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for legit2")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("ReplyInput.Run: %v", err)
+	}
+}

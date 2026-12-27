@@ -23,7 +23,10 @@ import (
 
 // DefaultMaxSessions is the default concurrent session cap applied by Starlark
 // io.udp_client configurations when max_sessions is omitted.
-const DefaultMaxSessions = session.DefaultMaxSessions
+const (
+	DefaultMaxSessions = session.DefaultMaxSessions
+	maxSessionTargets  = 64
+)
 
 // ClientConfig configures a UDP Client. Zero values apply safe defaults
 // (MaxSessions: 0 means unlimited).
@@ -49,6 +52,49 @@ func (c ClientConfig) Validate() error {
 type udpConn struct {
 	conn           *net.UDPConn
 	expectedRemote netip.AddrPort
+
+	targetsMu sync.RWMutex
+	targets   map[netip.AddrPort]struct{}
+	order     []netip.AddrPort
+}
+
+func (u *udpConn) addTarget(ap netip.AddrPort) {
+	if u.expectedRemote.IsValid() || !ap.IsValid() {
+		return
+	}
+	u.targetsMu.RLock()
+	_, exists := u.targets[ap]
+	u.targetsMu.RUnlock()
+	if exists {
+		return
+	}
+	u.targetsMu.Lock()
+	defer u.targetsMu.Unlock()
+	if u.targets == nil {
+		u.targets = make(map[netip.AddrPort]struct{}, 4)
+	}
+	if _, exists := u.targets[ap]; exists {
+		return
+	}
+	if len(u.order) >= maxSessionTargets {
+		oldest := u.order[0]
+		copy(u.order, u.order[1:])
+		u.order[len(u.order)-1] = ap
+		delete(u.targets, oldest)
+	} else {
+		u.order = append(u.order, ap)
+	}
+	u.targets[ap] = struct{}{}
+}
+
+func (u *udpConn) allowsRemote(remote netip.AddrPort) bool {
+	if u.expectedRemote.IsValid() {
+		return remote == u.expectedRemote
+	}
+	u.targetsMu.RLock()
+	_, ok := u.targets[remote]
+	u.targetsMu.RUnlock()
+	return ok
 }
 
 // Client is a UDP Output I/O module. In stateless mode it forwards packets
@@ -67,7 +113,7 @@ type Client struct {
 	// Stateless mode socket.
 	conn *net.UDPConn
 
-	sessions  *session.Table[udpConn]
+	sessions  *session.Table[*udpConn]
 	closeOnce sync.Once
 }
 
@@ -109,13 +155,13 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 
 	if cfg.Bidirectional {
-		c.sessions = session.New(session.Options[udpConn]{
+		c.sessions = session.New(session.Options[*udpConn]{
 			Label:       "udp client",
 			Name:        cfg.Name,
 			Timeout:     cfg.SessionTimeout,
 			MaxSessions: cfg.MaxSessions,
 			ReplyBuffer: cfg.ReplyBufferSize,
-			OnClose:     func(u udpConn) { _ = u.conn.Close() },
+			OnClose:     func(u *udpConn) { _ = u.conn.Close() },
 			ReadLoop:    c.readUpstreamLoop,
 		})
 	} else {
@@ -182,7 +228,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (udpConn, error) {
+	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*udpConn, error) {
 		network := "udp"
 		var expectedRemote netip.AddrPort
 		if !c.usePacketDst && target.IsValid() {
@@ -191,14 +237,17 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 		conn, err := net.ListenUDP(network, nil)
 		if err != nil {
-			return udpConn{}, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
+			return nil, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
 		}
-		return udpConn{conn: conn, expectedRemote: expectedRemote}, nil
+		u := &udpConn{conn: conn, expectedRemote: expectedRemote}
+		u.addTarget(target)
+		return u, nil
 	})
 	if err != nil {
 		return err
 	}
 
+	sess.Value.addTarget(target)
 	session.BindReplyFlow(c.flows, pkt, proto.UDP, target, clientAddr)
 
 	_, err = sess.Value.conn.WriteToUDPAddrPort(pkt.Payload, target)
@@ -250,7 +299,7 @@ func isTransientReadErr(err error) bool {
 		errors.Is(err, syscall.ENETUNREACH)
 }
 
-func (c *Client) readUpstreamLoop(sess *session.Session[udpConn]) {
+func (c *Client) readUpstreamLoop(sess *session.Session[*udpConn]) {
 	buf := make([]byte, c.readBuf)
 	for {
 		n, remoteAddr, err := sess.Value.conn.ReadFromUDPAddrPort(buf)
@@ -274,7 +323,7 @@ func (c *Client) readUpstreamLoop(sess *session.Session[udpConn]) {
 		}
 
 		remote := netutil.NormalizeAddrPort(remoteAddr)
-		if sess.Value.expectedRemote.IsValid() && remote != sess.Value.expectedRemote {
+		if !sess.Value.allowsRemote(remote) {
 			continue
 		}
 
