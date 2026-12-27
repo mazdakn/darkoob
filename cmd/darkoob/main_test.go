@@ -338,3 +338,118 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 		t.Fatal("timed out waiting for shutdown")
 	}
 }
+
+func TestRunConfigReloadRollbackOnRuntimeStartupError(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "rollback.star")
+
+	writeCfg := func(listenAddr, metricsAddr, prefix string) {
+		t.Helper()
+		src := fmt.Sprintf(`
+engine(metrics_addr = %q)
+srv = io.udp_server("edge", listen = %q)
+tx  = transform.echo("ec", prefix = %q)
+chain("main", input = srv, transforms = [tx], output = srv.reply)
+`, metricsAddr, listenAddr, prefix)
+		if err := os.WriteFile(cfgPath, []byte(src), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+	}
+
+	// Occupy a UDP port and a TCP port so syntactically valid configs targeting
+	// them fail during runtime bind after teardown, triggering rollback.
+	busyUDP, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP busy: %v", err)
+	}
+	defer func() { _ = busyUDP.Close() }()
+
+	busyTCP, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenTCP busy: %v", err)
+	}
+	defer func() { _ = busyTCP.Close() }()
+
+	writeCfg("127.0.0.1:0", "127.0.0.1:0", "v1:")
+
+	started := make(chan string, 4)
+	reloadCh := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runConfigFileWithReload(ctx, cfgPath, config.LoadConfig{
+			LogLevel: "error",
+		}, reloadCh, func(res *config.Result, _ string) {
+			started <- res.IO["edge"].(*udp.Server).Addr().String()
+		})
+	}()
+
+	probeEcho := func(addr, msg string) string {
+		t.Helper()
+		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("ListenUDP: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		dst, _ := net.ResolveUDPAddr("udp", addr)
+		_, _ = c.WriteToUDP([]byte(msg), dst)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 128)
+		n, _, err := c.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("read echo from %s: %v", addr, err)
+		}
+		return string(buf[:n])
+	}
+
+	select {
+	case addr := <-started:
+		if got := probeEcho(addr, "ok"); got != "v1:ok" {
+			t.Fatalf("initial reply = %q; want v1:ok", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial start")
+	}
+
+	// 1. New config passes static Validate but fails UDP bind -> must roll back to v1.
+	writeCfg(busyUDP.LocalAddr().String(), "127.0.0.1:0", "bad-udp:")
+	reloadCh <- os.Interrupt
+
+	select {
+	case addr := <-started:
+		if got := probeEcho(addr, "after-udp-fail"); got != "v1:after-udp-fail" {
+			t.Fatalf("post-UDP-rollback reply = %q; want v1:after-udp-fail", got)
+		}
+	case err := <-errCh:
+		t.Fatalf("pipeline exited instead of rolling back on UDP bind failure: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for rollback after UDP bind failure")
+	}
+
+	// 2. New config passes static Validate and UDP bind, but fails admin bind -> must roll back to v1.
+	writeCfg("127.0.0.1:0", busyTCP.Addr().String(), "bad-admin:")
+	reloadCh <- os.Interrupt
+
+	select {
+	case addr := <-started:
+		if got := probeEcho(addr, "after-admin-fail"); got != "v1:after-admin-fail" {
+			t.Fatalf("post-admin-rollback reply = %q; want v1:after-admin-fail", got)
+		}
+	case err := <-errCh:
+		t.Fatalf("pipeline exited instead of rolling back on admin bind failure: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for rollback after admin bind failure")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runConfigFileWithReload returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for shutdown")
+	}
+}

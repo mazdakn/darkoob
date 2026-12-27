@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/admin"
 	"github.com/mazdakn/darkoob/internal/util"
+	dkstar "github.com/mazdakn/darkoob/starlark"
 	"github.com/mazdakn/darkoob/starlark/config"
 )
 
@@ -143,6 +145,48 @@ func resolveConfigPath(flagPath string, args []string) (string, error) {
 	return flagPath, nil
 }
 
+type configSnapshot struct {
+	absPath string
+	data    []byte
+	cfg     config.LoadConfig
+}
+
+func readConfigSnapshot(configPath string, baseCfg config.LoadConfig) (configSnapshot, error) {
+	data, err := dkstar.ReadScriptFile(configPath, dkstar.MaxScriptBytes)
+	if err != nil {
+		return configSnapshot{}, fmt.Errorf("read starlark config %q: %w", configPath, err)
+	}
+	absPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return configSnapshot{}, fmt.Errorf("resolve path %q: %w", configPath, err)
+	}
+	cfg := baseCfg
+	if cfg.LoadDir == "" {
+		cfg.LoadDir = filepath.Dir(absPath)
+	}
+	return configSnapshot{
+		absPath: absPath,
+		data:    data,
+		cfg:     cfg,
+	}, nil
+}
+
+func loadPipeline(snap configSnapshot) (*config.Result, *admin.Server, error) {
+	res, err := config.Load(snap.absPath, snap.data, snap.cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if res.MetricsAddr != "" {
+		adminSrv, err := admin.Start(res.MetricsAddr, res.Engine, res.Logger)
+		if err != nil {
+			_ = res.Close()
+			return nil, nil, err
+		}
+		return res, adminSrv, nil
+	}
+	return res, nil, nil
+}
+
 func runConfigFileWithReload(
 	ctx context.Context,
 	configPath string,
@@ -150,33 +194,51 @@ func runConfigFileWithReload(
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
 ) error {
+	curSnap, err := readConfigSnapshot(configPath, loadCfg)
+	if err != nil {
+		return err
+	}
+	res, adminSrv, err := loadPipeline(curSnap)
+	if err != nil {
+		return err
+	}
+
 	for {
-		reload, err := runPipelineOnce(ctx, configPath, loadCfg, reloadCh, onStart)
+		logger := res.Logger
+		nextSnap, reload, runErr := runLoadedPipeline(ctx, configPath, loadCfg, res, adminSrv, reloadCh, onStart)
 		if !reload || ctx.Err() != nil {
-			return err
+			return runErr
 		}
+
+		res, adminSrv, err = loadPipeline(nextSnap)
+		if err == nil {
+			curSnap = nextSnap
+			continue
+		}
+
+		logger.Error("reload failed during startup; rolling back to previous config", "config", configPath, "err", err)
+		var rollbackErr error
+		res, adminSrv, rollbackErr = loadPipeline(curSnap)
+		if rollbackErr != nil {
+			return fmt.Errorf("reload failed (%w) and rollback failed: %w", err, rollbackErr)
+		}
+		res.Logger.Info("rolled back to previous pipeline config", "config", configPath)
 	}
 }
 
-func runPipelineOnce(
+func runLoadedPipeline(
 	ctx context.Context,
 	configPath string,
 	loadCfg config.LoadConfig,
+	res *config.Result,
+	adminSrv *admin.Server,
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
-) (bool, error) {
-	res, err := config.LoadFile(configPath, loadCfg)
-	if err != nil {
-		return false, err
-	}
+) (configSnapshot, bool, error) {
 	defer func() { _ = res.Close() }()
 
 	var boundMetricsAddr string
-	if res.MetricsAddr != "" {
-		adminSrv, err := admin.Start(res.MetricsAddr, res.Engine, res.Logger)
-		if err != nil {
-			return false, err
-		}
+	if adminSrv != nil {
 		defer func() { _ = adminSrv.Close() }()
 		boundMetricsAddr = adminSrv.Addr()
 		res.Logger.Info("admin metrics server active", "addr", boundMetricsAddr)
@@ -212,9 +274,14 @@ func runPipelineOnce(
 	for {
 		select {
 		case runErr := <-doneCh:
-			return false, runErr
+			return configSnapshot{}, false, runErr
 		case <-reloadCh:
-			if err := config.ValidateFile(configPath, loadCfg); err != nil {
+			snap, err := readConfigSnapshot(configPath, loadCfg)
+			if err != nil {
+				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
+				continue
+			}
+			if err := config.Validate(snap.absPath, snap.data, snap.cfg); err != nil {
 				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
 				continue
 			}
@@ -223,7 +290,7 @@ func runPipelineOnce(
 			if err := <-doneCh; err != nil {
 				res.Logger.Warn("error stopping pipeline for reload", "err", err)
 			}
-			return true, nil
+			return snap, true, nil
 		}
 	}
 }
