@@ -32,8 +32,8 @@ type Packet struct {
 	Meta map[string]any
 
 	// Decoded L3/L4 wire headers and capture metadata when available (e.g.
-	// from io/afpacket, io/tun, io/wireguard, or io/pcap_reader). Nil for L4
-	// socket inputs.
+	// from modules/io/afpacket, modules/io/tun, modules/io/wireguard, or
+	// modules/io/pcap). Nil for L4 socket inputs.
 	IP      *IPHeader
 	TCP     *TCPHeader
 	ICMP    *ICMPHeader

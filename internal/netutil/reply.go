@@ -22,8 +22,8 @@ type comparableReplyWriter interface {
 }
 
 // ReplyOutput is a comparable value-type engine.Output adapter forwarding
-// Write calls to a parent ReplyWriter (io/tcp.Server, io/udp.Server,
-// io/tun.Device).
+// Write calls to a parent ReplyWriter (modules/io/tcp.Server,
+// modules/io/udp.Server, modules/io/tun.Device).
 type ReplyOutput[T comparableReplyWriter] struct {
 	Parent T
 }

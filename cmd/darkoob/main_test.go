@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/io/udp"
+	"github.com/mazdakn/darkoob/modules/io/udp"
 	"github.com/mazdakn/darkoob/starlark/config"
 )
 

@@ -3,10 +3,10 @@
 //
 // Flows are indexed by a 5-tuple (proto, src, dst) with dual-tuple
 // conntrack-style lookup:
-//   - For symmetric L3 flows (e.g. io/tun <-> io/wireguard), forward packets
-//     (A -> B) and reverse packets (B -> A) automatically resolve to the same
-//     *Flow with DirForward and DirReverse respectively.
-//   - For NAT or proxy flows (e.g. io/udp Server -> Client), outputs can
+//   - For symmetric L3 flows (e.g. modules/io/tun <-> modules/io/wireguard),
+//     forward packets (A -> B) and reverse packets (B -> A) automatically
+//     resolve to the same *Flow with DirForward and DirReverse respectively.
+//   - For NAT or proxy flows (e.g. modules/io/udp Server -> Client), outputs can
 //     register an asymmetric reply tuple via Table.BindReplyTuple so upstream
 //     replies resolve to the exact same *Flow and share its metadata.
 package flow

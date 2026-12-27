@@ -7,8 +7,9 @@ import (
 )
 
 // CaptureMeta holds raw wire capture metadata populated by L3 capture inputs
-// (such as io/afpacket, io/tun, io/wireguard, and io/pcap_reader) and consumed
-// by wire-level sinks (such as io/pcap, io/tun, and io/wireguard).
+// (such as modules/io/afpacket, modules/io/tun, modules/io/wireguard, and
+// modules/io/pcap) and consumed by wire-level sinks (such as modules/io/pcap,
+// modules/io/tun, and modules/io/wireguard).
 type CaptureMeta struct {
 	Raw         []byte
 	Timestamp   time.Time

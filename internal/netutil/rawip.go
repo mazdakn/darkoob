@@ -110,8 +110,8 @@ func ValidateIfaceName(name string) error {
 	return nil
 }
 
-// RawIPLoopConfig configures RunRawIPLoop for raw L3 packet inputs (io/afpacket,
-// io/tun).
+// RawIPLoopConfig configures RunRawIPLoop for raw L3 packet inputs
+// (modules/io/afpacket, modules/io/tun).
 type RawIPLoopConfig struct {
 	Label         string
 	Name          string

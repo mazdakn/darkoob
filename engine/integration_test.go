@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/udp"
+	"github.com/mazdakn/darkoob/modules/io/udp"
+	"github.com/mazdakn/darkoob/modules/transform/filter"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {

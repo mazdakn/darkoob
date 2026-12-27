@@ -4,9 +4,9 @@
 
 ## Architecture
 
-- **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`io/udp` server, `io/tcp` server, `io/afpacket`, `io/tun`, `io/wireguard`, `io/pcap` reader, `io/udp` & `io/tcp` client reply ports).
-- **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`transform/filter`, `transform/inspect`, `transform/echo`, `starlark`).
-- **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`io/udp` client, `io/tcp` client, `io/udp` & `io/tcp` server reply ports, `io/pcap`, `io/tun` reply port, `io/wireguard`).
+- **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`modules/io/udp` server, `modules/io/tcp` server, `modules/io/afpacket`, `modules/io/tun`, `modules/io/wireguard`, `modules/io/pcap` reader, `modules/io/udp` & `modules/io/tcp` client reply ports).
+- **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`modules/transform/filter`, `modules/transform/inspect`, `modules/transform/echo`, `starlark`).
+- **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`modules/io/udp` client, `modules/io/tcp` client, `modules/io/udp` & `modules/io/tcp` server reply ports, `modules/io/pcap`, `modules/io/tun` reply port, `modules/io/wireguard`).
 - **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
 - **FanOut / Router / FanIn** (`engine.FanOut`, `engine.Router`, `engine.Engine.Bind`): broadcasts cloned packets across goroutines/channels (`FanOut`), synchronously routes packets to a single branch (`Router`), or multiplexes multiple inputs into a chain (`Bind`).
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
@@ -21,9 +21,9 @@ import (
 	"log"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/udp"
+	"github.com/mazdakn/darkoob/modules/io/udp"
+	"github.com/mazdakn/darkoob/modules/transform/filter"
 	"github.com/mazdakn/darkoob/net/proto"
-	"github.com/mazdakn/darkoob/transform/filter"
 )
 
 func main() {
@@ -91,11 +91,11 @@ flt = transform.filter(
 chain("proxy", input = edge, transforms = [flt], output = up, reverse = True)
 ```
 
-Run a Starlark pipeline with optional `--var` overrides (see [`docs/reference.md`](docs/reference.md) for the full DSL/module reference and [`examples/`](examples/README.md) for ready-to-use recipes):
+Run a Starlark pipeline with optional `--var` overrides (see [`docs/reference.md`](docs/reference.md) for the full DSL/module reference and [`samples/`](samples/README.md) for ready-to-use recipes):
 
 ```sh
-./bin/darkoob validate examples/udp_proxy_tap.star
-./bin/darkoob run examples/udp_proxy_tap.star --var remote=127.0.0.1:9001
+./bin/darkoob validate samples/udp_proxy_tap.star
+./bin/darkoob run samples/udp_proxy_tap.star --var remote=127.0.0.1:9001
 ```
 
 ## Container Image
@@ -104,7 +104,7 @@ Build a minimal static (`CGO_ENABLED=0`) container image:
 
 ```sh
 docker build -t darkoob .
-docker run --rm -v "$PWD/examples:/examples:ro" darkoob validate /examples/udp_proxy_tap.star
+docker run --rm -v "$PWD/samples:/samples:ro" darkoob validate /samples/udp_proxy_tap.star
 ```
 
 ## CLI
@@ -112,14 +112,14 @@ docker run --rm -v "$PWD/examples:/examples:ro" darkoob validate /examples/udp_p
 ```sh
 make build
 ./bin/darkoob run --config pipeline.star
-./bin/darkoob run examples/udp_proxy.star --var listen=127.0.0.1:9000 --var remote=127.0.0.1:9001
+./bin/darkoob run samples/udp_proxy.star --var listen=127.0.0.1:9000 --var remote=127.0.0.1:9001
 ```
 
 Commands:
 - `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`, `--metrics-addr`; supports `SIGHUP` config reload)
 - `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
 - `darkoob graph` — render a Starlark pipeline topology as a Mermaid (`--format mermaid`) or Graphviz DOT (`--format dot`) diagram
-- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `io/wireguard` tunnel (`--socket`)
+- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `modules/io/wireguard` tunnel (`--socket`)
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
 
@@ -140,15 +140,15 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | `net/proto` | IP protocol numbers and name/number parsing |
 | [`starlark`](docs/reference.md#starlark-transformstarlark) | Sandboxed Starlark runtime, packet transformer (`NewTransformer`), flow lifecycle hooks (`OnCreate`, `OnEstablished`, `OnExpire`), and Starlark/Go conversion helpers |
 | `starlark/config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`, `RenderGraph`) wiring directly into `engine.Engine` |
-| [`transform/filter`](docs/reference.md#transformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
-| [`transform/inspect`](docs/reference.md#transforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
-| [`transform/echo`](docs/reference.md#transformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
-| [`io/afpacket`](docs/reference.md#ioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
-| [`io/pcap`](docs/reference.md#iopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
-| [`io/tun`](docs/reference.md#iotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` |
-| [`io/tcp`](docs/reference.md#iotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
-| [`io/udp`](docs/reference.md#ioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
-| [`io/wireguard`](docs/reference.md#iowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` (in-memory virtual TUN + optional UAPI socket) |
+| [`modules/transform/filter`](docs/reference.md#modulestransformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
+| [`modules/transform/inspect`](docs/reference.md#modulestransforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
+| [`modules/transform/echo`](docs/reference.md#modulestransformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |
+| [`modules/io/afpacket`](docs/reference.md#modulesioafpacket) | Linux Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` |
+| [`modules/io/pcap`](docs/reference.md#modulesiopcap) | Standard `.pcap` reader `Input` (`io.pcap_reader`) and writer `Output` (`io.pcap`) |
+| [`modules/io/tun`](docs/reference.md#modulesiotun) | Linux L3 TUN interface `Input` and `ReplyOutput()` |
+| [`modules/io/tcp`](docs/reference.md#modulesiotcp) | TCP `Server` `Input` (`io.tcp_server`, `ReplyOutput()`) and `Client` `Output` (`io.tcp_client`, `ReplyInput()`) |
+| [`modules/io/udp`](docs/reference.md#modulesioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
+| [`modules/io/wireguard`](docs/reference.md#modulesiowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` (in-memory virtual TUN + optional UAPI socket) |
 | `cmd/darkoob` | CLI binary (`run`, `validate`, `graph`, `wg`, `version`) |
 | [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
 

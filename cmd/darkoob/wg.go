@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mazdakn/darkoob/io/wireguard"
+	"github.com/mazdakn/darkoob/modules/io/wireguard"
 )
 
 func newWGCmd() *cobra.Command {

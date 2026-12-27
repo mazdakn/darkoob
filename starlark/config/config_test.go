@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/io/pcap"
-	"github.com/mazdakn/darkoob/io/tcp"
-	"github.com/mazdakn/darkoob/io/udp"
-	"github.com/mazdakn/darkoob/io/wireguard"
+	"github.com/mazdakn/darkoob/modules/io/pcap"
+	"github.com/mazdakn/darkoob/modules/io/tcp"
+	"github.com/mazdakn/darkoob/modules/io/udp"
+	"github.com/mazdakn/darkoob/modules/io/wireguard"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/starlark/config"
@@ -768,13 +768,13 @@ chain("rev", input = up.reply, output = srv.reply)
 	}
 }
 
-func TestValidateAllExamples(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.star"))
+func TestValidateAllSamples(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "..", "samples", "*.star"))
 	if err != nil {
-		t.Fatalf("glob examples: %v", err)
+		t.Fatalf("glob samples: %v", err)
 	}
 	if len(paths) == 0 {
-		t.Fatal("expected at least one example script in examples/*.star")
+		t.Fatal("expected at least one sample script in samples/*.star")
 	}
 	for _, p := range paths {
 		t.Run(filepath.Base(p), func(t *testing.T) {
@@ -806,7 +806,7 @@ func TestValidateAllExamples(t *testing.T) {
 	}
 	for _, tc := range varCases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join("..", "..", "examples", tc.file)
+			p := filepath.Join("..", "..", "samples", tc.file)
 			if err := config.ValidateFile(p, config.LoadConfig{Vars: tc.vars}); err != nil {
 				t.Fatalf("ValidateFile(%s, %v): %v", tc.file, tc.vars, err)
 			}

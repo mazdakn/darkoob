@@ -1,21 +1,21 @@
 # darkoob Reference
 
-Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`, `darkoob validate`, `darkoob graph`). For Go library types and constructors, use `go doc` on each package (e.g. `go doc github.com/mazdakn/darkoob/io/udp`). For runnable recipes, see [`examples/`](../examples/README.md).
+Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`, `darkoob validate`, `darkoob graph`). For Go library types and constructors, use `go doc` on each package (e.g. `go doc github.com/mazdakn/darkoob/modules/io/udp`). For runnable recipes, see [`samples/`](../samples/README.md).
 
 ## Table of Contents
 
 - [Core Builtins](#core-builtins) (`var`, `vars`, `engine`, `flows`, `chain`, `fanout`, `router`, `route`, `rule`, `peer`)
 - [I/O Modules (`io.*`)](#io-modules)
-  - [`io.udp_server` / `io.udp_client`](#ioudp)
-  - [`io.tcp_server` / `io.tcp_client`](#iotcp)
-  - [`io.afpacket`](#ioafpacket)
-  - [`io.tun`](#iotun)
-  - [`io.wireguard`](#iowireguard)
-  - [`io.pcap` / `io.pcap_reader`](#iopcap)
+  - [`io.udp_server` / `io.udp_client`](#modulesioudp)
+  - [`io.tcp_server` / `io.tcp_client`](#modulesiotcp)
+  - [`io.afpacket`](#modulesioafpacket)
+  - [`io.tun`](#modulesiotun)
+  - [`io.wireguard`](#modulesiowireguard)
+  - [`io.pcap` / `io.pcap_reader`](#modulesiopcap)
 - [Transform Modules (`transform.*`)](#transform-modules)
-  - [`transform.filter`](#transformfilter)
-  - [`transform.inspect`](#transforminspect)
-  - [`transform.echo`](#transformecho)
+  - [`transform.filter`](#modulestransformfilter)
+  - [`transform.inspect`](#modulestransforminspect)
+  - [`transform.echo`](#modulestransformecho)
   - [`transform.starlark`](#transformstarlark)
 
 ---
@@ -53,7 +53,7 @@ Enables and configures the pipeline's dual-tuple flow/session table (all keyword
 | `on_established` | `hook` or `list` | — | Starlark hook(s) run when reverse traffic establishes a flow |
 | `on_expire` | `hook` or `list` | — | Starlark hook(s) run on flow expiration |
 
-Each hook entry accepts either an inline code string or a dict `{"code": ..., "file": ..., "entry": ..., "max_steps": ...}` (paths are sandboxed to the config directory). Example: [`examples/flow_hooks_rewrite.star`](../examples/flow_hooks_rewrite.star).
+Each hook entry accepts either an inline code string or a dict `{"code": ..., "file": ..., "entry": ..., "max_steps": ...}` (paths are sandboxed to the config directory). Example: [`samples/flow_hooks_rewrite.star`](../samples/flow_hooks_rewrite.star).
 
 ### `chain(name, ...)`
 
@@ -99,7 +99,7 @@ Synchronously dispatches each packet to the first matching `route(...)` (or `def
 
 ### `route(to, name=..., <matchers...>)`
 
-Matches packets inside a `router` using the same matcher kwargs as [`rule(...)`](#rule-criteria). `to` may be passed positionally or as a keyword argument. Examples: [`examples/udp_router.star`](../examples/udp_router.star), [`examples/tls_sni_router.star`](../examples/tls_sni_router.star).
+Matches packets inside a `router` using the same matcher kwargs as [`rule(...)`](#rule-criteria). `to` may be passed positionally or as a keyword argument. Examples: [`samples/udp_router.star`](../samples/udp_router.star), [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
 
 ### Ports
 
@@ -109,12 +109,12 @@ Bidirectional I/O modules expose their reply endpoint via `.reply` (`edge.reply`
 
 ## I/O Modules
 
-### `io/udp`
+### `modules/io/udp`
 
 - **`io.udp_server(name, ...)`** — `Input` with output port `.reply` (`edge.reply`). Supports multi-worker `SO_REUSEPORT` on Unix.
 - **`io.udp_client(name, ...)`** — `Output`; with `bidirectional = True`, tracks per-client upstream sockets, drops spoofed sources (unless `use_packet_dst = True`), binds flow reply tuples, and exposes input port `.reply` (`up.reply`).
 
-Example: [`examples/udp_proxy_tap.star`](../examples/udp_proxy_tap.star).
+Example: [`samples/udp_proxy_tap.star`](../samples/udp_proxy_tap.star).
 
 **`io.udp_server`**
 
@@ -138,12 +138,12 @@ Example: [`examples/udp_proxy_tap.star`](../examples/udp_proxy_tap.star).
 | `read_buffer_size` | `int` | `65536` | Upstream reply read buffer bytes |
 | `reply_buffer_size` | `int` | `256` | Reply channel capacity |
 
-### `io/tcp`
+### `modules/io/tcp`
 
 - **`io.tcp_server(name, ...)`** — `Input` emitting stream chunks as packets, with output port `.reply` writing back over each client's TCP connection.
 - **`io.tcp_client(name, ...)`** — `Output`; with `bidirectional = True`, maintains per-client upstream TCP connections, binds flow reply tuples, and exposes input port `.reply`.
 
-Example: [`examples/tcp_proxy_filter.star`](../examples/tcp_proxy_filter.star).
+Example: [`samples/tcp_proxy_filter.star`](../samples/tcp_proxy_filter.star).
 
 **`io.tcp_server`**
 
@@ -169,9 +169,9 @@ Example: [`examples/tcp_proxy_filter.star`](../examples/tcp_proxy_filter.star).
 | `read_buffer_size` | `int` | `32768` | Upstream read chunk size in bytes |
 | `reply_buffer_size` | `int` | `256` | Reply channel capacity |
 
-### `io/afpacket`
+### `modules/io/afpacket`
 
-Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring `CAP_NET_RAW` (no `libpcap`/`tcpdump`). Decodes IPv4/IPv6 + L4 headers and attaches `Packet.Capture` metadata (raw bytes, timestamp, link type `101`, and original length) for `io.pcap`. Example: [`examples/packet_capture.star`](../examples/packet_capture.star).
+Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring `CAP_NET_RAW` (no `libpcap`/`tcpdump`). Decodes IPv4/IPv6 + L4 headers and attaches `Packet.Capture` metadata (raw bytes, timestamp, link type `101`, and original length) for `io.pcap`. Example: [`samples/packet_capture.star`](../samples/packet_capture.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -180,9 +180,9 @@ Linux-only Raw IP L3 (`AF_PACKET` `SOCK_DGRAM`) packet capture `Input` requiring
 | `snaplen` | `int` | `65535` | Maximum captured bytes per packet |
 | `max_packets` | `int` | `0` | Stop cleanly after emitting `n` packets (`0` = unlimited) |
 
-### `io/tun`
+### `modules/io/tun`
 
-Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` and `/dev/net/tun`. Emits decoded IPv4/IPv6 packets with raw bytes in `Packet.Capture.Raw`; `.reply` injects raw IP bytes back into the interface. Example: [`examples/wireguard_firewall.star`](../examples/wireguard_firewall.star).
+Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` and `/dev/net/tun`. Emits decoded IPv4/IPv6 packets with raw bytes in `Packet.Capture.Raw`; `.reply` injects raw IP bytes back into the interface. Example: [`samples/wireguard_firewall.star`](../samples/wireguard_firewall.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -192,9 +192,9 @@ Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` an
 | `address` | `string` | `""` | Optional IPv4 CIDR to assign (e.g. `"10.100.0.1/24"`) |
 | `up` | `bool` | `False` | Bring the interface UP on creation |
 
-### `io/wireguard`
+### `modules/io/wireguard`
 
-Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` and an in-memory virtual TUN, with input port `.reply` for decrypted inbound packets (requires no kernel WireGuard, `/dev/net/tun`, or `CAP_NET_ADMIN`). Keys accept 32-byte base64 or 64-char hex. Example: [`examples/wireguard_firewall.star`](../examples/wireguard_firewall.star).
+Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` and an in-memory virtual TUN, with input port `.reply` for decrypted inbound packets (requires no kernel WireGuard, `/dev/net/tun`, or `CAP_NET_ADMIN`). Keys accept 32-byte base64 or 64-char hex. Example: [`samples/wireguard_firewall.star`](../samples/wireguard_firewall.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -209,9 +209,9 @@ Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` 
 
 **`peer(...)`** (keyword arguments only): `public_key` (required), `preshared_key`, `endpoint` (`ip:port`), `allowed_ips` (string or list of CIDRs), `persistent_keepalive` (seconds).
 
-### `io/pcap`
+### `modules/io/pcap`
 
-Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `Packet.Capture.Raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"`. `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`examples/pcap_replay_filter.star`](../examples/pcap_replay_filter.star).
+Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `Packet.Capture.Raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"`. `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`samples/pcap_replay_filter.star`](../samples/pcap_replay_filter.star).
 
 **`io.pcap`**
 
@@ -237,7 +237,7 @@ Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Inpu
 
 ## Transform Modules
 
-### `transform/filter`
+### `modules/transform/filter`
 
 Immutable, lock-free firewall-style packet filter. Rules are sorted by ascending `order` (first match wins); unmatched packets take `default_action`. Exposes per-rule Prometheus counters (`darkoob_filter_rule_packets_total`, `darkoob_filter_rule_bytes_total`). When `trace = True`, records inspected rules under `pkt.Meta["filter.trace"]`.
 
@@ -272,9 +272,9 @@ All criteria on a `rule(...)` (and `route(...)`) are ANDed; multiple values in a
 | `icmp_code` / `not_icmp_code` | Decoded ICMP/ICMPv6 message code (`0..255`) |
 | `payload` | RE2 regular expression matched against `pkt.Payload` |
 
-### `transform/inspect`
+### `modules/transform/inspect`
 
-Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Example: [`examples/tls_sni_router.star`](../examples/tls_sni_router.star).
+Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Example: [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -289,9 +289,9 @@ Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and 
 | HTTP/1.x | `"http"` | `http.method`, `http.path`, `http.host` (lowercase) |
 | SSH | `"ssh"` | `ssh.banner` |
 
-### `transform/echo`
+### `modules/transform/echo`
 
-Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in place, optionally prepending `prefix` to `pkt.Payload`. Example: [`examples/echo.star`](../examples/echo.star).
+Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in place, optionally prepending `prefix` to `pkt.Payload`. Example: [`samples/echo.star`](../samples/echo.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -300,7 +300,7 @@ Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in pl
 
 ### `starlark` (`transform.starlark`)
 
-Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (and its `*flow.Flow` when tracked). Example: [`examples/flow_hooks_rewrite.star`](../examples/flow_hooks_rewrite.star).
+Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (and its `*flow.Flow` when tracked). Example: [`samples/flow_hooks_rewrite.star`](../samples/flow_hooks_rewrite.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |

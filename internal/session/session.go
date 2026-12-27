@@ -1,5 +1,5 @@
 // Package session provides a generic, bounded, idle-reaped session table and
-// reply engine.Input adapter shared by io/tcp and io/udp.
+// reply engine.Input adapter shared by modules/io/tcp and modules/io/udp.
 package session
 
 import (
