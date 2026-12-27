@@ -211,9 +211,12 @@ func TestTableKeepOnReadExitReapIdleAndClose(t *testing.T) {
 		t.Fatalf("expected background reaper to close idle session, closed=%v len=%d", closed.Load(), tbl.Len())
 	}
 
-	// EmitReply on closed session returns false.
-	if tbl.EmitReply(sess, &packet.Packet{}) {
-		t.Fatal("expected EmitReply on closed session to return false")
+	// EmitReply on closed session must deterministically return false even when
+	// the reply channel has ample free buffer space.
+	for range 20 {
+		if tbl.EmitReply(sess, &packet.Packet{}) {
+			t.Fatal("expected EmitReply on closed session to return false")
+		}
 	}
 
 	// ReplyInput.Run exits cleanly when Table.Close is called.

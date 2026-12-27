@@ -262,6 +262,13 @@ func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
 		return false
 	}
 	select {
+	case <-sess.closed:
+		return false
+	case <-t.done:
+		return false
+	default:
+	}
+	select {
 	case t.replies <- pkt:
 		return true
 	case <-sess.closed:

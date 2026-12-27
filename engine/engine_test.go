@@ -1077,6 +1077,41 @@ func TestControlEOFPropagationAndCounters(t *testing.T) {
 	}
 }
 
+func TestFanOutWriteHonorsPreCanceledContextDeterministically(t *testing.T) {
+	out := &controlCaptureOutput{name: "ctrl"}
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:       "fo",
+		Branches:   []engine.Output{out},
+		BufferSize: 32,
+	})
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
+	eng := engine.New(engine.Config{})
+	_ = eng.AddChain(ch)
+	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = eng.Stop(context.Background()) }()
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for range 20 {
+		if err := fo.Write(canceled, makeUDP("x")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("FanOut.Write(canceled) = %v; want context.Canceled", err)
+		}
+		if err := fo.WriteControl(canceled, &packet.Packet{EOF: true}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("FanOut.WriteControl(canceled) = %v; want context.Canceled", err)
+		}
+	}
+	if stats := fo.Stats(); stats.Dispatched != 0 || stats.Dropped != 20 {
+		t.Fatalf("fanout stats = %+v; want dispatched=0 dropped=20", stats)
+	}
+}
+
 type discardOutput struct{}
 
 func (discardOutput) Name() string                                    { return "discard" }

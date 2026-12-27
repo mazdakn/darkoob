@@ -283,12 +283,24 @@ func (f *FanOut) enqueueControl(ctx context.Context, ch chan *packet.Packet, sto
 		return nil
 	}
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case <-stopCh:
+		return context.Canceled
+	case <-ctxDone:
+		return ctx.Err()
+	default:
+	}
+
 	select {
 	case ch <- pkt:
 		return nil
 	case <-stopCh:
 		return context.Canceled
-	case <-ctx.Done():
+	case <-ctxDone:
 		return ctx.Err()
 	}
 }
@@ -307,6 +319,20 @@ func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-c
 		return nil
 	}
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case <-stopCh:
+		f.dropped.Add(1)
+		return context.Canceled
+	case <-ctxDone:
+		f.dropped.Add(1)
+		return ctx.Err()
+	default:
+	}
+
 	select {
 	case ch <- pkt:
 		f.dispatched.Add(1)
@@ -314,7 +340,7 @@ func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-c
 	case <-stopCh:
 		f.dropped.Add(1)
 		return context.Canceled
-	case <-ctx.Done():
+	case <-ctxDone:
 		f.dropped.Add(1)
 		return ctx.Err()
 	}
