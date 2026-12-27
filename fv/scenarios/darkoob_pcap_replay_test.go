@@ -43,7 +43,7 @@ func TestDarkoobPCAPReplay(t *testing.T) {
 		t.Fatalf("create upstream: %v", err)
 	}
 
-	if _, err := upstream.StartDarkoobEcho(ctx, "upstream", "172.30.60.20:9001", "up:"); err != nil {
+	if _, err := upstream.StartDarkoobEcho(ctx, "udp", "upstream", "172.30.60.20:9001", "up:"); err != nil {
 		t.Fatalf("start upstream echo: %v", err)
 	}
 
@@ -65,9 +65,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 
 	// 1. Send two UDP messages through the gateway so both are captured in the tap pcap.
 	for i, msg := range []string{"ok-1", "ok-2"} {
-		out, err := client.Exec(ctx, []string{
-			"sh", "-c", fmt.Sprintf("printf '%s' | nc -u -w 1 172.30.60.254 9000", msg),
-		})
+		out, err := client.SendUDP(ctx, "172.30.60.254", 9000, msg)
 		if err != nil {
 			t.Fatalf("packet %d failed: %v\n%s", i+1, err, out)
 		}
@@ -93,10 +91,7 @@ out = io.pcap("out", path = %q, link_type = "raw", sync = True)
 chain("replay", input = src, transforms = [flt], output = out)
 `, capturedPath, replayedPath)
 
-	if err := gateway.Container.CopyToContainer(ctx, []byte(replayCfg), "/tmp/replay.star", 0o600); err != nil {
-		t.Fatalf("copy replay.star: %v", err)
-	}
-	if out, err := gateway.Exec(ctx, []string{"/tmp/darkoob", "run", "-c", "/tmp/replay.star"}); err != nil {
+	if out, err := gateway.RunDarkoob(ctx, "replay", replayCfg); err != nil {
 		t.Fatalf("offline pcap replay failed: %v\n%s", err, out)
 	}
 

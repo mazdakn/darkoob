@@ -49,16 +49,8 @@ var (
 
 // NewRouter creates a synchronous single-target packet Router.
 func NewRouter(cfg RouterConfig) (*Router, error) {
-	if cfg.Name == "" {
-		return nil, fmt.Errorf("router name must not be empty")
-	}
-	if len(cfg.Branches) == 0 {
-		return nil, fmt.Errorf("router %q: at least one branch is required", cfg.Name)
-	}
-	for _, out := range cfg.Branches {
-		if out == nil {
-			return nil, fmt.Errorf("router %q: branch output must not be nil", cfg.Name)
-		}
+	if err := validateBranches("router", cfg.Name, cfg.Branches); err != nil {
+		return nil, err
 	}
 	if cfg.Route == nil {
 		return nil, fmt.Errorf("router %q: route function must not be nil", cfg.Name)

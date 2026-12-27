@@ -54,20 +54,10 @@ func TestDarkoobTCPInspectRoutingAndAdmin(t *testing.T) {
 	}
 
 	// Start pure-darkoob TCP echo backends on api and web nodes.
-	apiBackendCfg := `
-srv = io.tcp_server("srv", listen = "172.30.50.21:9100")
-ec  = transform.echo("ec", prefix = "API:")
-chain("echo", input = srv, transforms = [ec], output = srv.reply)
-`
-	if _, err := apiNode.StartDarkoob(ctx, "api-echo", apiBackendCfg, "tcp listener active"); err != nil {
+	if _, err := apiNode.StartDarkoobEcho(ctx, "tcp", "api", "172.30.50.21:9100", "API:"); err != nil {
 		t.Fatalf("start api tcp echo: %v", err)
 	}
-	webBackendCfg := `
-srv = io.tcp_server("srv", listen = "172.30.50.22:9200")
-ec  = transform.echo("ec", prefix = "WEB:")
-chain("echo", input = srv, transforms = [ec], output = srv.reply)
-`
-	if _, err := webNode.StartDarkoob(ctx, "web-echo", webBackendCfg, "tcp listener active"); err != nil {
+	if _, err := webNode.StartDarkoobEcho(ctx, "tcp", "web", "172.30.50.22:9200", "WEB:"); err != nil {
 		t.Fatalf("start web tcp echo: %v", err)
 	}
 
@@ -104,9 +94,7 @@ chain("reverse", input = [api_up.reply, web_up.reply], fan_in = True, output = e
 	}
 
 	// 1. Host: api.local routes to API backend.
-	apiOut, err := client.Exec(ctx, []string{
-		"sh", "-c", "printf 'GET /v1 HTTP/1.1\\r\\nHost: api.local\\r\\n\\r\\n' | nc -w 1 172.30.50.254 8080",
-	})
+	apiOut, err := client.SendTCP(ctx, "172.30.50.254", 8080, "GET /v1 HTTP/1.1\r\nHost: api.local\r\n\r\n")
 	if err != nil {
 		t.Fatalf("api.local TCP request failed: %v\n%s", err, apiOut)
 	}
@@ -115,9 +103,7 @@ chain("reverse", input = [api_up.reply, web_up.reply], fan_in = True, output = e
 	}
 
 	// 2. Host: www.local falls through to default WEB backend.
-	webOut, err := client.Exec(ctx, []string{
-		"sh", "-c", "printf 'GET / HTTP/1.1\\r\\nHost: www.local\\r\\n\\r\\n' | nc -w 1 172.30.50.254 8080",
-	})
+	webOut, err := client.SendTCP(ctx, "172.30.50.254", 8080, "GET / HTTP/1.1\r\nHost: www.local\r\n\r\n")
 	if err != nil {
 		t.Fatalf("www.local TCP request failed: %v\n%s", err, webOut)
 	}
@@ -126,9 +112,7 @@ chain("reverse", input = [api_up.reply, web_up.reply], fan_in = True, output = e
 	}
 
 	// 3. Host: blocked.local is dropped by flow_meta filter rule.
-	blockedOut, _ := client.Exec(ctx, []string{
-		"sh", "-c", "printf 'GET /secret HTTP/1.1\\r\\nHost: blocked.local\\r\\n\\r\\n' | nc -w 1 172.30.50.254 8080",
-	})
+	blockedOut, _ := client.SendTCP(ctx, "172.30.50.254", 8080, "GET /secret HTTP/1.1\r\nHost: blocked.local\r\n\r\n")
 	if blockedOut != "" {
 		t.Fatalf("expected blocked.local to be dropped, got %q", blockedOut)
 	}

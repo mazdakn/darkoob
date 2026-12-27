@@ -39,18 +39,20 @@ type Config struct {
 
 // Validate checks c for invalid field values without opening a TUN device.
 func (c Config) Validate() error {
+	_, err := c.validateAndParseAddress()
+	return err
+}
+
+func (c Config) validateAndParseAddress() (netip.Prefix, error) {
 	if c.Interface != "" {
 		if err := netutil.ValidateIfaceName(c.Interface); err != nil {
-			return fmt.Errorf("tun iface: %w", err)
+			return netip.Prefix{}, fmt.Errorf("tun iface: %w", err)
 		}
 	}
 	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
-		return fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
+		return netip.Prefix{}, fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
 	}
-	if _, err := parseAddress(c.Address); err != nil {
-		return err
-	}
-	return nil
+	return parseAddress(c.Address)
 }
 
 func parseAddress(raw string) (netip.Prefix, error) {
@@ -70,8 +72,8 @@ func parseAddress(raw string) (netip.Prefix, error) {
 type tunDevice interface {
 	readPacket(buf []byte) (int, error)
 	writePacket(buf []byte) error
-	resetDeadline()
-	wake()
+	ResetDeadline()
+	Wake()
 	Close() error
 }
 
@@ -82,7 +84,6 @@ type Device struct {
 	iface   string
 	mtu     int
 	address string
-	up      bool
 	logger  *slog.Logger
 	dev     tunDevice
 
@@ -99,7 +100,8 @@ var (
 // New opens and configures a Linux TUN interface (or adopts an injected test
 // device) and returns a ready-to-run Device.
 func New(cfg Config) (*Device, error) {
-	if err := cfg.Validate(); err != nil {
+	addr, err := cfg.validateAndParseAddress()
+	if err != nil {
 		return nil, err
 	}
 	if cfg.Name == "" {
@@ -111,10 +113,6 @@ func New(cfg Config) (*Device, error) {
 	if cfg.MTU == 0 {
 		cfg.MTU = defaultMTU
 	}
-	addr, err := parseAddress(cfg.Address)
-	if err != nil {
-		return nil, err
-	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -122,7 +120,6 @@ func New(cfg Config) (*Device, error) {
 	dev := cfg.dev
 	actualIface := cfg.Interface
 	if dev == nil {
-		var err error
 		dev, actualIface, err = openTUN(cfg.Interface, cfg.MTU, addr, cfg.Up)
 		if err != nil {
 			return nil, fmt.Errorf("tun %q: %w", cfg.Name, err)
@@ -139,7 +136,6 @@ func New(cfg Config) (*Device, error) {
 		iface:   actualIface,
 		mtu:     cfg.MTU,
 		address: addrStr,
-		up:      cfg.Up,
 		logger:  cfg.Logger,
 		dev:     dev,
 	}, nil
@@ -182,8 +178,8 @@ func (d *Device) Run(ctx context.Context, emit engine.EmitFunc) error {
 		Name:          d.name,
 		BufSize:       max(d.mtu+64, readBufferSize),
 		Logger:        d.logger,
-		ResetDeadline: d.dev.resetDeadline,
-		Wake:          d.dev.wake,
+		ResetDeadline: d.dev.ResetDeadline,
+		Wake:          d.dev.Wake,
 		Read: func(buf []byte) (int, uint32, string, error) {
 			n, err := d.dev.readPacket(buf)
 			return n, uint32(max(n, 0)), d.iface, err

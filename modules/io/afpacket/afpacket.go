@@ -63,8 +63,8 @@ func (c Config) Validate() error {
 
 type packetSource interface {
 	readPacket(buf []byte) (capLen int, origLen uint32, ifIndex int, err error)
-	resetDeadline()
-	wake()
+	ResetDeadline()
+	Wake()
 	Close() error
 }
 
@@ -159,8 +159,8 @@ func (c *Capture) Run(ctx context.Context, emit engine.EmitFunc) error {
 		BufSize:       c.snapLen,
 		MaxPackets:    c.maxPackets,
 		Logger:        c.logger,
-		ResetDeadline: c.src.resetDeadline,
-		Wake:          c.src.wake,
+		ResetDeadline: c.src.ResetDeadline,
+		Wake:          c.src.Wake,
 		Read: func(buf []byte) (int, uint32, string, error) {
 			capLen, origLen, ifIndex, err := c.src.readPacket(buf)
 			if err != nil || capLen <= 0 {

@@ -79,8 +79,7 @@ type Client struct {
 	flows          *flow.Table
 	logger         *slog.Logger
 
-	sessions  *session.Table[*tcpConn]
-	closeOnce sync.Once
+	sessions *session.Table[*tcpConn]
 }
 
 var (
@@ -110,16 +109,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		cfg.Logger = slog.Default()
 	}
 
-	var remoteAP netip.AddrPort
-	if cfg.RemoteAddr != "" {
-		addr, err := net.ResolveTCPAddr("tcp", cfg.RemoteAddr)
-		if err != nil {
-			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.RemoteAddr, err)
-		}
-		remoteAP = netutil.NormalizeAddrPort(addr.AddrPort())
-		if !remoteAP.IsValid() || remoteAP.Port() == 0 {
-			return nil, fmt.Errorf("resolve remote addr %q: invalid destination %v", cfg.RemoteAddr, remoteAP)
-		}
+	remoteAP, err := session.ResolveRemoteAddr("tcp", cfg.RemoteAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	c := &Client{
@@ -140,7 +132,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			ReplyBuffer:    cfg.ReplyBufferSize,
 			DisableReplies: !cfg.Bidirectional,
 			MatchTarget:    cfg.Bidirectional,
-			Logger:         cfg.Logger,
 		}),
 	}
 	return c, nil
@@ -163,16 +154,7 @@ func (c *Client) Status() (string, []slog.Attr) {
 
 // Write sends pkt.Payload to the resolved upstream TCP address.
 func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("tcp client %q: nil packet", c.name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	target, err := session.ResolveTarget("tcp client", c.name, c.usePacketDst, c.remoteAddr, pkt)
+	target, err := session.PrepareClientWrite("tcp client", c.name, ctx, pkt, c.usePacketDst, c.remoteAddr)
 	if err != nil {
 		return err
 	}
@@ -197,13 +179,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return err
 	}
 
-	if c.flows != nil && pkt.Flow != nil {
-		c.flows.BindReplyTuple(pkt.Flow, flow.Tuple{
-			Proto: proto.TCP,
-			Src:   target,
-			Dst:   clientAddr,
-		})
-	}
+	session.BindReplyFlow(c.flows, pkt, proto.TCP, target, clientAddr)
 
 	if len(pkt.Payload) == 0 {
 		return nil
@@ -266,20 +242,13 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 // ReplyInput returns a engine.Input that emits upstream TCP stream chunks in
 // bidirectional mode.
 func (c *Client) ReplyInput() engine.Input {
-	var tbl *session.Table[*tcpConn]
-	if c.bidirectional {
-		tbl = c.sessions
-	}
-	return session.NewReplyInput("tcp client", c.name, tbl, c, c.logger)
+	return session.NewReplyInput("tcp client", c.name, c.sessions, c, c.logger)
 }
 
 // Close shuts down all TCP connections and waits for upstream reader
 // goroutines to exit. Safe to call multiple times.
 func (c *Client) Close() error {
-	c.closeOnce.Do(func() {
-		_ = c.sessions.Close()
-	})
-	return nil
+	return c.sessions.Close()
 }
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {

@@ -48,20 +48,7 @@ type ReaderConfig struct {
 
 // Validate checks c for invalid field values without opening files.
 func (c ReaderConfig) Validate() error {
-	name := c.Name
-	if name == "" {
-		name = "pcap-reader"
-	}
-	if c.MaxPackets < 0 {
-		return fmt.Errorf("pcap reader max_packets must be non-negative, got %d", c.MaxPackets)
-	}
-	if c.Path != "" && c.Reader != nil {
-		return fmt.Errorf("pcap reader %q: cannot specify both path and custom reader", name)
-	}
-	if c.Path == "" && c.Reader == nil {
-		return fmt.Errorf("pcap reader %q: requires Path or Reader", name)
-	}
-	return nil
+	return validatePCAPConfig("pcap reader", "pcap-reader", c.Name, c.Path, c.Reader != nil, "reader", "Reader", c.MaxPackets)
 }
 
 // Reader is a pure-Go libpcap (.pcap) engine.Input that decodes classic
@@ -117,26 +104,28 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 		ownedFile = f
 	}
 
+	ok := false
+	defer func() {
+		if !ok && ownedFile != nil {
+			_ = ownedFile.Close()
+		}
+	}()
+
 	br := bufio.NewReader(src)
 	var hdr [globalHeaderSize]byte
 	if _, err := io.ReadFull(br, hdr[:]); err != nil {
-		if ownedFile != nil {
-			_ = ownedFile.Close()
-		}
 		return nil, fmt.Errorf("pcap reader %q: read global header: %w", cfg.Name, err)
 	}
 
 	order, nano, err := parseMagic(hdr[0:4])
 	if err != nil {
-		if ownedFile != nil {
-			_ = ownedFile.Close()
-		}
 		return nil, fmt.Errorf("pcap reader %q: %w", cfg.Name, err)
 	}
 
 	snapLen := order.Uint32(hdr[16:20])
 	linkType := order.Uint32(hdr[20:24])
 
+	ok = true
 	return &Reader{
 		name:       cfg.Name,
 		path:       cfg.Path,
@@ -293,9 +282,6 @@ func (r *Reader) decodeFrame(raw []byte, origLen uint32, ts time.Time) *packet.P
 	if len(l3) > 0 {
 		if pkt, ok := netutil.DecodeRawIP(l3, origLen, r.name, ts); ok {
 			if r.linkType != LinkTypeRaw {
-				if pkt.Capture == nil {
-					pkt.Capture = &packet.CaptureMeta{Timestamp: ts}
-				}
 				pkt.Capture.Raw = bytes.Clone(raw)
 				pkt.Capture.LinkType = r.linkType
 				pkt.Capture.HasLinkType = true

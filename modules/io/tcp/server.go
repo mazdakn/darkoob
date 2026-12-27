@@ -136,7 +136,6 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			Timeout:        cfg.IdleTimeout,
 			MaxSessions:    cfg.MaxConnections,
 			DisableReplies: true,
-			Logger:         cfg.Logger,
 		}),
 	}, nil
 }

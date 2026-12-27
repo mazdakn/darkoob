@@ -40,6 +40,13 @@ type FanOutConfig struct {
 	Backpressure Backpressure
 }
 
+type fanOutRun struct {
+	chans    []chan *packet.Packet
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
+}
+
 // FanOut implements Output and broadcasts cloned packets across N downstream
 // outputs connected via goroutines and bounded channels managed by Engine.
 type FanOut struct {
@@ -48,14 +55,8 @@ type FanOut struct {
 	bufSize      int
 	backpressure Backpressure
 
-	mu      sync.RWMutex
-	chans   []chan *packet.Packet
-	started bool
-	wg      sync.WaitGroup
-
-	stopMu   sync.Mutex
-	stopCh   chan struct{}
-	stopping bool
+	mu     sync.RWMutex
+	active atomic.Pointer[fanOutRun]
 
 	packetsIn  atomic.Uint64
 	dispatched atomic.Uint64
@@ -63,20 +64,30 @@ type FanOut struct {
 	errors     atomic.Uint64
 }
 
-var _ Output = (*FanOut)(nil)
+var (
+	_ Output          = (*FanOut)(nil)
+	_ MetricsReporter = (*FanOut)(nil)
+)
+
+func validateBranches(kind, name string, branches []Output) error {
+	if name == "" {
+		return fmt.Errorf("%s name must not be empty", kind)
+	}
+	if len(branches) == 0 {
+		return fmt.Errorf("%s %q: at least one branch is required", kind, name)
+	}
+	for _, out := range branches {
+		if out == nil {
+			return fmt.Errorf("%s %q: branch output must not be nil", kind, name)
+		}
+	}
+	return nil
+}
 
 // NewFanOut creates a goroutine-backed broadcast FanOut connector.
 func NewFanOut(cfg FanOutConfig) (*FanOut, error) {
-	if cfg.Name == "" {
-		return nil, fmt.Errorf("fan-out name must not be empty")
-	}
-	if len(cfg.Branches) == 0 {
-		return nil, fmt.Errorf("fan-out %q: at least one branch is required", cfg.Name)
-	}
-	for _, out := range cfg.Branches {
-		if out == nil {
-			return nil, fmt.Errorf("fan-out %q: branch output must not be nil", cfg.Name)
-		}
+	if err := validateBranches("fan-out", cfg.Name, cfg.Branches); err != nil {
+		return nil, err
 	}
 	if cfg.BufferSize < 0 {
 		return nil, fmt.Errorf("fan-out %q: buffer size must be positive, got %d", cfg.Name, cfg.BufferSize)
@@ -100,20 +111,19 @@ func (f *FanOut) Name() string {
 func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.started {
+	if f.active.Load() != nil {
 		return
 	}
-	f.stopMu.Lock()
-	f.stopCh = make(chan struct{})
-	f.stopping = false
-	f.stopMu.Unlock()
 
-	f.chans = make([]chan *packet.Packet, len(f.branches))
+	run := &fanOutRun{
+		chans:  make([]chan *packet.Packet, len(f.branches)),
+		stopCh: make(chan struct{}),
+	}
 	for i, branch := range f.branches {
 		ch := make(chan *packet.Packet, f.bufSize)
-		f.chans[i] = ch
+		run.chans[i] = ch
 		b := branch
-		f.wg.Go(func() {
+		run.wg.Go(func() {
 			for pkt := range ch {
 				if err := b.Write(ctx, pkt); err != nil {
 					if isCtxDone(err) {
@@ -127,31 +137,25 @@ func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error))
 			}
 		})
 	}
-	f.started = true
+	f.active.Store(run)
 }
 
 func (f *FanOut) stop() {
-	f.stopMu.Lock()
-	if f.stopCh != nil && !f.stopping {
-		f.stopping = true
-		close(f.stopCh)
+	if run := f.active.Load(); run != nil {
+		run.stopOnce.Do(func() { close(run.stopCh) })
 	}
-	f.stopMu.Unlock()
 
 	f.mu.Lock()
-	if !f.started {
-		f.mu.Unlock()
-		return
-	}
-	chans := f.chans
-	f.chans = nil
-	f.started = false
+	run := f.active.Swap(nil)
 	f.mu.Unlock()
 
-	for _, ch := range chans {
+	if run == nil {
+		return
+	}
+	for _, ch := range run.chans {
 		close(ch)
 	}
-	f.wg.Wait()
+	run.wg.Wait()
 }
 
 // Write broadcasts cloned copies of pkt to every branch. It must be called
@@ -165,25 +169,24 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	if !f.started {
+	run := f.active.Load()
+	if run == nil {
 		f.errors.Add(1)
 		return fmt.Errorf("fan-out %q: not started", f.name)
 	}
-	chans := f.chans
-	stopCh := f.stopCh
 
 	f.packetsIn.Add(1)
 
 	// Clone for each branch except the last so parallel goroutines never share
 	// mutable Payload slices or Meta maps while avoiding an extra allocation on
 	// the final branch.
-	last := len(chans) - 1
-	for i, ch := range chans {
+	last := len(run.chans) - 1
+	for i, ch := range run.chans {
 		outPkt := pkt
 		if i < last {
 			outPkt = pkt.Clone()
 		}
-		if err := f.enqueue(ctx, ch, stopCh, outPkt); err != nil {
+		if err := f.enqueue(ctx, ch, run.stopCh, outPkt); err != nil {
 			if rem := last - i; rem > 0 {
 				f.dropped.Add(uint64(rem))
 			}
@@ -228,5 +231,17 @@ func (f *FanOut) Stats() FanOutStats {
 		Dispatched: f.dispatched.Load(),
 		Dropped:    f.dropped.Load(),
 		Errors:     f.errors.Load(),
+	}
+}
+
+// Metrics implements MetricsReporter, exposing per-fanout packet counters.
+func (f *FanOut) Metrics() []Metric {
+	s := f.Stats()
+	lbl := map[string]string{"fanout": f.name}
+	return []Metric{
+		{Name: "darkoob_fanout_packets_in_total", Help: "Total packets entering a fanout.", Type: "counter", Labels: lbl, Value: float64(s.PacketsIn)},
+		{Name: "darkoob_fanout_dispatched_total", Help: "Total branch dispatches from a fanout.", Type: "counter", Labels: lbl, Value: float64(s.Dispatched)},
+		{Name: "darkoob_fanout_dropped_total", Help: "Total packets dropped by a fanout.", Type: "counter", Labels: lbl, Value: float64(s.Dropped)},
+		{Name: "darkoob_fanout_errors_total", Help: "Total branch write errors in a fanout.", Type: "counter", Labels: lbl, Value: float64(s.Errors)},
 	}
 }

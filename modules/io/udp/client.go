@@ -92,16 +92,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		cfg.Logger = slog.Default()
 	}
 
-	var remoteAP netip.AddrPort
-	if cfg.RemoteAddr != "" {
-		addr, err := net.ResolveUDPAddr("udp", cfg.RemoteAddr)
-		if err != nil {
-			return nil, fmt.Errorf("resolve remote addr %q: %w", cfg.RemoteAddr, err)
-		}
-		remoteAP = netutil.NormalizeAddrPort(addr.AddrPort())
-		if !remoteAP.IsValid() || remoteAP.Port() == 0 {
-			return nil, fmt.Errorf("resolve remote addr %q: invalid destination %v", cfg.RemoteAddr, remoteAP)
-		}
+	remoteAP, err := session.ResolveRemoteAddr("udp", cfg.RemoteAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	c := &Client{
@@ -121,7 +114,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			Timeout:     cfg.SessionTimeout,
 			MaxSessions: cfg.MaxSessions,
 			ReplyBuffer: cfg.ReplyBufferSize,
-			Logger:      cfg.Logger,
 		})
 	} else {
 		network := "udp"
@@ -155,16 +147,7 @@ func (c *Client) Status() (string, []slog.Attr) {
 
 // Write sends pkt.Payload to the resolved target UDP address.
 func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("udp client %q: nil packet", c.name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	target, err := session.ResolveTarget("udp client", c.name, c.usePacketDst, c.remoteAddr, pkt)
+	target, err := session.PrepareClientWrite("udp client", c.name, ctx, pkt, c.usePacketDst, c.remoteAddr)
 	if err != nil {
 		return err
 	}
@@ -202,13 +185,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return err
 	}
 
-	if c.flows != nil && pkt.Flow != nil {
-		c.flows.BindReplyTuple(pkt.Flow, flow.Tuple{
-			Proto: proto.UDP,
-			Src:   target,
-			Dst:   clientAddr,
-		})
-	}
+	session.BindReplyFlow(c.flows, pkt, proto.UDP, target, clientAddr)
 
 	_, err = sess.Value.conn.WriteToUDPAddrPort(pkt.Payload, target)
 	return err
@@ -225,13 +202,12 @@ func (c *Client) ReplyInput() engine.Input {
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		if !c.bidirectional {
-			if c.conn != nil {
-				closeErr = c.conn.Close()
-			}
-			return
+		if c.conn != nil {
+			closeErr = c.conn.Close()
 		}
-		closeErr = c.sessions.Close()
+		if err := c.sessions.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
 	})
 	return closeErr
 }

@@ -81,22 +81,25 @@ type Config struct {
 	MaxPackets int
 }
 
-// Validate checks c for invalid field values without creating files.
-func (c Config) Validate() error {
-	name := c.Name
+func validatePCAPConfig(label, defaultName, name, path string, hasCustom bool, customKind, customField string, maxPackets int) error {
 	if name == "" {
-		name = "pcap"
+		name = defaultName
 	}
-	if c.MaxPackets < 0 {
-		return fmt.Errorf("pcap max_packets must be non-negative, got %d", c.MaxPackets)
+	if maxPackets < 0 {
+		return fmt.Errorf("%s max_packets must be non-negative, got %d", label, maxPackets)
 	}
-	if c.Path != "" && c.Writer != nil {
-		return fmt.Errorf("pcap %q: cannot specify both path and custom writer", name)
+	if path != "" && hasCustom {
+		return fmt.Errorf("%s %q: cannot specify both path and custom %s", label, name, customKind)
 	}
-	if c.Path == "" && c.Writer == nil {
-		return fmt.Errorf("pcap %q: requires Path or Writer", name)
+	if path == "" && !hasCustom {
+		return fmt.Errorf("%s %q: requires Path or %s", label, name, customField)
 	}
 	return nil
+}
+
+// Validate checks c for invalid field values without creating files.
+func (c Config) Validate() error {
+	return validatePCAPConfig("pcap", "pcap", c.Name, c.Path, c.Writer != nil, "writer", "Writer", c.MaxPackets)
 }
 
 // Writer is a libpcap Output I/O module that writes darkoob Packets in standard
@@ -172,6 +175,13 @@ func New(cfg Config) (*Writer, error) {
 		ownedFile = f
 	}
 
+	ok := false
+	defer func() {
+		if !ok && ownedFile != nil {
+			_ = ownedFile.Close()
+		}
+	}()
+
 	syncFile := resolveSyncer(dst)
 
 	var hdr [globalHeaderSize]byte
@@ -183,20 +193,15 @@ func New(cfg Config) (*Writer, error) {
 	binary.LittleEndian.PutUint32(hdr[20:24], cfg.LinkType)
 
 	if _, err := dst.Write(hdr[:]); err != nil {
-		if ownedFile != nil {
-			_ = ownedFile.Close()
-		}
 		return nil, fmt.Errorf("pcap %q: write header: %w", cfg.Name, err)
 	}
 	if cfg.Sync && syncFile != nil {
 		if err := syncFile.Sync(); err != nil {
-			if ownedFile != nil {
-				_ = ownedFile.Close()
-			}
 			return nil, fmt.Errorf("pcap %q: sync header: %w", cfg.Name, err)
 		}
 	}
 
+	ok = true
 	return &Writer{
 		name:       cfg.Name,
 		path:       cfg.Path,

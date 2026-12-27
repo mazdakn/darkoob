@@ -102,12 +102,12 @@ chain("ingress", input = wg.reply, transforms = [flt], output = tap)
 	if _, err := peerB.StartDarkoob(ctx, "peer-b", peerBConfig, "wireguard tunnel active"); err != nil {
 		t.Fatalf("start darkoob pipeline on peer-b: %v", err)
 	}
-	if _, err := peerB.StartDarkoobEcho(ctx, "wg-echo", "10.100.0.2:8000", "wg:"); err != nil {
+	if _, err := peerB.StartDarkoobEcho(ctx, "udp", "wg-echo", "10.100.0.2:8000", "wg:"); err != nil {
 		t.Fatalf("start darkoob echo on peer-b: %v", err)
 	}
 
 	// 1. Allowed UDP traffic over the WireGuard tunnel should succeed and echo back.
-	echoOut, err := peerA.Exec(ctx, []string{"sh", "-c", "printf 'hello-darkoob' | nc -u -w 1 10.100.0.2 8000"})
+	echoOut, err := peerA.SendUDP(ctx, "10.100.0.2", 8000, "hello-darkoob")
 	if err != nil {
 		t.Fatalf("UDP echo over WireGuard failed: %v\n%s", err, echoOut)
 	}

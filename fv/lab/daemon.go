@@ -71,7 +71,6 @@ type daemonConfig struct {
 	label        string
 	configPath   string
 	configBody   string
-	privateCfg   bool
 	removeConfig bool
 	cmd          []string
 	logPath      string
@@ -156,11 +155,7 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 	}
 
 	if cfg.configPath != "" {
-		mode := int64(0o644)
-		if cfg.privateCfg {
-			mode = 0o600
-		}
-		if err := n.Container.CopyToContainer(ctx, []byte(cfg.configBody), cfg.configPath, mode); err != nil {
+		if err := n.Container.CopyToContainer(ctx, []byte(cfg.configBody), cfg.configPath, 0o600); err != nil {
 			return nil, fmt.Errorf("copy config %s for %s on %s: %w", cfg.configPath, cfg.label, n.Name, err)
 		}
 	}

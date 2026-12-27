@@ -8,15 +8,21 @@ import (
 	"net"
 	"os"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/mazdakn/darkoob/internal/netutil"
 )
 
 type linuxSocket struct {
-	file    *os.File
+	netutil.DeadlineFile
 	rawConn syscall.RawConn
 }
+
+var (
+	ethPIP   = htons(unix.ETH_P_IP)
+	ethPIPv6 = htons(unix.ETH_P_IPV6)
+)
 
 func htons(v uint16) uint16 {
 	var b [2]byte
@@ -25,7 +31,7 @@ func htons(v uint16) uint16 {
 }
 
 func isIPProtocol(proto uint16) bool {
-	return proto == htons(unix.ETH_P_IP) || proto == htons(unix.ETH_P_IPV6)
+	return proto == ethPIP || proto == ethPIPv6
 }
 
 func openSocket(iface string) (packetSource, error) {
@@ -69,8 +75,8 @@ func openSocket(iface string) (packetSource, error) {
 	}
 
 	return &linuxSocket{
-		file:    file,
-		rawConn: rawConn,
+		DeadlineFile: netutil.DeadlineFile{File: file},
+		rawConn:      rawConn,
 	}, nil
 }
 
@@ -111,17 +117,4 @@ func (s *linuxSocket) readPacket(buf []byte) (int, uint32, int, error) {
 		ifIndex = sll.Ifindex
 	}
 	return capLen, uint32(n), ifIndex, nil
-}
-
-func (s *linuxSocket) resetDeadline() {
-	_ = s.file.SetReadDeadline(time.Time{})
-}
-
-func (s *linuxSocket) wake() {
-	_ = s.file.SetReadDeadline(time.Now())
-}
-
-func (s *linuxSocket) Close() error {
-	_ = s.file.SetReadDeadline(time.Now())
-	return s.file.Close()
 }

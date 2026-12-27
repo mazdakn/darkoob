@@ -7,13 +7,14 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/mazdakn/darkoob/internal/netutil"
 )
 
 type linuxTUN struct {
-	file *os.File
+	netutil.DeadlineFile
 }
 
 func ensureTunDeviceNode() error {
@@ -61,7 +62,23 @@ func openTUN(iface string, mtu int, addr netip.Prefix, up bool) (tunDevice, stri
 	}
 
 	file := os.NewFile(uintptr(fd), "/dev/net/tun")
-	return &linuxTUN{file: file}, actualName, nil
+	return &linuxTUN{DeadlineFile: netutil.DeadlineFile{File: file}}, actualName, nil
+}
+
+func doIfreq(fd int, req uint, iface, op string, setup func(*unix.Ifreq) error) error {
+	ifr, err := unix.NewIfreq(iface)
+	if err != nil {
+		return fmt.Errorf("prepare %s ifreq %q: %w", op, iface, err)
+	}
+	if setup != nil {
+		if err := setup(ifr); err != nil {
+			return err
+		}
+	}
+	if err := unix.IoctlIfreq(fd, req, ifr); err != nil {
+		return fmt.Errorf("%s %q: %w", op, iface, err)
+	}
+	return nil
 }
 
 func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error {
@@ -72,61 +89,53 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 	defer func() { _ = unix.Close(sockFD) }()
 
 	if mtu > 0 {
-		ifr, err := unix.NewIfreq(iface)
-		if err != nil {
-			return fmt.Errorf("prepare mtu ifreq %q: %w", iface, err)
-		}
-		ifr.SetUint32(uint32(mtu))
-		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFMTU, ifr); err != nil {
-			return fmt.Errorf("SIOCSIFMTU %q=%d: %w", iface, mtu, err)
+		if err := doIfreq(sockFD, unix.SIOCSIFMTU, iface, fmt.Sprintf("SIOCSIFMTU=%d", mtu), func(ifr *unix.Ifreq) error {
+			ifr.SetUint32(uint32(mtu))
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 
 	if addr.IsValid() {
 		addrBytes := addr.Addr().As4()
-		ifr, err := unix.NewIfreq(iface)
-		if err != nil {
-			return fmt.Errorf("prepare addr ifreq %q: %w", iface, err)
-		}
-		if err := ifr.SetInet4Addr(addrBytes[:]); err != nil {
-			return fmt.Errorf("set ipv4 addr %q: %w", addr, err)
-		}
-		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFADDR, ifr); err != nil {
-			return fmt.Errorf("SIOCSIFADDR %q=%s: %w", iface, addr.Addr(), err)
+		if err := doIfreq(sockFD, unix.SIOCSIFADDR, iface, fmt.Sprintf("SIOCSIFADDR=%s", addr.Addr()), func(ifr *unix.Ifreq) error {
+			if err := ifr.SetInet4Addr(addrBytes[:]); err != nil {
+				return fmt.Errorf("set ipv4 addr %q: %w", addr, err)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 
 		mask := net.CIDRMask(addr.Bits(), 32)
-		maskReq, err := unix.NewIfreq(iface)
-		if err != nil {
-			return fmt.Errorf("prepare netmask ifreq %q: %w", iface, err)
-		}
-		if err := maskReq.SetInet4Addr(mask); err != nil {
-			return fmt.Errorf("set ipv4 netmask /%d: %w", addr.Bits(), err)
-		}
-		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFNETMASK, maskReq); err != nil {
-			return fmt.Errorf("SIOCSIFNETMASK %q=/%d: %w", iface, addr.Bits(), err)
+		if err := doIfreq(sockFD, unix.SIOCSIFNETMASK, iface, fmt.Sprintf("SIOCSIFNETMASK=/%d", addr.Bits()), func(ifr *unix.Ifreq) error {
+			if err := ifr.SetInet4Addr(mask); err != nil {
+				return fmt.Errorf("set ipv4 netmask /%d: %w", addr.Bits(), err)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 
 	if up || addr.IsValid() {
-		ifr, err := unix.NewIfreq(iface)
-		if err != nil {
-			return fmt.Errorf("prepare flags ifreq %q: %w", iface, err)
-		}
-		if err := unix.IoctlIfreq(sockFD, unix.SIOCGIFFLAGS, ifr); err != nil {
-			return fmt.Errorf("SIOCGIFFLAGS %q: %w", iface, err)
-		}
-		flags := ifr.Uint16()
-		if up {
-			flags |= unix.IFF_UP
-		} else {
-			// SIOCSIFADDR implicitly brings an interface UP on Linux; clear
-			// IFF_UP so WithUp(false) is respected.
-			flags &^= unix.IFF_UP
-		}
-		ifr.SetUint16(flags)
-		if err := unix.IoctlIfreq(sockFD, unix.SIOCSIFFLAGS, ifr); err != nil {
-			return fmt.Errorf("SIOCSIFFLAGS %q (up=%v): %w", iface, up, err)
+		if err := doIfreq(sockFD, unix.SIOCSIFFLAGS, iface, fmt.Sprintf("SIOCSIFFLAGS(up=%v)", up), func(ifr *unix.Ifreq) error {
+			if err := unix.IoctlIfreq(sockFD, unix.SIOCGIFFLAGS, ifr); err != nil {
+				return fmt.Errorf("SIOCGIFFLAGS %q: %w", iface, err)
+			}
+			flags := ifr.Uint16()
+			if up {
+				flags |= unix.IFF_UP
+			} else {
+				// SIOCSIFADDR implicitly brings an interface UP on Linux; clear
+				// IFF_UP so WithUp(false) is respected.
+				flags &^= unix.IFF_UP
+			}
+			ifr.SetUint16(flags)
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 
@@ -134,23 +143,10 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 }
 
 func (d *linuxTUN) readPacket(buf []byte) (int, error) {
-	return d.file.Read(buf)
+	return d.File.Read(buf)
 }
 
 func (d *linuxTUN) writePacket(buf []byte) error {
-	_, err := d.file.Write(buf)
+	_, err := d.File.Write(buf)
 	return err
-}
-
-func (d *linuxTUN) resetDeadline() {
-	_ = d.file.SetReadDeadline(time.Time{})
-}
-
-func (d *linuxTUN) wake() {
-	_ = d.file.SetReadDeadline(time.Now())
-}
-
-func (d *linuxTUN) Close() error {
-	_ = d.file.SetReadDeadline(time.Now())
-	return d.file.Close()
 }

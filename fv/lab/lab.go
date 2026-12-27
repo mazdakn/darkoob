@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,25 +25,15 @@ import (
 )
 
 const (
-	// DefaultImage is the default container image used for lab nodes.
+	// defaultImage is the default container image used for lab nodes.
 	// Neither wireguard-tools nor tcpdump are required inside the image.
-	DefaultImage = "alpine:latest"
+	defaultImage = "alpine:latest"
 
-	// LabelManagedBy identifies Docker resources (containers and networks) managed by darkoob/fv.
-	LabelManagedBy = "org.darkoob.fv.managed"
-
-	// LabelTestName identifies the Go test name that created a Docker resource.
-	LabelTestName = "org.darkoob.fv.test"
-
-	// LabelNetworkName identifies the logical network name inside a Lab.
-	LabelNetworkName = "org.darkoob.fv.network"
-
-	// LabelNodeName identifies the logical node name inside a Lab.
-	LabelNodeName = "org.darkoob.fv.node"
-
-	// LabelRunID identifies the test process that created a Docker resource so
-	// stale-resource sweeps never tear down active parallel tests in the same process.
-	LabelRunID = "org.darkoob.fv.run"
+	labelManagedBy   = "org.darkoob.fv.managed"
+	labelTestName    = "org.darkoob.fv.test"
+	labelNetworkName = "org.darkoob.fv.network"
+	labelNodeName    = "org.darkoob.fv.node"
+	labelRunID       = "org.darkoob.fv.run"
 
 	containerDarkoobPath = "/tmp/darkoob"
 )
@@ -54,15 +46,13 @@ type Lab struct {
 	nodes       map[string]*Node
 	cleanups    []func(context.Context)
 	cleanupOnce sync.Once
-	sigStop     func()
 }
 
 // Network represents an isolated Docker bridge network with a dedicated IPv4 subnet.
 type Network struct {
-	Name       string
-	Subnet     string
-	HostBridge string
-	DockerNet  *testcontainers.DockerNetwork
+	Name      string
+	Subnet    string
+	DockerNet *testcontainers.DockerNetwork
 }
 
 // NetworkAttachment binds a Node to a Lab Network with an explicit static IPv4 address.
@@ -72,7 +62,7 @@ type NetworkAttachment struct {
 }
 
 // NodeConfig configures a container Node created by Lab.CreateNode.
-// Zero values apply safe defaults (DefaultImage, NET_ADMIN/NET_RAW caps,
+// Zero values apply safe defaults (alpine:latest, NET_ADMIN/NET_RAW caps,
 // and an immediate-SIGTERM idle loop).
 type NodeConfig struct {
 	Image    string
@@ -88,7 +78,6 @@ type Node struct {
 	lab       *Lab
 	Name      string
 	Container testcontainers.Container
-	IPs       map[string]string // keyed by Network.Name
 
 	binMu         sync.Mutex
 	darkoobCopied bool
@@ -127,11 +116,8 @@ func unregisterActiveLab(l *Lab) {
 
 func cleanupAllActiveLabs() {
 	activeLabsMu.Lock()
-	labs := make([]*Lab, 0, len(activeLabs))
-	for l := range activeLabs {
-		labs = append(labs, l)
-		delete(activeLabs, l)
-	}
+	labs := slices.Collect(maps.Keys(activeLabs))
+	clear(activeLabs)
 	activeLabsMu.Unlock()
 
 	if len(labs) == 0 {
@@ -171,9 +157,6 @@ func New(t testing.TB) *Lab {
 		cancel()
 	})
 
-	l.sigStop = func() {
-		unregisterActiveLab(l)
-	}
 	registerActiveLab(l)
 
 	t.Cleanup(func() {
@@ -197,25 +180,15 @@ func (l *Lab) onCleanup(fn func(context.Context)) {
 func (l *Lab) Cleanup(ctx context.Context) error {
 	var firstErr error
 	l.cleanupOnce.Do(func() {
-		if l.sigStop != nil {
-			l.sigStop()
-		}
+		unregisterActiveLab(l)
 
 		l.mu.Lock()
-		cleanups := make([]func(context.Context), len(l.cleanups))
-		copy(cleanups, l.cleanups)
+		cleanups := l.cleanups
+		nodes := l.nodes
+		networks := l.networks
 		l.cleanups = nil
-
-		nodes := make([]*Node, 0, len(l.nodes))
-		for _, n := range l.nodes {
-			nodes = append(nodes, n)
-		}
-		networks := make([]*Network, 0, len(l.networks))
-		for _, net := range l.networks {
-			networks = append(networks, net)
-		}
-		l.nodes = make(map[string]*Node)
-		l.networks = make(map[string]*Network)
+		l.nodes = nil
+		l.networks = nil
 		l.mu.Unlock()
 
 		for i := len(cleanups) - 1; i >= 0; i-- {
@@ -256,7 +229,7 @@ func forceRemoveContainer(ctx context.Context, cli client.APIClient, id string) 
 	})
 }
 
-func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f client.Filters) {
+func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f client.Filters, skipCurrentRun bool) {
 	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: f,
@@ -265,15 +238,18 @@ func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f 
 		return
 	}
 	for _, c := range ctrs.Items {
+		if skipCurrentRun && c.Labels[labelRunID] == processRunID {
+			continue
+		}
 		forceRemoveContainer(ctx, cli, c.ID)
 	}
 }
 
-// cleanupStaleResources removes any leftover Docker containers and networks labeled with LabelManagedBy ("org.darkoob.fv.managed=true").
+// cleanupStaleResources removes any leftover Docker containers and networks labeled with labelManagedBy.
 func cleanupStaleResources(ctx context.Context) error {
 	return withDockerClient(ctx, func(cli client.APIClient) error {
-		f := make(client.Filters).Add("label", LabelManagedBy+"=true")
-		forceRemoveContainersByFilter(ctx, cli, f)
+		f := make(client.Filters).Add("label", labelManagedBy+"=true")
+		forceRemoveContainersByFilter(ctx, cli, f, false)
 
 		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
 			Filters: f,
@@ -290,29 +266,16 @@ func cleanupStaleResources(ctx context.Context) error {
 func removeContainerIfExists(ctx context.Context, name string) {
 	_ = withDockerClient(ctx, func(cli client.APIClient) error {
 		f := make(client.Filters).
-			Add("label", LabelManagedBy+"=true").
+			Add("label", labelManagedBy+"=true").
 			Add("name", "^/"+name+"$")
-		ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
-			All:     true,
-			Filters: f,
-		})
-		if err != nil {
-			return nil
-		}
-		for _, c := range ctrs.Items {
-			// Do not tear down active containers created by parallel tests in this process.
-			if c.Labels[LabelRunID] == processRunID {
-				continue
-			}
-			forceRemoveContainer(ctx, cli, c.ID)
-		}
+		forceRemoveContainersByFilter(ctx, cli, f, true)
 		return nil
 	})
 }
 
 func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 	_ = withDockerClient(ctx, func(cli client.APIClient) error {
-		f := make(client.Filters).Add("label", LabelManagedBy+"=true")
+		f := make(client.Filters).Add("label", labelManagedBy+"=true")
 		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
 			Filters: f,
 		})
@@ -321,11 +284,8 @@ func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 		}
 
 		for _, nw := range nets.Items {
-			if nw.Name == "bridge" || nw.Name == "host" || nw.Name == "none" {
-				continue
-			}
 			// Do not tear down active networks created by parallel tests in this process.
-			if nw.Labels[LabelRunID] == processRunID {
+			if nw.Labels[labelRunID] == processRunID {
 				continue
 			}
 			overlaps := false
@@ -354,10 +314,6 @@ func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
 // CreateNetwork creates an isolated bridge network with an explicit IPv4 subnet (e.g. "172.28.10.0/24")
 // and host bridge gateway IP (e.g. "172.28.10.1") so containers can use deterministic static IPs.
 func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP string) (*Network, error) {
-	if l.t != nil {
-		l.t.Helper()
-	}
-
 	prefix, err := netip.ParsePrefix(subnet)
 	if err != nil {
 		return nil, fmt.Errorf("parse subnet %q for network %s: %w", subnet, name, err)
@@ -370,12 +326,12 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 	removeOverlappingNetworks(ctx, prefix)
 
 	labels := map[string]string{
-		LabelManagedBy:   "true",
-		LabelRunID:       processRunID,
-		LabelNetworkName: name,
+		labelManagedBy:   "true",
+		labelRunID:       processRunID,
+		labelNetworkName: name,
 	}
 	if l.t != nil {
-		labels[LabelTestName] = l.t.Name()
+		labels[labelTestName] = l.t.Name()
 	}
 
 	dockerNet, err := tcnetwork.New(
@@ -397,10 +353,9 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 	}
 
 	net := &Network{
-		Name:       name,
-		Subnet:     subnet,
-		HostBridge: hostBridgeIP,
-		DockerNet:  dockerNet,
+		Name:      name,
+		Subnet:    subnet,
+		DockerNet: dockerNet,
 	}
 	l.mu.Lock()
 	l.networks[name] = net
@@ -411,13 +366,9 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 // CreateNode starts a container node with NET_ADMIN capability and /dev/net/tun access,
 // attaching it to all requested networks.
 func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Node, error) {
-	if l.t != nil {
-		l.t.Helper()
-	}
-
 	image := cfg.Image
 	if image == "" {
-		image = DefaultImage
+		image = defaultImage
 	}
 	capAdd := cfg.CapAdd
 	if len(capAdd) == 0 {
@@ -430,26 +381,24 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 	}
 	sysctls := maps.Clone(cfg.Sysctls)
 
-	ips := make(map[string]string, len(cfg.Networks))
 	parsedAddrs := make(map[string]netip.Addr, len(cfg.Networks))
 	for _, att := range cfg.Networks {
 		addr, err := netip.ParseAddr(att.IPv4)
 		if err != nil {
 			return nil, fmt.Errorf("invalid IPv4 %q for node %s on network %s: %w", att.IPv4, name, att.Network.Name, err)
 		}
-		ips[att.Network.Name] = att.IPv4
 		parsedAddrs[att.Network.DockerNet.Name] = addr
 	}
 
 	removeContainerIfExists(ctx, name)
 
 	labels := map[string]string{
-		LabelManagedBy: "true",
-		LabelRunID:     processRunID,
-		LabelNodeName:  name,
+		labelManagedBy: "true",
+		labelRunID:     processRunID,
+		labelNodeName:  name,
 	}
 	if l.t != nil {
-		labels[LabelTestName] = l.t.Name()
+		labels[labelTestName] = l.t.Name()
 	}
 
 	req := testcontainers.ContainerRequest{
@@ -501,7 +450,6 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 		lab:       l,
 		Name:      name,
 		Container: ctr,
-		IPs:       ips,
 	}
 	l.mu.Lock()
 	l.nodes[name] = node
@@ -532,13 +480,27 @@ func (n *Node) Exec(ctx context.Context, cmd []string) (string, error) {
 	return out, nil
 }
 
+// SendUDP sends payload over UDP to host:port using nc with a 1-second timeout
+// and returns the trimmed reply.
+func (n *Node) SendUDP(ctx context.Context, host string, port int, payload string) (string, error) {
+	return n.Exec(ctx, []string{
+		"sh", "-c", `printf '%s' "$1" | nc -u -w 1 "$2" "$3"`, "_",
+		payload, host, strconv.Itoa(port),
+	})
+}
+
+// SendTCP sends payload over TCP to host:port using nc with a 1-second timeout
+// and returns the trimmed reply.
+func (n *Node) SendTCP(ctx context.Context, host string, port int, payload string) (string, error) {
+	return n.Exec(ctx, []string{
+		"sh", "-c", `printf '%s' "$1" | nc -w 1 "$2" "$3"`, "_",
+		payload, host, strconv.Itoa(port),
+	})
+}
+
 // ensureDarkoob builds (once per test process) and copies the darkoob binary
 // into the Node, returning its path inside the container.
 func (n *Node) ensureDarkoob(ctx context.Context) (string, error) {
-	if n.t != nil {
-		n.t.Helper()
-	}
-
 	n.binMu.Lock()
 	defer n.binMu.Unlock()
 

@@ -49,7 +49,10 @@ type Chain struct {
 	errors         atomic.Uint64
 }
 
-var _ Output = (*Chain)(nil)
+var (
+	_ Output          = (*Chain)(nil)
+	_ MetricsReporter = (*Chain)(nil)
+)
 
 // NewChain creates an immutable named sequential Chain.
 func NewChain(cfg ChainConfig) (*Chain, error) {
@@ -132,5 +135,17 @@ func (c *Chain) Stats() ChainStats {
 		PacketsOut:     c.packetsOut.Load(),
 		PacketsDropped: c.packetsDropped.Load(),
 		Errors:         c.errors.Load(),
+	}
+}
+
+// Metrics implements MetricsReporter, exposing per-chain packet counters.
+func (c *Chain) Metrics() []Metric {
+	s := c.Stats()
+	lbl := map[string]string{"chain": c.name}
+	return []Metric{
+		{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsIn)},
+		{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsOut)},
+		{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsDropped)},
+		{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(s.Errors)},
 	}
 }

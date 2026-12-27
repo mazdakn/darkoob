@@ -19,7 +19,6 @@ func TestCleanupAllActiveLabsRunsEveryLabCleanup(t *testing.T) {
 			networks: make(map[string]*Network),
 			nodes:    make(map[string]*Node),
 		}
-		l.sigStop = func() { unregisterActiveLab(l) }
 		l.onCleanup(func(context.Context) { cleaned.Add(1) })
 		registerActiveLab(l)
 		return l

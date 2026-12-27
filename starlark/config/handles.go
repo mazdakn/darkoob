@@ -18,6 +18,7 @@ type endpointKind string
 const (
 	kindIO     endpointKind = "io"
 	kindFanOut endpointKind = "fanout"
+	kindRouter endpointKind = "router"
 	kindChain  endpointKind = "chain"
 )
 
@@ -139,21 +140,12 @@ func hashString(s string) uint32 {
 }
 
 func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) ([]T, error) {
-	switch x := v.(type) {
-	case *starlark.List:
-		out := make([]T, x.Len())
-		for i := range x.Len() {
-			elem, err := parse(x.Index(i))
-			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
-			}
-			out[i] = elem
-		}
-		return out, nil
-	case starlark.Tuple:
-		out := make([]T, len(x))
-		for i, item := range x {
-			elem, err := parse(item)
+	switch seq := v.(type) {
+	case *starlark.List, starlark.Tuple:
+		idx := seq.(starlark.Indexable)
+		out := make([]T, idx.Len())
+		for i := range idx.Len() {
+			elem, err := parse(idx.Index(i))
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
@@ -170,6 +162,28 @@ func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, 
 		}
 		return []T{elem}, nil
 	}
+}
+
+func unpackDict(fnName string, d *starlark.Dict, pairs ...any) error {
+	kwargs := make([]starlark.Tuple, 0, d.Len())
+	for _, kv := range d.Items() {
+		k, err := unpackString(kv[0])
+		if err != nil {
+			return fmt.Errorf("dict keys: %w", err)
+		}
+		if kv[1] == starlark.None {
+			continue
+		}
+		kwargs = append(kwargs, starlark.Tuple{starlark.String(k), kv[1]})
+	}
+	return starlark.UnpackArgs(fnName, nil, kwargs, pairs...)
+}
+
+func unpackKwargsOnly(fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple, pairs ...any) error {
+	if len(args) > 0 {
+		return fmt.Errorf("%s: unexpected positional arguments (use keyword arguments)", fn.Name())
+	}
+	return starlark.UnpackArgs(fn.Name(), nil, kwargs, pairs...)
 }
 
 func unpackEndpoint(v starlark.Value) (*endpointHandle, error) {
@@ -196,39 +210,36 @@ func unpackString(v starlark.Value) (string, error) {
 	return string(s), nil
 }
 
-func unpackDurationBound(name string, v starlark.Value, allowZero bool) (time.Duration, error) {
+func unpackDuration(v starlark.Value) (time.Duration, error) {
 	const maxSec = math.MaxInt64 / int64(time.Second)
 	switch x := v.(type) {
 	case starlark.String:
 		d, err := time.ParseDuration(string(x))
 		if err != nil {
-			return 0, fmt.Errorf("%s: invalid duration %q: %w", name, string(x), err)
+			return 0, fmt.Errorf("invalid duration %q: %w", string(x), err)
 		}
-		if d < 0 || (!allowZero && d == 0) {
-			return 0, fmt.Errorf("%s must be positive, got %v", name, d)
+		if d <= 0 {
+			return 0, fmt.Errorf("duration must be positive, got %v", d)
 		}
 		return d, nil
 	case starlark.Int:
 		n, ok := x.Int64()
-		if !ok || n < 0 || (!allowZero && n == 0) || n > maxSec {
-			return 0, fmt.Errorf("%s out of range, got %s", name, x.String())
+		if !ok || n <= 0 || n > maxSec {
+			return 0, fmt.Errorf("duration out of range, got %s", x.String())
 		}
 		return time.Duration(n) * time.Second, nil
 	case starlark.Float:
 		f := float64(x)
-		if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || (!allowZero && f == 0) || f > float64(maxSec) {
-			return 0, fmt.Errorf("%s: invalid duration %v", name, f)
-		}
-		if f == 0 {
-			return 0, nil
+		if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f > float64(maxSec) {
+			return 0, fmt.Errorf("invalid duration %v", f)
 		}
 		d := time.Duration(f * float64(time.Second))
 		if d <= 0 {
-			return 0, fmt.Errorf("%s must be at least 1ns, got %v", name, f)
+			return 0, fmt.Errorf("duration must be at least 1ns, got %v", f)
 		}
 		return d, nil
 	default:
-		return 0, fmt.Errorf("%s must be a duration string or seconds, got %s", name, v.Type())
+		return 0, fmt.Errorf("duration must be a duration string or seconds, got %s", v.Type())
 	}
 }
 
@@ -294,6 +305,10 @@ func optParsedStrings[T any](dst *[]T, parse func(string) (T, error)) starlark.U
 	})
 }
 
+func optStrings(dst *[]string) starlark.Unpacker {
+	return optList(dst, true, "string or list of strings", unpackString)
+}
+
 func optString(dst *string) starlark.Unpacker { return optParse(dst, unpackString) }
 
 func optNonEmptyString(dst *string, name string) starlark.Unpacker {
@@ -310,13 +325,14 @@ func optNonEmptyString(dst *string, name string) starlark.Unpacker {
 	})
 }
 
-func optBool(dst *bool) starlark.Unpacker {
+func optBoolPtr(dst **bool) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
 		b, ok := v.(starlark.Bool)
 		if !ok {
 			return fmt.Errorf("must be a bool, got %s", v.Type())
 		}
-		*dst = bool(b)
+		val := bool(b)
+		*dst = &val
 		return nil
 	})
 }
@@ -337,8 +353,6 @@ func optBounded[T dkstar.Integer](dst *T, minVal, maxVal int64) starlark.Unpacke
 func optPosInt(dst *int) starlark.Unpacker    { return optBounded(dst, 1, math.MaxInt) }
 func optNonNegInt(dst *int) starlark.Unpacker { return optBounded(dst, 0, math.MaxInt) }
 
-func optDur(dst *time.Duration, allowZero bool) starlark.Unpacker {
-	return optParse(dst, func(v starlark.Value) (time.Duration, error) {
-		return unpackDurationBound("duration", v, allowZero)
-	})
+func optDur(dst *time.Duration) starlark.Unpacker {
+	return optParse(dst, unpackDuration)
 }

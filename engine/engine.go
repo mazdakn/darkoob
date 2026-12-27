@@ -47,15 +47,14 @@ func (b inputBinding) isFanIn() bool {
 type runState struct {
 	cancel       context.CancelFunc
 	done         chan struct{}
-	fatalErrMu   sync.Mutex
 	fatalErr     error
 	fatalErrOnce sync.Once
 }
 
-func (r *runState) fatalError() error {
-	r.fatalErrMu.Lock()
-	defer r.fatalErrMu.Unlock()
-	return r.fatalErr
+type graphInfo struct {
+	fanOutLayers [][]*FanOut
+	closers      []io.Closer
+	reporters    []MetricsReporter
 }
 
 // Engine encapsulates darkoob's Chains, Input bindings, FanIn/FanOut goroutine
@@ -68,6 +67,7 @@ type Engine struct {
 	mu            sync.Mutex
 	chains        map[string]*Chain
 	bindings      []inputBinding
+	graph         *graphInfo
 	running       bool
 	modulesClosed bool
 	run           *runState
@@ -111,6 +111,7 @@ func (e *Engine) AddChain(c *Chain) error {
 		return fmt.Errorf("chain %q already exists", c.name)
 	}
 	e.chains[c.name] = c
+	e.graph = nil
 	e.modulesClosed = false
 	return nil
 }
@@ -159,6 +160,7 @@ func (e *Engine) Bind(chainName string, inputs ...Input) error {
 		chainName: chainName,
 		bufSize:   bufSize,
 	})
+	e.graph = nil
 	e.modulesClosed = false
 	return nil
 }
@@ -188,13 +190,10 @@ func (e *Engine) hasBoundInputLocked(in Input) bool {
 // Run starts the Engine and blocks until ctx is canceled or an Input returns a
 // fatal error. It performs a clean shutdown before returning.
 func (e *Engine) Run(ctx context.Context) error {
-	if err := e.Start(ctx); err != nil {
+	rs, err := e.start(ctx)
+	if err != nil {
 		return err
 	}
-
-	e.mu.Lock()
-	rs := e.run
-	e.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -202,9 +201,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 
 	stopErr := e.Stop(context.Background())
-
-	if fatal := rs.fatalError(); fatal != nil {
-		return fatal
+	if rs.fatalErr != nil {
+		return rs.fatalErr
 	}
 	return stopErr
 }
@@ -212,27 +210,32 @@ func (e *Engine) Run(ctx context.Context) error {
 // Start launches all FanOut workers, FanIn multiplexers, and Input goroutines
 // in the background and returns immediately. Call Stop to shut down cleanly.
 func (e *Engine) Start(ctx context.Context) error {
+	_, err := e.start(ctx)
+	return err
+}
+
+func (e *Engine) start(ctx context.Context) (*runState, error) {
 	e.mu.Lock()
 	if e.running {
 		e.mu.Unlock()
-		return fmt.Errorf("engine is already running")
+		return nil, fmt.Errorf("engine is already running")
 	}
 	if len(e.bindings) == 0 {
 		e.mu.Unlock()
-		return fmt.Errorf("engine has no bound inputs")
+		return nil, fmt.Errorf("engine has no bound inputs")
 	}
 	if e.flows != nil && e.flows.IsClosed() {
 		e.mu.Unlock()
-		return fmt.Errorf("engine flow table %q is closed", e.flows.Name())
+		return nil, fmt.Errorf("engine flow table %q is closed", e.flows.Name())
 	}
 
 	chains := maps.Clone(e.chains)
 	bindings := slices.Clone(e.bindings)
 
-	fanOutLayers, closers, _, err := inspectGraph(chains, bindings, false)
+	info, err := e.graphLocked(true)
 	if err != nil {
 		e.mu.Unlock()
-		return err
+		return nil, err
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -247,7 +250,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.mu.Unlock()
 
 	// Start all FanOut worker goroutines before any Input can emit packets.
-	for _, layer := range fanOutLayers {
+	for _, layer := range info.fanOutLayers {
 		for _, fo := range layer {
 			fo.start(runCtx, e.handleError)
 		}
@@ -263,12 +266,6 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	var inputWG sync.WaitGroup
 	var fanInWG sync.WaitGroup
-
-	type fanInHandle struct {
-		ch      chan *packet.Packet
-		inputWG *sync.WaitGroup
-	}
-	var fanInHandles []fanInHandle
 
 	// Start direct Input -> Chain goroutines and FanIn multiplexers.
 	for _, b := range bindings {
@@ -290,7 +287,7 @@ func (e *Engine) Start(ctx context.Context) error {
 
 		ch := make(chan *packet.Packet, b.bufSize)
 		stage := fmt.Sprintf("fanin:%s", chain.Name())
-		fiInputWG := &sync.WaitGroup{}
+		var fiInputWG sync.WaitGroup
 
 		fanInWG.Go(func() {
 			for pkt := range ch {
@@ -318,7 +315,10 @@ func (e *Engine) Start(ctx context.Context) error {
 			})
 		}
 
-		fanInHandles = append(fanInHandles, fanInHandle{ch: ch, inputWG: fiInputWG})
+		fanInWG.Go(func() {
+			fiInputWG.Wait()
+			close(ch)
+		})
 	}
 
 	// Supervisor goroutine coordinates ordered, panic-free teardown once all
@@ -326,15 +326,11 @@ func (e *Engine) Start(ctx context.Context) error {
 	go func() {
 		defer cancel()
 		inputWG.Wait()
-		for _, h := range fanInHandles {
-			h.inputWG.Wait()
-			close(h.ch)
-		}
 		fanInWG.Wait()
 
 		// Stop FanOuts shallowest-to-deepest so no producer can send to a closed
 		// downstream channel.
-		for _, layer := range fanOutLayers {
+		for _, layer := range info.fanOutLayers {
 			for _, fo := range layer {
 				fo.stop()
 			}
@@ -343,16 +339,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		cancelReaper()
 		reaperWG.Wait()
 
-		for _, c := range closers {
-			if err := c.Close(); err != nil && !isCtxDone(err) {
-				e.logger.Warn("error closing module", "err", err)
-			}
-		}
-		if e.flows != nil {
-			if err := e.flows.Close(); err != nil && !isCtxDone(err) {
-				e.logger.Warn("error closing flow table", "err", err)
-			}
-		}
+		_ = e.closeModules(info.closers, true)
 
 		e.mu.Lock()
 		e.running = false
@@ -361,7 +348,29 @@ func (e *Engine) Start(ctx context.Context) error {
 		close(rs.done)
 	}()
 
-	return nil
+	return rs, nil
+}
+
+func (e *Engine) closeModules(closers []io.Closer, logWarnings bool) error {
+	var firstErr error
+	record := func(label string, err error) {
+		if err == nil || isCtxDone(err) {
+			return
+		}
+		if logWarnings {
+			e.logger.Warn("error closing "+label, "err", err)
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, c := range closers {
+		record("module", c.Close())
+	}
+	if e.flows != nil {
+		record("flow table", e.flows.Close())
+	}
+	return firstErr
 }
 
 // Stop cancels the running Engine and waits until all goroutines and modules
@@ -402,29 +411,17 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.modulesClosed = true
-	chains := maps.Clone(e.chains)
-	bindings := slices.Clone(e.bindings)
+	info, _ := e.graphLocked(false)
 	e.mu.Unlock()
 
-	_, closers, _, _ := inspectGraph(chains, bindings, true)
-	var firstErr error
-	for _, c := range closers {
-		if err := c.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if e.flows != nil {
-		if err := e.flows.Close(); err != nil && !isCtxDone(err) && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return e.closeModules(info.closers, false)
 }
 
 // Stats returns a snapshot of counters for every registered Chain and FanOut.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	chains := maps.Clone(e.chains)
+	info, _ := e.graphLocked(false)
 	e.mu.Unlock()
 
 	stats := Stats{
@@ -434,8 +431,7 @@ func (e *Engine) Stats() Stats {
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
 	}
-	fanOutLayers, _, _, _ := inspectGraph(chains, nil, true)
-	for _, layer := range fanOutLayers {
+	for _, layer := range info.fanOutLayers {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
 		}
@@ -452,39 +448,12 @@ func (e *Engine) Stats() Stats {
 // implementing MetricsReporter.
 func (e *Engine) Metrics() []Metric {
 	e.mu.Lock()
-	chains := maps.Clone(e.chains)
-	bindings := slices.Clone(e.bindings)
+	info, _ := e.graphLocked(false)
 	e.mu.Unlock()
 
-	fanOutLayers, _, reporters, _ := inspectGraph(chains, bindings, true)
-
 	var out []Metric
-	for _, name := range slices.Sorted(maps.Keys(chains)) {
-		cs := chains[name].Stats()
-		lbl := map[string]string{"chain": name}
-		out = append(out,
-			Metric{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsIn)},
-			Metric{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsOut)},
-			Metric{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.PacketsDropped)},
-			Metric{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(cs.Errors)},
-		)
-	}
-
-	fanOuts := make(map[string]FanOutStats)
-	for _, layer := range fanOutLayers {
-		for _, fo := range layer {
-			fanOuts[fo.Name()] = fo.Stats()
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(fanOuts)) {
-		fs := fanOuts[name]
-		lbl := map[string]string{"fanout": name}
-		out = append(out,
-			Metric{Name: "darkoob_fanout_packets_in_total", Help: "Total packets entering a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.PacketsIn)},
-			Metric{Name: "darkoob_fanout_dispatched_total", Help: "Total branch dispatches from a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dispatched)},
-			Metric{Name: "darkoob_fanout_dropped_total", Help: "Total packets dropped by a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Dropped)},
-			Metric{Name: "darkoob_fanout_errors_total", Help: "Total branch write errors in a fanout.", Type: "counter", Labels: lbl, Value: float64(fs.Errors)},
-		)
+	for _, rep := range info.reporters {
+		out = append(out, rep.Metrics()...)
 	}
 
 	if e.flows != nil {
@@ -497,11 +466,22 @@ func (e *Engine) Metrics() []Metric {
 			Metric{Name: "darkoob_flows_rejected_total", Help: "Total prospective flows rejected due to max_flows capacity.", Type: "counter", Value: float64(fs.Rejected)},
 		)
 	}
-
-	for _, rep := range reporters {
-		out = append(out, rep.Metrics()...)
-	}
 	return out
+}
+
+func (e *Engine) graphLocked(checkCycles bool) (*graphInfo, error) {
+	if e.graph != nil {
+		return e.graph, nil
+	}
+	info, err := inspectGraph(e.chains, e.bindings, false)
+	if err == nil {
+		e.graph = info
+		return info, nil
+	}
+	if checkCycles {
+		return nil, err
+	}
+	return inspectGraph(e.chains, e.bindings, true)
 }
 
 func (e *Engine) deliver(ctx context.Context, stage string, chain *Chain, pkt *packet.Packet) {
@@ -552,9 +532,7 @@ func (e *Engine) recordInputExit(runCtx context.Context, rs *runState, name stri
 		return
 	}
 	rs.fatalErrOnce.Do(func() {
-		rs.fatalErrMu.Lock()
 		rs.fatalErr = fmt.Errorf("input %q: %w", name, err)
-		rs.fatalErrMu.Unlock()
 		rs.cancel()
 	})
 }
@@ -567,12 +545,11 @@ func (e *Engine) handleError(stage string, err error) {
 // reachable FanOuts by maximum depth (shallowest first for safe ordered
 // teardown), and collect deduplicated io.Closer and MetricsReporter
 // instances.
-func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycles bool) ([][]*FanOut, []io.Closer, []MetricsReporter, error) {
+func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycles bool) (*graphInfo, error) {
 	depthByFO := make(map[*FanOut]int)
 	depthByChain := make(map[*Chain]int)
 	seen := make(map[any]bool)
-	var closers []io.Closer
-	var reporters []MetricsReporter
+	info := &graphInfo{}
 
 	inspectModule := func(v any) {
 		if v == nil {
@@ -585,10 +562,10 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 			seen[v] = true
 		}
 		if c, ok := v.(io.Closer); ok {
-			closers = append(closers, c)
+			info.closers = append(info.closers, c)
 		}
 		if r, ok := v.(MetricsReporter); ok {
-			reporters = append(reporters, r)
+			info.reporters = append(info.reporters, r)
 		}
 	}
 
@@ -650,23 +627,21 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding, ignoreCycle
 
 	for _, name := range slices.Sorted(maps.Keys(chains)) {
 		if err := walk(chains[name], 0); err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 	}
 
-	if len(depthByFO) == 0 {
-		return nil, closers, reporters, nil
-	}
-
-	maxDepth := 0
-	for _, d := range depthByFO {
-		if d > maxDepth {
-			maxDepth = d
+	if len(depthByFO) > 0 {
+		maxDepth := 0
+		for _, d := range depthByFO {
+			if d > maxDepth {
+				maxDepth = d
+			}
+		}
+		info.fanOutLayers = make([][]*FanOut, maxDepth+1)
+		for fo, d := range depthByFO {
+			info.fanOutLayers[d] = append(info.fanOutLayers[d], fo)
 		}
 	}
-	layers := make([][]*FanOut, maxDepth+1)
-	for fo, d := range depthByFO {
-		layers[d] = append(layers[d], fo)
-	}
-	return layers, closers, reporters, nil
+	return info, nil
 }

@@ -137,13 +137,12 @@ type scriptEnv struct {
 	runtimeLogger *slog.Logger
 
 	defaultBufSize int
-	logLevel       string
+	logLevel       slog.Level
 	metricsAddr    string
 
 	flowsEnabled bool
 	flowCfg      *flow.TableConfig
 
-	endpoints  map[string]endpointKind
 	txNames    map[string]struct{}
 	ioDefs     map[string]*ioDef
 	fanOutDefs map[string]*fanOutDef
@@ -159,7 +158,6 @@ type ioCaps struct {
 }
 
 type ioDef struct {
-	name  string
 	caps  ioCaps
 	build func(*buildState) (any, error)
 }
@@ -171,6 +169,7 @@ type compiledRoute struct {
 
 type fanOutDef struct {
 	name         string
+	kind         endpointKind
 	bufSize      int
 	backpressure engine.Backpressure
 	branches     []*endpointHandle
@@ -178,19 +177,19 @@ type fanOutDef struct {
 	defaultTo    *endpointHandle
 }
 
-func (f *fanOutDef) forEachTarget(fn func(*endpointHandle) error) error {
-	for _, br := range f.branches {
-		if err := fn(br); err != nil {
+func (f *fanOutDef) forEachTarget(fn func(label string, target *endpointHandle) error) error {
+	for i, br := range f.branches {
+		if err := fn(fmt.Sprintf("branch[%d]", i), br); err != nil {
 			return err
 		}
 	}
-	for _, rt := range f.routes {
-		if err := fn(rt.target); err != nil {
+	for i, rt := range f.routes {
+		if err := fn(fmt.Sprintf("route[%d]", i), rt.target); err != nil {
 			return err
 		}
 	}
 	if f.defaultTo != nil {
-		return fn(f.defaultTo)
+		return fn("default", f.defaultTo)
 	}
 	return nil
 }
@@ -218,7 +217,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	env := &scriptEnv{
 		vars:       maps.Clone(cfg.Vars),
 		cache:      make(map[string]*loadCacheEntry),
-		endpoints:  make(map[string]endpointKind),
+		logLevel:   slog.LevelInfo,
 		txNames:    make(map[string]struct{}),
 		ioDefs:     make(map[string]*ioDef),
 		fanOutDefs: make(map[string]*fanOutDef),
@@ -265,22 +264,52 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	}
 
 	if cfg.LogLevel != "" {
-		if _, err := util.ParseLogLevel(cfg.LogLevel); err != nil {
+		if err := env.setLogLevel(cfg.LogLevel); err != nil {
 			return nil, fmt.Errorf("validate %s: %w", filename, err)
 		}
-		env.logLevel = strings.ToLower(cfg.LogLevel)
 	}
 	if cfg.MetricsAddr != "" {
-		if err := netutil.ValidateHostPort(cfg.MetricsAddr, true, true); err != nil {
+		if err := env.setMetricsAddr(cfg.MetricsAddr); err != nil {
 			return nil, fmt.Errorf("validate %s: metrics_addr: %w", filename, err)
 		}
-		env.metricsAddr = cfg.MetricsAddr
 	}
 
 	if err := env.validate(); err != nil {
 		return nil, fmt.Errorf("validate %s: %w", filename, err)
 	}
 	return env, nil
+}
+
+func (e *scriptEnv) setLogLevel(s string) error {
+	lvl, err := util.ParseLogLevel(strings.ToLower(s))
+	if err != nil {
+		return err
+	}
+	e.logLevel = lvl
+	return nil
+}
+
+func (e *scriptEnv) setMetricsAddr(addr string) error {
+	if addr != "" {
+		if err := netutil.ValidateHostPort(addr, true, true); err != nil {
+			return err
+		}
+	}
+	e.metricsAddr = addr
+	return nil
+}
+
+func (e *scriptEnv) endpointKindOf(name string) (endpointKind, bool) {
+	if _, ok := e.ioDefs[name]; ok {
+		return kindIO, true
+	}
+	if fo, ok := e.fanOutDefs[name]; ok {
+		return fo.kind, true
+	}
+	if _, ok := e.chainDefs[name]; ok {
+		return kindChain, true
+	}
+	return "", false
 }
 
 func (e *scriptEnv) registerEndpoint(name string, kind endpointKind) error {
@@ -290,10 +319,9 @@ func (e *scriptEnv) registerEndpoint(name string, kind endpointKind) error {
 	if strings.Contains(name, ".") {
 		return fmt.Errorf("%s name %q must not contain '.'", kind, name)
 	}
-	if prev, exists := e.endpoints[name]; exists {
+	if prev, exists := e.endpointKindOf(name); exists {
 		return fmt.Errorf("duplicate endpoint name %q used by both %s and %s", name, prev, kind)
 	}
-	e.endpoints[name] = kind
 	return nil
 }
 
@@ -346,24 +374,37 @@ type reachableSet struct {
 	chains  map[string]bool
 }
 
+func (e *scriptEnv) validateIOEndpoint(ep *endpointHandle, wantInput bool) error {
+	def, ok := e.ioDefs[ep.module]
+	if !ok {
+		if wantInput {
+			return fmt.Errorf("unknown io module %q", ep.module)
+		}
+		return fmt.Errorf("unknown output target %q", ep.module)
+	}
+	if ep.reply {
+		if wantInput && !def.caps.hasReplyInput {
+			return fmt.Errorf("io module %q does not expose a reply input", ep.module)
+		}
+		if !wantInput && !def.caps.hasReplyOutput {
+			return fmt.Errorf("io module %q does not expose a reply output", ep.module)
+		}
+		return nil
+	}
+	if wantInput && !def.caps.isInput {
+		return fmt.Errorf("io module %q is not an Input", ep.module)
+	}
+	if !wantInput && !def.caps.isOutput {
+		return fmt.Errorf("io module %q is not an Output", ep.module)
+	}
+	return nil
+}
+
 func (e *scriptEnv) validateInputEndpoint(ep *endpointHandle) error {
 	if ep.kind != kindIO {
 		return fmt.Errorf("must be an io module")
 	}
-	def, ok := e.ioDefs[ep.module]
-	if !ok {
-		return fmt.Errorf("unknown io module %q", ep.module)
-	}
-	if ep.reply {
-		if !def.caps.hasReplyInput {
-			return fmt.Errorf("io module %q does not expose a reply input", ep.module)
-		}
-		return nil
-	}
-	if !def.caps.isInput {
-		return fmt.Errorf("io module %q is not an Input", ep.module)
-	}
-	return nil
+	return e.validateIOEndpoint(ep, true)
 }
 
 func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
@@ -376,23 +417,10 @@ func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
 			return fmt.Errorf("references disabled chain %q", ep.module)
 		}
 		return nil
-	case kindFanOut:
+	case kindFanOut, kindRouter:
 		return nil
 	case kindIO:
-		def, ok := e.ioDefs[ep.module]
-		if !ok {
-			return fmt.Errorf("unknown output target %q", ep.module)
-		}
-		if ep.reply {
-			if !def.caps.hasReplyOutput {
-				return fmt.Errorf("io module %q does not expose a reply output", ep.module)
-			}
-			return nil
-		}
-		if !def.caps.isOutput {
-			return fmt.Errorf("io module %q is not an Output", ep.module)
-		}
-		return nil
+		return e.validateIOEndpoint(ep, false)
 	default:
 		return fmt.Errorf("unsupported output kind %q", ep.kind)
 	}
@@ -473,28 +501,18 @@ func (e *scriptEnv) validate() error {
 					return err
 				}
 			}
-		case kindFanOut:
+		case kindFanOut, kindRouter:
 			fo := e.fanOutDefs[ep.module]
 			if fo == nil {
 				return nil
 			}
 			reach.fanOuts[ep.module] = true
-			for i, br := range fo.branches {
-				if err := e.validateOutputEndpoint(br); err != nil {
-					return fmt.Errorf("fanout %q branch[%d] %q: %w", ep.module, i, br.String(), err)
+			if err := fo.forEachTarget(func(label string, target *endpointHandle) error {
+				if err := e.validateOutputEndpoint(target); err != nil {
+					return fmt.Errorf("%s %q %s %q: %w", fo.kind, ep.module, label, target.String(), err)
 				}
-			}
-			for i, rt := range fo.routes {
-				if err := e.validateOutputEndpoint(rt.target); err != nil {
-					return fmt.Errorf("router %q route[%d] %q: %w", ep.module, i, rt.target.String(), err)
-				}
-			}
-			if fo.defaultTo != nil {
-				if err := e.validateOutputEndpoint(fo.defaultTo); err != nil {
-					return fmt.Errorf("router %q default %q: %w", ep.module, fo.defaultTo.String(), err)
-				}
-			}
-			if err := fo.forEachTarget(checkEndpoint); err != nil {
+				return checkEndpoint(target)
+			}); err != nil {
 				return err
 			}
 		}
@@ -517,7 +535,6 @@ func (e *scriptEnv) validate() error {
 
 type buildState struct {
 	env        *scriptEnv
-	logger     *slog.Logger
 	flows      *flow.Table
 	ioInsts    map[string]any
 	chainInsts map[string]*engine.Chain
@@ -538,15 +555,10 @@ func (b *buildState) cleanup() {
 }
 
 func (e *scriptEnv) build() (*Result, error) {
-	lvl, err := util.ParseLogLevel(e.logLevel)
-	if err != nil {
-		return nil, err
-	}
-	e.logLevelVar.Set(lvl)
+	e.logLevelVar.Set(e.logLevel)
 
 	bs := &buildState{
 		env:        e,
-		logger:     e.runtimeLogger,
 		ioInsts:    make(map[string]any),
 		chainInsts: make(map[string]*engine.Chain),
 		foInsts:    make(map[string]engine.Output),
@@ -562,10 +574,11 @@ func (e *scriptEnv) build() (*Result, error) {
 
 func (b *buildState) run() (*Result, error) {
 	reach := b.env.reach
+	logger := b.env.runtimeLogger
 
 	if b.env.flowsEnabled && b.env.flowCfg != nil {
 		c := *b.env.flowCfg
-		c.Logger = b.logger
+		c.Logger = logger
 		tbl, err := flow.NewTable(c)
 		if err != nil {
 			return nil, fmt.Errorf("flows: %w", err)
@@ -584,25 +597,24 @@ func (b *buildState) run() (*Result, error) {
 		b.trackCloser(inst)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
-		if _, err := b.buildChain(name); err != nil {
-			return nil, err
-		}
-	}
-
 	eng := engine.New(engine.Config{
-		Logger:     b.logger,
+		Logger:     logger,
 		Flows:      b.flows,
 		BufferSize: b.env.defaultBufSize,
 	})
 
-	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
-		if err := eng.AddChain(b.chainInsts[name]); err != nil {
+	chainNames := slices.Sorted(maps.Keys(reach.chains))
+	for _, name := range chainNames {
+		ch, err := b.buildChain(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := eng.AddChain(ch); err != nil {
 			return nil, err
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(reach.chains)) {
+	for _, name := range chainNames {
 		ch := b.env.chainDefs[name]
 		if len(ch.from) == 0 {
 			continue
@@ -624,8 +636,8 @@ func (b *buildState) run() (*Result, error) {
 		Engine:      eng,
 		Flows:       b.flows,
 		IO:          b.ioInsts,
-		Logger:      b.logger,
-		Chains:      len(reach.chains),
+		Logger:      logger,
+		Chains:      len(chainNames),
 		MetricsAddr: b.env.metricsAddr,
 	}, nil
 }
@@ -664,7 +676,7 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 	}
 	def := b.env.fanOutDefs[name]
 
-	if len(def.branches) > 0 {
+	if def.kind == kindFanOut {
 		bufSize := def.bufSize
 		if bufSize <= 0 && b.env.defaultBufSize > 0 {
 			bufSize = b.env.defaultBufSize
@@ -733,7 +745,7 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Ou
 	for i, rt := range def.routes {
 		idx, err := intern(rt.target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("fanout %q route[%d] target %q: %w", name, i, rt.target.String(), err)
+			return nil, nil, fmt.Errorf("router %q route[%d] target %q: %w", name, i, rt.target.String(), err)
 		}
 		entries = append(entries, entry{rule: rt.rule, idx: idx})
 	}
@@ -743,7 +755,7 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Ou
 		var err error
 		defaultIdx, err = intern(def.defaultTo)
 		if err != nil {
-			return nil, nil, fmt.Errorf("fanout %q default %q: %w", name, def.defaultTo.String(), err)
+			return nil, nil, fmt.Errorf("router %q default %q: %w", name, def.defaultTo.String(), err)
 		}
 	}
 
@@ -786,7 +798,7 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	switch ep.kind {
 	case kindChain:
 		return b.buildChain(ep.module)
-	case kindFanOut:
+	case kindFanOut, kindRouter:
 		return b.buildFanOut(ep.module)
 	}
 	inst, ok := b.ioInsts[ep.module]

@@ -95,7 +95,15 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.Logger = slog.Default()
 	}
 
-	conns, err := listenUDPConns(cfg.ListenAddr, cfg.Workers)
+	var (
+		conns []*net.UDPConn
+		err   error
+	)
+	if cfg.Workers <= 1 {
+		conns, err = listenSingleUDP(cfg.ListenAddr)
+	} else {
+		conns, err = listenUDPConns(cfg.ListenAddr, cfg.Workers)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +118,18 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		workers:   cfg.Workers,
 		logger:    cfg.Logger,
 	}, nil
+}
+
+func listenSingleUDP(listenAddr string) ([]*net.UDPConn, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", listenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve listen addr %q: %w", listenAddr, err)
+	}
+	conn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen udp %q: %w", listenAddr, err)
+	}
+	return []*net.UDPConn{conn}, nil
 }
 
 // Name returns the module name.

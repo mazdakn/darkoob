@@ -65,9 +65,9 @@ func (m *mockSource) readPacket(buf []byte) (int, uint32, int, error) {
 	}
 }
 
-func (m *mockSource) resetDeadline() {}
+func (m *mockSource) ResetDeadline() {}
 
-func (m *mockSource) wake() {
+func (m *mockSource) Wake() {
 	select {
 	case m.wakeCh <- struct{}{}:
 	default:

@@ -59,18 +59,9 @@ type WGInterfaceConfig struct {
 // SetupWireGuard starts a darkoob pipeline (io.tun <-> io.wireguard) inside the Node,
 // assigns its overlay IP, and brings the TUN link up.
 func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error {
-	if n.t != nil {
-		n.t.Helper()
-	}
-
 	iface := cfg.Interface
 	if iface == "" {
 		iface = "wg0"
-	}
-
-	darkoobPath, err := n.ensureDarkoob(ctx)
-	if err != nil {
-		return err
 	}
 
 	starlarkCfg, err := buildWireGuardStarlarkConfig(cfg, iface)
@@ -78,27 +69,8 @@ func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error 
 		return fmt.Errorf("build wireguard config for %s on %s: %w", iface, n.Name, err)
 	}
 
-	safeIface := sanitizeName(iface)
-	configPath := fmt.Sprintf("/tmp/%s.star", safeIface)
-	logPath := fmt.Sprintf("/tmp/%s.log", safeIface)
-	pidPath := fmt.Sprintf("/tmp/%s.pid", safeIface)
-
-	if _, err := n.startDaemon(ctx, daemonConfig{
-		label:        fmt.Sprintf("darkoob wireguard (%s)", iface),
-		configPath:   configPath,
-		configBody:   starlarkCfg,
-		privateCfg:   true,
-		removeConfig: true,
-		cmd:          []string{darkoobPath, "run", "-c", configPath},
-		logPath:      logPath,
-		pidPath:      pidPath,
-		readyPattern: "wireguard tunnel active",
-		stopSignal:   "INT",
-	}); err != nil {
-		return err
-	}
-
-	return nil
+	_, err = n.startDarkoob(ctx, iface, fmt.Sprintf("darkoob wireguard (%s)", iface), starlarkCfg, "wireguard tunnel active", true)
+	return err
 }
 
 func buildWireGuardStarlarkConfig(cfg WGInterfaceConfig, iface string) (string, error) {
@@ -112,13 +84,11 @@ func buildWireGuardStarlarkConfig(cfg WGInterfaceConfig, iface string) (string, 
 	}
 
 	var b strings.Builder
+	addrArg := ""
 	if cfg.Address != "" {
-		fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d, address = %s, up = True)\n",
-			strconv.Quote(iface), mtu, strconv.Quote(cfg.Address))
-	} else {
-		fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d, up = True)\n",
-			strconv.Quote(iface), mtu)
+		addrArg = fmt.Sprintf(", address = %s", strconv.Quote(cfg.Address))
 	}
+	fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d%s, up = True)\n", strconv.Quote(iface), mtu, addrArg)
 	b.WriteString("wg = io.wireguard(\n")
 	b.WriteString("    \"wg\",\n")
 	fmt.Fprintf(&b, "    private_key = %s,\n", strconv.Quote(cfg.PrivateKey))

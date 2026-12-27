@@ -47,10 +47,10 @@ func TestDarkoobUDPRoutedFanOut(t *testing.T) {
 		t.Fatalf("create backend-b node: %v", err)
 	}
 
-	if _, err := backendA.StartDarkoobEcho(ctx, "backend-a", "172.30.30.21:9100", "backendA:"); err != nil {
+	if _, err := backendA.StartDarkoobEcho(ctx, "udp", "backend-a", "172.30.30.21:9100", "backendA:"); err != nil {
 		t.Fatalf("start backend-a echo: %v", err)
 	}
-	if _, err := backendB.StartDarkoobEcho(ctx, "backend-b", "172.30.30.22:9200", "backendB:"); err != nil {
+	if _, err := backendB.StartDarkoobEcho(ctx, "udp", "backend-b", "172.30.30.22:9200", "backendB:"); err != nil {
 		t.Fatalf("start backend-b echo: %v", err)
 	}
 
@@ -75,7 +75,7 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 	}
 
 	// Matching payload routes to backend-a.
-	outA, err := client.Exec(ctx, []string{"sh", "-c", "printf 'alpha:123' | nc -u -w 1 172.30.30.254 9000"})
+	outA, err := client.SendUDP(ctx, "172.30.30.254", 9000, "alpha:123")
 	if err != nil {
 		t.Fatalf("alpha UDP send failed: %v\n%s", err, outA)
 	}
@@ -84,7 +84,7 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 	}
 
 	// Non-matching payload hits default route -> backend-b.
-	outB, err := client.Exec(ctx, []string{"sh", "-c", "printf 'beta:456' | nc -u -w 1 172.30.30.254 9000"})
+	outB, err := client.SendUDP(ctx, "172.30.30.254", 9000, "beta:456")
 	if err != nil {
 		t.Fatalf("beta UDP send failed: %v\n%s", err, outB)
 	}

@@ -50,7 +50,7 @@ func TestDarkoobStarlarkHooks(t *testing.T) {
 		t.Fatalf("create upstream: %v", err)
 	}
 
-	if _, err := upstream.StartDarkoobEcho(ctx, "upstream", "172.30.40.30:9001", "up:"); err != nil {
+	if _, err := upstream.StartDarkoobEcho(ctx, "udp", "upstream", "172.30.40.30:9001", "up:"); err != nil {
 		t.Fatalf("start upstream echo: %v", err)
 	}
 
@@ -84,7 +84,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 	}
 
 	// 1. Allowed client is admitted, tagged with tier=gold, rewritten, and echoed.
-	out, err := clientAllowed.Exec(ctx, []string{"sh", "-c", "printf 'hi' | nc -u -w 1 172.30.40.254 9000"})
+	out, err := clientAllowed.SendUDP(ctx, "172.30.40.254", 9000, "hi")
 	if err != nil {
 		t.Fatalf("allowed client UDP send failed: %v\n%s", err, out)
 	}
@@ -93,13 +93,13 @@ chain("reverse", input = up.reply, output = edge.reply)
 	}
 
 	// 2. Allowed client sending a payload containing "DROP" is dropped by transform.starlark.
-	droppedOut, _ := clientAllowed.Exec(ctx, []string{"sh", "-c", "printf 'please DROP me' | nc -u -w 1 172.30.40.254 9000"})
+	droppedOut, _ := clientAllowed.SendUDP(ctx, "172.30.40.254", 9000, "please DROP me")
 	if droppedOut != "" {
 		t.Fatalf("expected DROP payload to be dropped by transform.starlark, got %q", droppedOut)
 	}
 
 	// 3. Denied client is rejected at admission by flows on_create hook.
-	deniedOut, _ := clientDenied.Exec(ctx, []string{"sh", "-c", "printf 'hi' | nc -u -w 1 172.30.40.254 9000"})
+	deniedOut, _ := clientDenied.SendUDP(ctx, "172.30.40.254", 9000, "hi")
 	if deniedOut != "" {
 		t.Fatalf("expected denied client to be rejected by flows on_create hook, got %q", deniedOut)
 	}

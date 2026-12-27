@@ -12,18 +12,6 @@ import (
 )
 
 func listenUDPConns(listenAddr string, workers int) ([]*net.UDPConn, error) {
-	if workers <= 1 {
-		udpAddr, err := net.ResolveUDPAddr("udp", listenAddr)
-		if err != nil {
-			return nil, fmt.Errorf("resolve listen addr %q: %w", listenAddr, err)
-		}
-		conn, err := net.ListenUDP("udp", udpAddr)
-		if err != nil {
-			return nil, fmt.Errorf("listen udp %q: %w", listenAddr, err)
-		}
-		return []*net.UDPConn{conn}, nil
-	}
-
 	lc := net.ListenConfig{
 		Control: func(_, _ string, c syscall.RawConn) error {
 			var sockErr error

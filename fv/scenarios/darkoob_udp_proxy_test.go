@@ -67,7 +67,7 @@ func TestDarkoobUDPProxyAndFilter(t *testing.T) {
 		t.Fatalf("create client-b node: %v", err)
 	}
 
-	if _, err := upstream.StartDarkoobEcho(ctx, "upstream", "172.30.20.10:9001", "up:"); err != nil {
+	if _, err := upstream.StartDarkoobEcho(ctx, "udp", "upstream", "172.30.20.10:9001", "up:"); err != nil {
 		t.Fatalf("start upstream echo: %v", err)
 	}
 
@@ -98,7 +98,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 	}
 
 	// 1. Allowed client-a with clean payload gets echoed back through the proxy.
-	out, err := clientA.Exec(ctx, []string{"sh", "-c", "printf 'hello-proxy' | nc -u -w 1 172.30.10.254 9000"})
+	out, err := clientA.SendUDP(ctx, "172.30.10.254", 9000, "hello-proxy")
 	if err != nil {
 		t.Fatalf("client-a UDP send failed: %v\n%s", err, out)
 	}
@@ -107,13 +107,13 @@ chain("reverse", input = up.reply, output = edge.reply)
 	}
 
 	// 2. Allowed client-a with forbidden payload is dropped by payload regex rule.
-	droppedPayloadOut, _ := clientA.Exec(ctx, []string{"sh", "-c", "printf 'this is forbidden' | nc -u -w 1 172.30.10.254 9000"})
+	droppedPayloadOut, _ := clientA.SendUDP(ctx, "172.30.10.254", 9000, "this is forbidden")
 	if droppedPayloadOut != "" {
 		t.Fatalf("expected forbidden payload to be dropped, got reply %q", droppedPayloadOut)
 	}
 
 	// 3. Blocked client-b is dropped by src_net rule.
-	droppedSrcOut, _ := clientB.Exec(ctx, []string{"sh", "-c", "printf 'hello-from-b' | nc -u -w 1 172.30.10.254 9000"})
+	droppedSrcOut, _ := clientB.SendUDP(ctx, "172.30.10.254", 9000, "hello-from-b")
 	if droppedSrcOut != "" {
 		t.Fatalf("expected client-b packet to be dropped by src_net rule, got reply %q", droppedSrcOut)
 	}

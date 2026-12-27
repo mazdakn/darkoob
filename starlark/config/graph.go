@@ -36,6 +36,12 @@ func RenderGraph(filename string, src any, cfg LoadConfig, format string) (strin
 	return env.renderGraph(format), nil
 }
 
+type graphNode struct {
+	id    string
+	label string
+	kind  endpointKind
+}
+
 type graphEdge struct {
 	from  string
 	to    string
@@ -46,11 +52,7 @@ func (e *scriptEnv) renderGraph(format string) string {
 	reach := e.reach
 
 	ids := make(map[string]string)
-	var nodes []struct {
-		id    string
-		label string
-		kind  endpointKind
-	}
+	var nodes []graphNode
 	var edges []graphEdge
 
 	nodeID := func(kind endpointKind, key, label string) string {
@@ -60,11 +62,7 @@ func (e *scriptEnv) renderGraph(format string) string {
 		}
 		id := fmt.Sprintf("n%d", len(nodes))
 		ids[mapKey] = id
-		nodes = append(nodes, struct {
-			id    string
-			label string
-			kind  endpointKind
-		}{id: id, label: label, kind: kind})
+		nodes = append(nodes, graphNode{id: id, label: label, kind: kind})
 		return id
 	}
 
@@ -72,12 +70,8 @@ func (e *scriptEnv) renderGraph(format string) string {
 		switch ep.kind {
 		case kindIO:
 			return nodeID(kindIO, ep.String(), "io: "+ep.String())
-		case kindFanOut:
-			fo := e.fanOutDefs[ep.module]
-			if len(fo.branches) == 0 {
-				return nodeID(kindFanOut, ep.module, "router: "+ep.module)
-			}
-			return nodeID(kindFanOut, ep.module, "fanout: "+ep.module)
+		case kindFanOut, kindRouter:
+			return nodeID(ep.kind, ep.module, string(ep.kind)+": "+ep.module)
 		case kindChain:
 			return nodeID(kindChain, ep.module, e.chainLabel(ep.module))
 		default:
@@ -104,7 +98,7 @@ func (e *scriptEnv) renderGraph(format string) string {
 
 	for _, name := range slices.Sorted(maps.Keys(reach.fanOuts)) {
 		fo := e.fanOutDefs[name]
-		foID := endpointNode(&endpointHandle{module: name, kind: kindFanOut})
+		foID := endpointNode(&endpointHandle{module: name, kind: fo.kind})
 		for _, br := range fo.branches {
 			edges = append(edges, graphEdge{from: foID, to: endpointNode(br)})
 		}
@@ -128,7 +122,7 @@ func (e *scriptEnv) renderGraph(format string) string {
 			switch n.kind {
 			case kindIO:
 				shape = "ellipse"
-			case kindFanOut:
+			case kindFanOut, kindRouter:
 				shape = "diamond"
 			}
 			fmt.Fprintf(&b, "  %s [label=%q, shape=%s];\n", n.id, n.label, shape)
@@ -150,7 +144,7 @@ func (e *scriptEnv) renderGraph(format string) string {
 		switch n.kind {
 		case kindIO:
 			fmt.Fprintf(&b, "  %s([\"%s\"])\n", n.id, lbl)
-		case kindFanOut:
+		case kindFanOut, kindRouter:
 			fmt.Fprintf(&b, "  %s{\"%s\"}\n", n.id, lbl)
 		default:
 			fmt.Fprintf(&b, "  %s[\"%s\"]\n", n.id, lbl)

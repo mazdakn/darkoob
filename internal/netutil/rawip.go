@@ -24,6 +24,24 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
+// DeadlineFile wraps an *os.File with deadline-unblocking ResetDeadline, Wake,
+// and Close methods shared by Linux L3 packet readers (afpacket, tun).
+type DeadlineFile struct {
+	File *os.File
+}
+
+// ResetDeadline clears any prior read deadline on the underlying file.
+func (d *DeadlineFile) ResetDeadline() { _ = d.File.SetReadDeadline(time.Time{}) }
+
+// Wake unblocks any goroutine currently blocked in Read on the underlying file.
+func (d *DeadlineFile) Wake() { _ = d.File.SetReadDeadline(time.Now()) }
+
+// Close wakes blocked readers and closes the underlying file.
+func (d *DeadlineFile) Close() error {
+	d.Wake()
+	return d.File.Close()
+}
+
 // WakeOnCancel clears any prior read deadline via reset, then schedules wake to
 // run when ctx is canceled. The returned cleanup function is idempotent and
 // blocks until any in-flight wake call has completed, preventing a delayed

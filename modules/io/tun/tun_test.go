@@ -47,14 +47,14 @@ func (f *fakeTUNDevice) writePacket(buf []byte) error {
 	return nil
 }
 
-func (f *fakeTUNDevice) resetDeadline() {}
+func (f *fakeTUNDevice) ResetDeadline() {}
 
-func (f *fakeTUNDevice) wake() {
+func (f *fakeTUNDevice) Wake() {
 	f.once.Do(func() { close(f.closed) })
 }
 
 func (f *fakeTUNDevice) Close() error {
-	f.wake()
+	f.Wake()
 	return nil
 }
 
