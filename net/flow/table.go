@@ -3,6 +3,7 @@ package flow
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,8 @@ const (
 	// DefaultMaxFlows is the default active-flow cap applied by Starlark
 	// flows(...) configurations when max_flows is omitted.
 	DefaultMaxFlows = 65536
+
+	flowShardCount = 64
 
 	defaultTimeout        = 60 * time.Second
 	defaultUDPTimeout     = 60 * time.Second
@@ -165,12 +168,45 @@ type pendingFlow struct {
 	done chan struct{}
 }
 
-// Table is a concurrent, dual-tuple flow/session table.
+type flowShard struct {
+	mu      sync.RWMutex
+	entries map[Tuple]tupleEntry
+	_       [64]byte // prevent false sharing between adjacent shard mutexes
+}
+
+func tupleShard(t Tuple) uint64 {
+	var h uint64 = 14695981039346656037
+	mix := func(v uint64) {
+		h ^= v
+		h *= 1099511628211
+	}
+	mix(uint64(t.Proto) | uint64(t.Src.Port())<<8 | uint64(t.Dst.Port())<<24)
+	if s := t.Src.Addr(); s.Is4() {
+		b := s.As4()
+		mix(uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24)
+	} else {
+		b := s.As16()
+		mix(binary.LittleEndian.Uint64(b[0:8]))
+		mix(binary.LittleEndian.Uint64(b[8:16]))
+	}
+	if d := t.Dst.Addr(); d.Is4() {
+		b := d.As4()
+		mix(uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24)
+	} else {
+		b := d.As16()
+		mix(binary.LittleEndian.Uint64(b[0:8]))
+		mix(binary.LittleEndian.Uint64(b[8:16]))
+	}
+	return (h ^ (h >> 32)) & (flowShardCount - 1)
+}
+
+// Table is a concurrent, sharded dual-tuple flow/session table.
 type Table struct {
 	cfg TableConfig
 
-	mu       sync.RWMutex
-	entries  map[Tuple]tupleEntry
+	shards [flowShardCount]flowShard
+
+	createMu sync.Mutex
 	creating map[Tuple]*pendingFlow
 
 	nextID   atomic.Uint64
@@ -219,11 +255,14 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	cfg.OnEstablished = slices.Clone(cfg.OnEstablished)
 	cfg.OnExpire = slices.Clone(cfg.OnExpire)
 
-	return &Table{
+	tbl := &Table{
 		cfg:      cfg,
-		entries:  make(map[Tuple]tupleEntry),
 		creating: make(map[Tuple]*pendingFlow),
-	}, nil
+	}
+	for i := range tbl.shards {
+		tbl.shards[i].entries = make(map[Tuple]tupleEntry)
+	}
+	return tbl, nil
 }
 
 // Name returns the table's module name.
@@ -251,16 +290,21 @@ func (t *Table) timeoutForState(f *Flow, st State) time.Duration {
 	}
 }
 
+func (t *Table) lookupShard(norm Tuple) (tupleEntry, bool) {
+	sh := &t.shards[tupleShard(norm)]
+	sh.mu.RLock()
+	entry, ok := sh.entries[norm]
+	sh.mu.RUnlock()
+	return entry, ok
+}
+
 // Lookup finds an existing Flow matching tuple without mutating counters or
 // creating a new entry.
 func (t *Table) Lookup(tuple Tuple) (*Flow, Direction, bool) {
 	if t == nil || !tuple.IsValid() {
 		return nil, DirForward, false
 	}
-	norm := tuple.Normalize()
-	t.mu.RLock()
-	entry, ok := t.entries[norm]
-	t.mu.RUnlock()
+	entry, ok := t.lookupShard(tuple.Normalize())
 	if !ok || entry.flow.State() == StateClosed {
 		return nil, DirForward, false
 	}
@@ -285,11 +329,8 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	now := time.Now()
 	norm := tuple.Normalize()
 
-	// Fast path: existing flow lookup under a read lock.
-	t.mu.RLock()
-	entry, ok := t.entries[norm]
-	t.mu.RUnlock()
-
+	// Fast path: existing flow lookup under a single shard read lock.
+	entry, ok := t.lookupShard(norm)
 	if ok {
 		st := entry.flow.State()
 		if st != StateClosed {
@@ -317,15 +358,31 @@ func (t *Table) rejectIfFull() error {
 	return nil
 }
 
+func (t *Table) tryReserveFlow() error {
+	if t.cfg.MaxFlows <= 0 {
+		t.active.Add(1)
+		return nil
+	}
+	maxF := int64(t.cfg.MaxFlows)
+	for {
+		cur := t.active.Load()
+		if cur >= maxF {
+			t.rejected.Add(1)
+			return fmt.Errorf("flow table %q: max flows limit (%d) reached", t.cfg.Name, t.cfg.MaxFlows)
+		}
+		if t.active.CompareAndSwap(cur, cur+1) {
+			return nil
+		}
+	}
+}
+
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
 		id := ID(t.nextID.Add(1))
 		f := newFlow(t, id, norm, now, nil)
 		f.recordPacket(DirForward, packetBytes, now)
 
-		t.mu.Lock()
-		existing, err := t.insertNewFlowLocked(norm, f)
-		t.mu.Unlock()
+		existing, err := t.insertNewFlow(norm, f)
 		if err != nil {
 			return nil, DirForward, false, err
 		}
@@ -344,13 +401,13 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	reply := norm.Reverse()
 	var pending *pendingFlow
 	for {
-		t.mu.Lock()
+		t.createMu.Lock()
 		if t.closed.Load() {
-			t.mu.Unlock()
+			t.createMu.Unlock()
 			return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
 		}
-		if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
-			t.mu.Unlock()
+		if existing, exists := t.lookupShard(norm); exists && existing.flow.State() != StateClosed {
+			t.createMu.Unlock()
 			t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
 			return existing.flow, existing.dir, true, nil
 		}
@@ -359,7 +416,7 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 			wait = t.creating[reply]
 		}
 		if wait != nil {
-			t.mu.Unlock()
+			t.createMu.Unlock()
 			select {
 			case <-wait.done:
 				continue
@@ -368,12 +425,12 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 			}
 		}
 		if err := t.rejectIfFull(); err != nil {
-			t.mu.Unlock()
+			t.createMu.Unlock()
 			return nil, DirForward, false, err
 		}
 		pending = &pendingFlow{done: make(chan struct{})}
 		t.creating[norm] = pending
-		t.mu.Unlock()
+		t.createMu.Unlock()
 		break
 	}
 
@@ -383,10 +440,10 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		if released {
 			return
 		}
-		t.mu.Lock()
+		t.createMu.Lock()
 		delete(t.creating, norm)
 		close(pending.done)
-		t.mu.Unlock()
+		t.createMu.Unlock()
 	}()
 
 	id := ID(t.nextID.Add(1))
@@ -402,12 +459,12 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	f := newFlow(t, id, norm, now, initialMeta)
 	f.recordPacket(DirForward, packetBytes, now)
 
-	t.mu.Lock()
+	t.createMu.Lock()
+	existing, err := t.insertNewFlow(norm, f)
 	delete(t.creating, norm)
 	released = true
-	existing, err := t.insertNewFlowLocked(norm, f)
 	close(pending.done)
-	t.mu.Unlock()
+	t.createMu.Unlock()
 	if err != nil {
 		return nil, DirForward, false, err
 	}
@@ -418,24 +475,43 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	return f, DirForward, true, nil
 }
 
-func (t *Table) insertNewFlowLocked(norm Tuple, f *Flow) (*tupleEntry, error) {
+func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
+	idx1 := tupleShard(norm)
+	reply := norm.Reverse()
+	hasReply := reply != norm
+	idx2 := idx1
+	if hasReply {
+		idx2 = tupleShard(reply)
+	}
+
+	if idx1 == idx2 {
+		sh := &t.shards[idx1]
+		sh.mu.Lock()
+		defer sh.mu.Unlock()
+	} else {
+		lo, hi := min(idx1, idx2), max(idx1, idx2)
+		t.shards[lo].mu.Lock()
+		t.shards[hi].mu.Lock()
+		defer t.shards[hi].mu.Unlock()
+		defer t.shards[lo].mu.Unlock()
+	}
+
 	if t.closed.Load() {
 		return nil, fmt.Errorf("flow table %q is closed", t.cfg.Name)
 	}
-	if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
+	if existing, exists := t.shards[idx1].entries[norm]; exists && existing.flow.State() != StateClosed {
 		return &existing, nil
 	}
-	if err := t.rejectIfFull(); err != nil {
+	if err := t.tryReserveFlow(); err != nil {
 		return nil, err
 	}
 
-	t.entries[norm] = tupleEntry{flow: f, dir: DirForward}
-	if reply := norm.Reverse(); reply != norm {
-		if cur, occupied := t.entries[reply]; !occupied || cur.flow.State() == StateClosed {
-			t.entries[reply] = tupleEntry{flow: f, dir: DirReverse}
+	t.shards[idx1].entries[norm] = tupleEntry{flow: f, dir: DirForward}
+	if hasReply {
+		if cur, occupied := t.shards[idx2].entries[reply]; !occupied || cur.flow.State() == StateClosed {
+			t.shards[idx2].entries[reply] = tupleEntry{flow: f, dir: DirReverse}
 		}
 	}
-	t.active.Add(1)
 	t.created.Add(1)
 	return nil, nil
 }
@@ -456,19 +532,20 @@ func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
 		return
 	}
 	norm := reply.Normalize()
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	sh := &t.shards[tupleShard(norm)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 
 	if f.State() == StateClosed {
 		return
 	}
-	if cur, occupied := t.entries[norm]; occupied && cur.flow != f && cur.flow.State() != StateClosed {
+	if cur, occupied := sh.entries[norm]; occupied && cur.flow != f && cur.flow.State() != StateClosed {
 		return
 	}
 	if !f.addAlias(norm) {
 		return
 	}
-	t.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
+	sh.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
 }
 
 // Remove explicitly removes f from the table and fires on_expire hooks.
@@ -480,16 +557,19 @@ func (t *Table) Remove(ctx context.Context, f *Flow) {
 }
 
 func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	var flows []*Flow
-	for _, entry := range t.entries {
-		if entry.dir != DirForward {
-			continue
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.RLock()
+		for _, entry := range sh.entries {
+			if entry.dir != DirForward {
+				continue
+			}
+			if pred == nil || pred(entry.flow) {
+				flows = append(flows, entry.flow)
+			}
 		}
-		if pred == nil || pred(entry.flow) {
-			flows = append(flows, entry.flow)
-		}
+		sh.mu.RUnlock()
 	}
 	return flows
 }
@@ -497,17 +577,10 @@ func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
 // ReapExpired removes all flows idle past their protocol/state timeout as of
 // now and returns the number of expired flows.
 func (t *Table) ReapExpired(ctx context.Context, now time.Time) int {
-	expired := t.collectFlows(func(f *Flow) bool {
+	candidates := t.collectFlows(func(f *Flow) bool {
 		return now.Sub(f.LastSeen()) > t.timeoutFor(f)
 	})
-
-	reaped := 0
-	for _, f := range expired {
-		if t.expireFlowIfIdle(ctx, f, now, true) {
-			reaped++
-		}
-	}
-	return reaped
+	return t.expireFlowsBatch(ctx, candidates, now, true)
 }
 
 // RunReaper periodically reaps idle flows until ctx is canceled.
@@ -626,10 +699,7 @@ func (t *Table) Close() error {
 	}
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
-		now := time.Now()
-		for _, f := range t.collectFlows(nil) {
-			t.expireFlow(context.Background(), f, now)
-		}
+		t.expireFlowsBatch(context.Background(), t.collectFlows(nil), time.Now(), false)
 	})
 	return nil
 }
@@ -638,41 +708,97 @@ func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) {
 	t.expireFlowIfIdle(ctx, f, now, false)
 }
 
-func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {
+func (t *Table) claimFlowClose(f *Flow, now time.Time, checkIdle bool) (State, bool) {
 	if f == nil || f.owner != t {
-		return false
+		return StateClosed, false
 	}
-	// Atomically claim closure so concurrent reapers / stale lookups / Close
-	// expire each flow at most once.
-	var prevState State
 	for {
 		cur := State(f.state.Load())
 		if cur == StateClosed {
-			return false
+			return StateClosed, false
 		}
 		if checkIdle && now.Sub(f.LastSeen()) <= t.timeoutForState(f, cur) {
-			return false
+			return cur, false
 		}
 		if f.state.CompareAndSwap(uint32(cur), uint32(StateClosed)) {
-			prevState = cur
-			break
+			t.active.Add(-1)
+			t.expired.Add(1)
+			return cur, true
 		}
 	}
+}
 
-	t.active.Add(-1)
-	t.expired.Add(1)
+type tupleDelete struct {
+	tup  Tuple
+	flow *Flow
+}
 
-	// Snapshot all tuple keys after transitioning to StateClosed so any
-	// concurrent BindReplyTuple either recorded its alias before this lock
-	// or observes StateClosed and skips insertion.
-	tuples := f.allTuples()
-	t.mu.Lock()
-	for _, tup := range tuples {
-		if cur, ok := t.entries[tup]; ok && cur.flow == f {
-			delete(t.entries, tup)
+func (t *Table) deleteTuplesByShard(byShard *[flowShardCount][]tupleDelete) {
+	for i := range byShard {
+		dels := byShard[i]
+		if len(dels) == 0 {
+			continue
+		}
+		sh := &t.shards[i]
+		sh.mu.Lock()
+		for _, d := range dels {
+			if cur, ok := sh.entries[d.tup]; ok && cur.flow == d.flow {
+				delete(sh.entries, d.tup)
+			}
+		}
+		sh.mu.Unlock()
+	}
+}
+
+func (t *Table) expireFlowsBatch(ctx context.Context, flows []*Flow, now time.Time, checkIdle bool) int {
+	if len(flows) == 0 {
+		return 0
+	}
+	type expiredRec struct {
+		flow      *Flow
+		prevState State
+	}
+	var (
+		byShard [flowShardCount][]tupleDelete
+		hooked  []expiredRec
+		reaped  int
+	)
+	hasHooks := len(t.cfg.OnExpire) > 0
+	for _, f := range flows {
+		prevState, claimed := t.claimFlowClose(f, now, checkIdle)
+		if !claimed {
+			continue
+		}
+		reaped++
+		for _, tup := range f.allTuples() {
+			idx := tupleShard(tup)
+			byShard[idx] = append(byShard[idx], tupleDelete{tup: tup, flow: f})
+		}
+		if hasHooks {
+			hooked = append(hooked, expiredRec{flow: f, prevState: prevState})
 		}
 	}
-	t.mu.Unlock()
+	if reaped > 0 {
+		t.deleteTuplesByShard(&byShard)
+		for _, rec := range hooked {
+			t.runExpireHooks(ctx, rec.flow, rec.prevState, now)
+		}
+	}
+	return reaped
+}
+
+func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {
+	prevState, claimed := t.claimFlowClose(f, now, checkIdle)
+	if !claimed {
+		return false
+	}
+
+	var byShard [flowShardCount][]tupleDelete
+	for _, tup := range f.allTuples() {
+		idx := tupleShard(tup)
+		byShard[idx] = append(byShard[idx], tupleDelete{tup: tup, flow: f})
+	}
+	t.deleteTuplesByShard(&byShard)
 
 	if len(t.cfg.OnExpire) > 0 {
 		t.runExpireHooks(ctx, f, prevState, now)

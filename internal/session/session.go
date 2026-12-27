@@ -81,7 +81,7 @@ type Table[T any] struct {
 	onClose        func(T)
 	readLoop       func(*Session[T])
 
-	mu            sync.Mutex
+	mu            sync.RWMutex
 	sessions      map[netip.AddrPort]*Session[T]
 	closed        bool
 	reaperStarted bool
@@ -126,9 +126,9 @@ func (t *Table[T]) Get(key netip.AddrPort) (*Session[T], bool) {
 	if t == nil {
 		return nil, false
 	}
-	t.mu.Lock()
+	t.mu.RLock()
 	sess, ok := t.sessions[key]
-	t.mu.Unlock()
+	t.mu.RUnlock()
 	return sess, ok
 }
 
@@ -206,9 +206,10 @@ func (t *Table[T]) Len() int {
 	if t == nil {
 		return 0
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.sessions)
+	t.mu.RLock()
+	n := len(t.sessions)
+	t.mu.RUnlock()
+	return n
 }
 
 // GetOrCreate returns an active session for key, or dials a new one and starts
@@ -216,6 +217,19 @@ func (t *Table[T]) Len() int {
 // is true and the existing session targets a different address, the old session
 // is replaced and closed.
 func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error)) (*Session[T], error) {
+	// Fast path: existing session lookup under a shared read lock.
+	t.mu.RLock()
+	if t.closed {
+		t.mu.RUnlock()
+		return nil, net.ErrClosed
+	}
+	if sess, ok := t.sessions[key]; ok && (!t.matchTarget || sess.Target == target) {
+		t.mu.RUnlock()
+		sess.Touch()
+		return sess, nil
+	}
+	t.mu.RUnlock()
+
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
