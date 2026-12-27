@@ -60,45 +60,44 @@ func (s flagSet[T]) match(flags T) bool {
 	return false
 }
 
-// portSet is an immutable set of uint16 ports.
-type portSet map[uint16]struct{}
+// valueSet is an immutable map-backed set for comparable matcher values.
+type valueSet[T comparable] map[T]struct{}
 
-func newPortSet(ports []uint16) portSet {
-	if len(ports) == 0 {
+func newValueSet[T comparable](vals []T) valueSet[T] {
+	if len(vals) == 0 {
 		return nil
 	}
-	ps := make(portSet, len(ports))
-	for _, p := range ports {
-		ps[p] = struct{}{}
+	s := make(valueSet[T], len(vals))
+	for _, v := range vals {
+		s[v] = struct{}{}
 	}
-	return ps
+	return s
 }
 
-func (p portSet) match(port uint16) bool {
-	_, ok := p[port]
-	return ok
-}
-
-// ifaceSet is an immutable set of validated interface names.
-type ifaceSet map[string]struct{}
-
-func newIfaceSet(ifaces []string) (ifaceSet, error) {
-	if len(ifaces) == 0 {
+func parseValueSet[In any, K comparable](vals []In, parse func(In) (K, error)) (valueSet[K], error) {
+	if len(vals) == 0 {
 		return nil, nil
 	}
-	s := make(ifaceSet, len(ifaces))
-	for _, name := range ifaces {
-		if err := netutil.ValidateIfaceName(name); err != nil {
+	s := make(valueSet[K], len(vals))
+	for _, raw := range vals {
+		k, err := parse(raw)
+		if err != nil {
 			return nil, err
 		}
-		s[name] = struct{}{}
+		s[k] = struct{}{}
 	}
 	return s, nil
 }
 
-func (s ifaceSet) match(iface string) bool {
-	_, ok := s[iface]
+func (s valueSet[T]) match(v T) bool {
+	_, ok := s[v]
 	return ok
+}
+
+func newIfaceSet(ifaces []string) (valueSet[string], error) {
+	return parseValueSet(ifaces, func(name string) (string, error) {
+		return name, netutil.ValidateIfaceName(name)
+	})
 }
 
 func normalizeAddr(a netip.Addr) netip.Addr {
@@ -170,29 +169,29 @@ func (s *ipSet) match(ip netip.Addr) bool {
 }
 
 // ipPortSet is an immutable set of exact ip:port endpoints.
-type ipPortSet map[netip.AddrPort]struct{}
-
-func newIPPortSet(entries []string) (ipPortSet, error) {
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	s := make(ipPortSet, len(entries))
-	for _, raw := range entries {
-		ap, err := netip.ParseAddrPort(raw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid addr:port %q: %w", raw, err)
-		}
-		s[netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port())] = struct{}{}
-	}
-	return s, nil
+type ipPortSet struct {
+	valueSet[netip.AddrPort]
 }
 
-func (s ipPortSet) match(ap netip.AddrPort) bool {
+func newIPPortSet(entries []string) (*ipPortSet, error) {
+	s, err := parseValueSet(entries, func(raw string) (netip.AddrPort, error) {
+		ap, err := netip.ParseAddrPort(raw)
+		if err != nil {
+			return netip.AddrPort{}, fmt.Errorf("invalid addr:port %q: %w", raw, err)
+		}
+		return netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()), nil
+	})
+	if err != nil || s == nil {
+		return nil, err
+	}
+	return &ipPortSet{valueSet: s}, nil
+}
+
+func (s *ipPortSet) match(ap netip.AddrPort) bool {
 	if !ap.IsValid() {
 		return false
 	}
-	_, ok := s[netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port())]
-	return ok
+	return s.valueSet.match(netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()))
 }
 
 type metaEntry struct {

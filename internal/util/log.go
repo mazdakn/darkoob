@@ -3,7 +3,6 @@ package util
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 )
 
@@ -22,14 +21,4 @@ func ParseLogLevel(level string) (slog.Level, error) {
 	default:
 		return 0, fmt.Errorf("invalid log level %q (supported: debug, info, warn, error)", level)
 	}
-}
-
-// NewLogger constructs a structured text logger writing to stderr at the given
-// level (empty defaults to "info").
-func NewLogger(level string) (*slog.Logger, error) {
-	lvl, err := ParseLogLevel(level)
-	if err != nil {
-		return nil, err
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})), nil
 }

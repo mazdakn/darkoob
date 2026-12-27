@@ -7,7 +7,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var commit = ""
+var (
+	version = "dev"
+	commit  = ""
+)
 
 func buildVersion() string {
 	rev := commit

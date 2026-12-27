@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"go.starlark.net/starlark"
 
@@ -21,30 +22,12 @@ type Options struct {
 	Logger   *slog.Logger
 }
 
-func compileHook(opts Options, defaultName, defaultEntry string, predeclared starlark.StringDict) (*Script, error) {
-	if opts.Name == "" {
-		opts.Name = defaultName
-	}
-	if opts.Entry == "" {
-		opts.Entry = defaultEntry
-	}
-	return CompileScript(ScriptConfig{
-		Name:        opts.Name,
-		Code:        opts.Code,
-		File:        opts.File,
-		Entry:       opts.Entry,
-		MaxSteps:    opts.MaxSteps,
-		Logger:      opts.Logger,
-		Predeclared: predeclared,
-	})
-}
-
 // OnCreate compiles a Starlark flow_create hook.
 //
 // Entry defaults to "on_create". Returning ALLOW, True, or None admits the
 // flow; returning DENY or False drops the packet without creating the flow.
 func OnCreate(opts Options) (flow.CreateHook, error) {
-	script, err := compileHook(opts, "flow:on_create", "on_create", starlark.StringDict{
+	script, err := compileOptions(opts, "flow:on_create", "on_create", starlark.StringDict{
 		"ALLOW": decision{label: "Allow", allow: true},
 		"DENY":  decision{label: "Deny", allow: false},
 	})
@@ -64,7 +47,7 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 // OnEstablished compiles a Starlark flow_established hook.
 // Entry defaults to "on_established".
 func OnEstablished(opts Options) (flow.EstablishedHook, error) {
-	script, err := compileHook(opts, "flow:on_established", "on_established", nil)
+	script, err := compileOptions(opts, "flow:on_established", "on_established", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +61,7 @@ func OnEstablished(opts Options) (flow.EstablishedHook, error) {
 // OnExpire compiles a Starlark flow_expire hook.
 // Entry defaults to "on_expire".
 func OnExpire(opts Options) (flow.ExpireHook, error) {
-	script, err := compileHook(opts, "flow:on_expire", "on_expire", nil)
+	script, err := compileOptions(opts, "flow:on_expire", "on_expire", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +132,7 @@ func (p *flowView) AttrNames() []string {
 	if p.writable {
 		attrs = append(attrs, "del_meta", "set_meta")
 	}
+	slices.Sort(attrs)
 	return attrs
 }
 
@@ -156,6 +140,9 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 	orig := p.flow.OrigTuple()
 	if v, ok := tupleAttr(name, orig.Proto, orig.Src, orig.Dst); ok {
 		return v, nil
+	}
+	if v, ok, err := metaAttr(name, "flow", "flow", p.writable, p.checkFrozen, p.flow.Meta, p.flow.GetMeta, p.flow.SetMeta, p.flow.DelMeta); ok {
+		return v, err
 	}
 	switch name {
 	case "id":
@@ -180,20 +167,6 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 		return starlark.MakeUint64(p.flow.RevPackets()), nil
 	case "rev_bytes":
 		return starlark.MakeUint64(p.flow.RevBytes()), nil
-	case "meta":
-		return frozenDict(p.flow.Meta()), nil
-	case "get_meta":
-		return metaGetBuiltin("flow.get_meta", p.flow.GetMeta), nil
-	case "set_meta":
-		if !p.writable {
-			return nil, starlark.NoSuchAttrError("flow has no attribute \"set_meta\"")
-		}
-		return metaSetBuiltin("flow.set_meta", "flow", p.checkFrozen, p.flow.SetMeta), nil
-	case "del_meta":
-		if !p.writable {
-			return nil, starlark.NoSuchAttrError("flow has no attribute \"del_meta\"")
-		}
-		return metaDelBuiltin("flow.del_meta", "flow", p.checkFrozen, p.flow.DelMeta), nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("flow has no attribute %q", name))
 	}
@@ -230,6 +203,9 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 	if v, ok := tupleAttr(name, p.ev.Tuple.Proto, p.ev.Tuple.Src, p.ev.Tuple.Dst); ok {
 		return v, nil
 	}
+	if v, ok, err := metaAttr(name, "flow_create", "flow_create event", true, func() bool { return p.frozen }, p.ev.Meta, p.ev.GetMeta, p.ev.SetMeta, p.ev.DelMeta); ok {
+		return v, err
+	}
 	switch name {
 	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
@@ -237,14 +213,6 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 		return starlark.String(p.ev.Payload), nil
 	case "size":
 		return starlark.MakeInt(p.ev.Size), nil
-	case "meta":
-		return frozenDict(p.ev.Meta()), nil
-	case "get_meta":
-		return metaGetBuiltin("flow_create.get_meta", p.ev.GetMeta), nil
-	case "set_meta":
-		return metaSetBuiltin("flow_create.set_meta", "flow_create event", func() bool { return p.frozen }, p.ev.SetMeta), nil
-	case "del_meta":
-		return metaDelBuiltin("flow_create.del_meta", "flow_create event", func() bool { return p.frozen }, p.ev.DelMeta), nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("flow_create has no attribute %q", name))
 	}

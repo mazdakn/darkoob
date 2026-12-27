@@ -21,8 +21,6 @@ type runConfig struct {
 	configPath  string
 	vars        []string
 	metricsAddr string
-	logLevel    string
-	logLevelSet bool
 }
 
 func newRunCmd(logLevel *string) *cobra.Command {
@@ -33,10 +31,13 @@ func newRunCmd(logLevel *string) *cobra.Command {
 		Short: "Run a darkoob pipeline from a Starlark configuration script",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := prepareRunConfig(cmd, args, &cfg, *logLevel); err != nil {
+			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
+			if err != nil {
 				return err
 			}
-			return runConfigFile(cmd.Context(), cfg)
+			reloadCh, stopReload := notifyReload()
+			defer stopReload()
+			return runConfigFileWithReload(cmd.Context(), path, loadCfg, reloadCh, nil)
 		},
 	}
 
@@ -53,14 +54,14 @@ func newValidateCmd(logLevel *string) *cobra.Command {
 		Short: "Statically validate a Starlark configuration script without opening sockets or files",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			loadCfg, err := prepareLoadConfig(cmd, args, &cfg, *logLevel)
+			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
 			if err != nil {
 				return err
 			}
-			if err := config.ValidateFile(cfg.configPath, loadCfg); err != nil {
+			if err := config.ValidateFile(path, loadCfg); err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: ok\n", cfg.configPath)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: ok\n", path)
 			return nil
 		},
 	}
@@ -78,11 +79,11 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 		Short: "Render a Starlark pipeline topology as a Mermaid or Graphviz DOT diagram",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			loadCfg, err := prepareLoadConfig(cmd, args, &cfg, *logLevel)
+			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
 			if err != nil {
 				return err
 			}
-			out, err := config.RenderGraphFile(cfg.configPath, loadCfg, format)
+			out, err := config.RenderGraphFile(path, loadCfg, format)
 			if err != nil {
 				return err
 			}
@@ -96,22 +97,31 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 	return cmd
 }
 
-func prepareRunConfig(cmd *cobra.Command, args []string, cfg *runConfig, logLevel string) error {
+func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLevel string) (string, config.LoadConfig, error) {
 	path, err := resolveConfigPath(cfg.configPath, args)
 	if err != nil {
-		return err
+		return "", config.LoadConfig{}, err
 	}
-	cfg.configPath = path
-	cfg.logLevel = logLevel
-	cfg.logLevelSet = cmd.Flags().Changed("log-level")
-	return nil
-}
-
-func prepareLoadConfig(cmd *cobra.Command, args []string, cfg *runConfig, logLevel string) (config.LoadConfig, error) {
-	if err := prepareRunConfig(cmd, args, cfg, logLevel); err != nil {
-		return config.LoadConfig{}, err
+	lvl, err := util.ParseLogLevel(logLevel)
+	if err != nil {
+		return "", config.LoadConfig{}, err
 	}
-	return buildLoadConfig(*cfg)
+	vars, err := parseVars(cfg.vars)
+	if err != nil {
+		return "", config.LoadConfig{}, err
+	}
+	loadLogger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	loadCfg := config.LoadConfig{
+		Vars: vars,
+		Print: func(msg string) {
+			loadLogger.Debug("starlark print", "msg", msg)
+		},
+		MetricsAddr: cfg.metricsAddr,
+	}
+	if cmd.Flags().Changed("log-level") {
+		loadCfg.LogLevel = logLevel
+	}
+	return path, loadCfg, nil
 }
 
 func addConfigFlags(cmd *cobra.Command, configPath *string, vars *[]string) {
@@ -133,121 +143,125 @@ func resolveConfigPath(flagPath string, args []string) (string, error) {
 	return flagPath, nil
 }
 
-func buildLoadConfig(cfg runConfig) (config.LoadConfig, error) {
-	loadLogger, err := util.NewLogger(cfg.logLevel)
-	if err != nil {
-		return config.LoadConfig{}, err
-	}
-	vars, err := parseVars(cfg.vars)
-	if err != nil {
-		return config.LoadConfig{}, err
-	}
-
-	loadCfg := config.LoadConfig{
-		Vars: vars,
-		Print: func(msg string) {
-			loadLogger.Debug("starlark print", "msg", msg)
-		},
-		MetricsAddr: cfg.metricsAddr,
-	}
-	if cfg.logLevelSet {
-		loadCfg.LogLevel = cfg.logLevel
-	}
-	return loadCfg, nil
-}
-
-func runConfigFile(ctx context.Context, cfg runConfig) error {
-	reloadCh, stopReload := notifyReload()
-	defer stopReload()
-	return runConfigFileWithReload(ctx, cfg, reloadCh, nil)
-}
-
 func runConfigFileWithReload(
 	ctx context.Context,
-	cfg runConfig,
+	configPath string,
+	loadCfg config.LoadConfig,
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
 ) error {
-	loadCfg, err := buildLoadConfig(cfg)
+	for {
+		reload, err := runPipelineOnce(ctx, configPath, loadCfg, reloadCh, onStart)
+		if !reload || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
+func runPipelineOnce(
+	ctx context.Context,
+	configPath string,
+	loadCfg config.LoadConfig,
+	reloadCh <-chan os.Signal,
+	onStart func(res *config.Result, metricsAddr string),
+) (bool, error) {
+	res, err := config.LoadFile(configPath, loadCfg)
 	if err != nil {
-		return err
+		return false, err
+	}
+	defer func() { _ = res.Close() }()
+
+	var boundMetricsAddr string
+	if res.MetricsAddr != "" {
+		adminSrv, err := admin.Start(res.MetricsAddr, res.Engine, res.Logger)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = adminSrv.Close() }()
+		boundMetricsAddr = adminSrv.Addr()
+		res.Logger.Info("admin metrics server active", "addr", boundMetricsAddr)
+	}
+
+	res.Logger.Info("darkoob started",
+		"config", configPath,
+		"io_modules", len(res.IO),
+		"chains", res.Chains,
+	)
+	for _, name := range slices.Sorted(maps.Keys(res.IO)) {
+		if sr, ok := res.IO[name].(engine.StatusReporter); ok {
+			msg, attrs := sr.Status()
+			all := make([]slog.Attr, 0, len(attrs)+1)
+			all = append(all, slog.String("module", name))
+			all = append(all, attrs...)
+			res.Logger.LogAttrs(ctx, slog.LevelInfo, msg, all...)
+		}
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- runEngine(runCtx, res.Engine, res.Logger)
+	}()
+
+	if onStart != nil {
+		onStart(res, boundMetricsAddr)
 	}
 
 	for {
-		res, err := config.LoadFile(cfg.configPath, loadCfg)
-		if err != nil {
-			return err
-		}
-
-		var adminSrv *admin.Server
-		var boundMetricsAddr string
-		if res.MetricsAddr != "" {
-			adminSrv, err = admin.Start(res.MetricsAddr, res.Engine, res.Logger)
-			if err != nil {
-				_ = res.Close()
-				return err
+		select {
+		case runErr := <-doneCh:
+			return false, runErr
+		case <-reloadCh:
+			if err := config.ValidateFile(configPath, loadCfg); err != nil {
+				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
+				continue
 			}
-			boundMetricsAddr = adminSrv.Addr()
-			res.Logger.Info("admin metrics server active", "addr", boundMetricsAddr)
-		}
-
-		res.Logger.Info("darkoob started",
-			"config", cfg.configPath,
-			"io_modules", len(res.IO),
-			"chains", res.Chains,
-		)
-		for _, name := range slices.Sorted(maps.Keys(res.IO)) {
-			if sr, ok := res.IO[name].(engine.StatusReporter); ok {
-				msg, attrs := sr.Status()
-				all := make([]slog.Attr, 0, len(attrs)+1)
-				all = append(all, slog.String("module", name))
-				all = append(all, attrs...)
-				res.Logger.LogAttrs(ctx, slog.LevelInfo, msg, all...)
+			res.Logger.Info("reloading pipeline", "config", configPath)
+			cancelRun()
+			if err := <-doneCh; err != nil {
+				res.Logger.Warn("error stopping pipeline for reload", "err", err)
 			}
-		}
-
-		runCtx, cancelRun := context.WithCancel(ctx)
-		doneCh := make(chan error, 1)
-		go func() {
-			doneCh <- runEngine(runCtx, res.Engine, res.Logger)
-		}()
-
-		if onStart != nil {
-			onStart(res, boundMetricsAddr)
-		}
-
-		reloading := false
-		var runErr error
-	waitLoop:
-		for {
-			select {
-			case runErr = <-doneCh:
-				break waitLoop
-			case <-reloadCh:
-				if err := config.ValidateFile(cfg.configPath, loadCfg); err != nil {
-					res.Logger.Error("reload failed; keeping active pipeline", "config", cfg.configPath, "err", err)
-					continue
-				}
-				res.Logger.Info("reloading pipeline", "config", cfg.configPath)
-				reloading = true
-				cancelRun()
-				if err := <-doneCh; err != nil {
-					res.Logger.Warn("error stopping pipeline for reload", "err", err)
-				}
-				break waitLoop
-			}
-		}
-
-		cancelRun()
-		if adminSrv != nil {
-			_ = adminSrv.Close()
-		}
-		_ = res.Close()
-
-		if !reloading || ctx.Err() != nil {
-			return runErr
+			return true, nil
 		}
 	}
+}
+
+func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {
+	runErr := eng.Run(ctx)
+
+	stats := eng.Stats()
+	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
+		cs := stats.Chains[name]
+		logger.Info("chain stats",
+			"chain", name,
+			"in", cs.PacketsIn,
+			"out", cs.PacketsOut,
+			"dropped", cs.PacketsDropped,
+			"errors", cs.Errors,
+		)
+	}
+	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
+		fs := stats.FanOuts[name]
+		logger.Info("fanout stats",
+			"fanout", name,
+			"in", fs.PacketsIn,
+			"dispatched", fs.Dispatched,
+			"dropped", fs.Dropped,
+			"errors", fs.Errors,
+		)
+	}
+	if stats.Flows != nil {
+		logger.Info("flow stats",
+			"active", stats.Flows.Active,
+			"created", stats.Flows.Created,
+			"expired", stats.Flows.Expired,
+			"denied", stats.Flows.Denied,
+			"rejected", stats.Flows.Rejected,
+		)
+	}
+	return runErr
 }
 
 func parseVars(entries []string) (map[string]string, error) {

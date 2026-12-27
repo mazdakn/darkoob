@@ -61,9 +61,9 @@ func ParseAction(s string) (Action, error) {
 // endpoint (source or destination) and polarity (positive or negated).
 type endpointFilter struct {
 	ips     *ipSet
-	ports   portSet
-	ipPorts ipPortSet
-	ifaces  ifaceSet
+	ports   valueSet[uint16]
+	ipPorts *ipPortSet
+	ifaces  valueSet[string]
 }
 
 func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) bool {
@@ -231,7 +231,7 @@ func buildEndpoint(ports []uint16, nets, addrPorts, ifaces []string) (*endpointF
 	}
 	var err error
 	ef := &endpointFilter{
-		ports: newPortSet(ports),
+		ports: newValueSet(ports),
 	}
 	if ef.ips, err = newIPSet(nets); err != nil {
 		return nil, err

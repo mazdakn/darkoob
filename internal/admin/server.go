@@ -4,10 +4,12 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -112,7 +114,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte(formatPrometheus(s.eng.Metrics())))
+	writePrometheus(w, s.eng.Metrics())
 }
 
 func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
@@ -143,18 +145,18 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	_ = enc.Encode(snaps)
 }
 
-// formatPrometheus renders metrics in standard Prometheus text exposition
+// writePrometheus writes metrics in standard Prometheus text exposition
 // format, grouping samples by metric family name in sorted order.
-func formatPrometheus(metrics []engine.Metric) string {
+func writePrometheus(w io.Writer, metrics []engine.Metric) {
 	if len(metrics) == 0 {
-		return ""
+		return
 	}
 	byName := make(map[string][]engine.Metric)
 	for _, m := range metrics {
 		byName[m.Name] = append(byName[m.Name], m)
 	}
 
-	var b strings.Builder
+	var b bytes.Buffer
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		family := byName[name]
 		if family[0].Help != "" {
@@ -173,7 +175,7 @@ func formatPrometheus(metrics []engine.Metric) string {
 					}
 					b.WriteString(k)
 					b.WriteString(`="`)
-					b.WriteString(escapeLabelValue(m.Labels[k]))
+					_, _ = labelValueEscaper.WriteString(&b, m.Labels[k])
 					b.WriteByte('"')
 				}
 				b.WriteByte('}')
@@ -183,11 +185,7 @@ func formatPrometheus(metrics []engine.Metric) string {
 			b.WriteByte('\n')
 		}
 	}
-	return b.String()
+	_, _ = w.Write(b.Bytes())
 }
 
 var labelValueEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
-
-func escapeLabelValue(v string) string {
-	return labelValueEscaper.Replace(v)
-}

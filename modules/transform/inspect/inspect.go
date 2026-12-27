@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -35,15 +36,35 @@ const (
 	MetaSSHBanner     = "ssh.banner"
 )
 
-type protoMask uint8
+type (
+	protoMask uint8
+	appProto  uint8
+)
 
 const (
-	maskTLS protoMask = 1 << iota
-	maskDNS
-	maskHTTP
-	maskSSH
-	maskAll = maskTLS | maskDNS | maskHTTP | maskSSH
+	protoTLS appProto = iota
+	protoDNS
+	protoHTTP
+	protoSSH
+	protoUnknown
+	protoCount
 )
+
+const (
+	maskTLS  protoMask = 1 << protoTLS
+	maskDNS  protoMask = 1 << protoDNS
+	maskHTTP protoMask = 1 << protoHTTP
+	maskSSH  protoMask = 1 << protoSSH
+	maskAll            = maskTLS | maskDNS | maskHTTP | maskSSH
+)
+
+var protoNames = [protoCount]string{
+	protoTLS:     "tls",
+	protoDNS:     "dns",
+	protoHTTP:    "http",
+	protoSSH:     "ssh",
+	protoUnknown: "unknown",
+}
 
 // Config configures an Inspector transformer. Leaving Protocols empty enables
 // all supported protocol parsers (tls, dns, http, ssh).
@@ -53,30 +74,17 @@ type Config struct {
 	TagFlow   bool
 }
 
-// Validate checks c for unknown protocol names.
-func (c Config) Validate() error {
-	_, err := parseProtocols(c.Protocols)
-	return err
-}
-
 func parseProtocols(names []string) (protoMask, error) {
 	if len(names) == 0 {
 		return maskAll, nil
 	}
 	var m protoMask
 	for _, raw := range names {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "tls":
-			m |= maskTLS
-		case "dns":
-			m |= maskDNS
-		case "http":
-			m |= maskHTTP
-		case "ssh":
-			m |= maskSSH
-		default:
+		idx := slices.Index(protoNames[:protoUnknown], strings.ToLower(strings.TrimSpace(raw)))
+		if idx < 0 {
 			return 0, fmt.Errorf("unknown inspect protocol %q (supported: tls, dns, http, ssh)", raw)
 		}
+		m |= 1 << appProto(idx)
 	}
 	return m, nil
 }
@@ -86,12 +94,7 @@ type Inspector struct {
 	name    string
 	mask    protoMask
 	tagFlow bool
-
-	tlsCount     atomic.Uint64
-	dnsCount     atomic.Uint64
-	httpCount    atomic.Uint64
-	sshCount     atomic.Uint64
-	unknownCount atomic.Uint64
+	counts  [protoCount]atomic.Uint64
 }
 
 var (
@@ -121,28 +124,18 @@ func (in *Inspector) Name() string { return in.name }
 // Metrics implements engine.MetricsReporter, exposing per-protocol inspection
 // counts.
 func (in *Inspector) Metrics() []engine.Metric {
-	items := []struct {
-		proto string
-		val   uint64
-	}{
-		{"tls", in.tlsCount.Load()},
-		{"dns", in.dnsCount.Load()},
-		{"http", in.httpCount.Load()},
-		{"ssh", in.sshCount.Load()},
-		{"unknown", in.unknownCount.Load()},
-	}
-	out := make([]engine.Metric, 0, len(items))
-	for _, it := range items {
-		out = append(out, engine.Metric{
+	out := make([]engine.Metric, protoCount)
+	for i, name := range protoNames {
+		out[i] = engine.Metric{
 			Name: "darkoob_inspect_packets_total",
 			Help: "Total packets classified by the L7 traffic inspector.",
 			Type: "counter",
 			Labels: map[string]string{
 				"inspect": in.name,
-				"proto":   it.proto,
+				"proto":   name,
 			},
-			Value: float64(it.val),
-		})
+			Value: float64(in.counts[i].Load()),
+		}
 	}
 	return out
 }
@@ -156,7 +149,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 	}
 	payload := pkt.Payload
 	if len(payload) == 0 {
-		in.unknownCount.Add(1)
+		in.counts[protoUnknown].Add(1)
 		return pkt, engine.Continue, nil
 	}
 
@@ -169,7 +162,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 			if alpn != "" {
 				in.setTag(pkt, MetaTLSALPN, alpn)
 			}
-			in.tlsCount.Add(1)
+			in.counts[protoTLS].Add(1)
 			return pkt, engine.Continue, nil
 		}
 	}
@@ -182,7 +175,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 			if host != "" {
 				in.setTag(pkt, MetaHTTPHost, host)
 			}
-			in.httpCount.Add(1)
+			in.counts[protoHTTP].Add(1)
 			return pkt, engine.Continue, nil
 		}
 	}
@@ -191,7 +184,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 		if banner, ok := ParseSSHBanner(payload); ok {
 			in.setTag(pkt, MetaAppProto, "ssh")
 			in.setTag(pkt, MetaSSHBanner, banner)
-			in.sshCount.Add(1)
+			in.counts[protoSSH].Add(1)
 			return pkt, engine.Continue, nil
 		}
 	}
@@ -208,12 +201,12 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 			in.setTag(pkt, MetaDNSQuery, query)
 			in.setTag(pkt, MetaDNSQType, qtype)
 			in.setTag(pkt, MetaDNSIsResponse, isResp)
-			in.dnsCount.Add(1)
+			in.counts[protoDNS].Add(1)
 			return pkt, engine.Continue, nil
 		}
 	}
 
-	in.unknownCount.Add(1)
+	in.counts[protoUnknown].Add(1)
 	return pkt, engine.Continue, nil
 }
 
@@ -222,6 +215,44 @@ func (in *Inspector) setTag(pkt *packet.Packet, key string, val any) {
 	if in.tagFlow && pkt.Flow != nil {
 		pkt.Flow.SetMeta(key, val)
 	}
+}
+
+func readUint8(b *[]byte) (uint8, bool) {
+	if len(*b) < 1 {
+		return 0, false
+	}
+	v := (*b)[0]
+	*b = (*b)[1:]
+	return v, true
+}
+
+func readUint16(b *[]byte) (uint16, bool) {
+	if len(*b) < 2 {
+		return 0, false
+	}
+	v := binary.BigEndian.Uint16((*b)[:2])
+	*b = (*b)[2:]
+	return v, true
+}
+
+func readVec8(b *[]byte) ([]byte, bool) {
+	n, ok := readUint8(b)
+	if !ok || len(*b) < int(n) {
+		return nil, false
+	}
+	out := (*b)[:n]
+	*b = (*b)[n:]
+	return out, true
+}
+
+func readVec16(b *[]byte) ([]byte, bool) {
+	n, ok := readUint16(b)
+	if !ok || len(*b) < int(n) {
+		return nil, false
+	}
+	out := (*b)[:n]
+	*b = (*b)[n:]
+	return out, true
 }
 
 // ParseTLSClientHello inspects a TLS record containing a ClientHello handshake
@@ -233,73 +264,53 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 		return "", "", false
 	}
 	recLen := int(binary.BigEndian.Uint16(b[3:5]))
-	recEnd := min(5+recLen, len(b))
-	hs := b[5:recEnd]
+	hs := b[5:min(5+recLen, len(b))]
 
 	// Handshake header: type(1)=0x01 (ClientHello), length(3).
 	if len(hs) < 4 || hs[0] != 0x01 {
 		return "", "", false
 	}
 	hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
-	if hsLen < 38 || 4+hsLen > len(hs) {
-		// Allow truncated capture as long as we have at least version+random+sidLen.
-		if len(hs) < 4+35 {
-			return "", "", false
-		}
+	// Require a valid minimum ClientHello length and at least version+random+sidLen in capture.
+	if hsLen < 38 || len(hs) < 4+35 {
+		return "", "", false
 	}
-	body := hs[4:]
-	if len(body) > hsLen {
-		body = body[:hsLen]
-	}
+	body := hs[4:min(len(hs), 4+hsLen)]
 
 	// ClientVersion (2) + Random (32) = 34 bytes.
 	if len(body) < 35 || body[0] != 0x03 {
 		return "", "", false
 	}
-	off := 34
+	body = body[34:]
 
 	// SessionID.
-	sidLen := int(body[off])
-	off++
-	if off+sidLen+2 > len(body) {
+	if _, ok := readVec8(&body); !ok || len(body) < 2 {
 		return "", "", true
 	}
-	off += sidLen
 
 	// CipherSuites.
-	csLen := int(binary.BigEndian.Uint16(body[off : off+2]))
-	off += 2
-	if csLen == 0 || csLen%2 != 0 || off+csLen+1 > len(body) {
+	if cs, ok := readVec16(&body); !ok || len(cs) == 0 || len(cs)%2 != 0 {
 		return "", "", false
 	}
-	off += csLen
 
 	// CompressionMethods.
-	compLen := int(body[off])
-	off++
-	if compLen == 0 || off+compLen > len(body) {
+	if comp, ok := readVec8(&body); !ok || len(comp) == 0 {
 		return "", "", false
 	}
-	off += compLen
 
 	// Optional extensions block.
-	if off+2 > len(body) {
+	extTotal, ok := readUint16(&body)
+	if !ok {
 		return "", "", true
 	}
-	extTotal := int(binary.BigEndian.Uint16(body[off : off+2]))
-	off += 2
-	extEnd := min(off+extTotal, len(body))
+	exts := body[:min(int(extTotal), len(body))]
 
-	for off+4 <= extEnd {
-		extType := binary.BigEndian.Uint16(body[off : off+2])
-		extLen := int(binary.BigEndian.Uint16(body[off+2 : off+4]))
-		off += 4
-		if off+extLen > extEnd {
+	for len(exts) >= 4 {
+		extType, _ := readUint16(&exts)
+		extData, ok := readVec16(&exts)
+		if !ok {
 			break
 		}
-		extData := body[off : off+extLen]
-		off += extLen
-
 		switch extType {
 		case 0x0000: // server_name (SNI)
 			if sni == "" {
@@ -315,104 +326,69 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 }
 
 func parseSNIExtension(ext []byte) string {
-	if len(ext) < 2 {
+	listLen, ok := readUint16(&ext)
+	if !ok {
 		return ""
 	}
-	listLen := int(binary.BigEndian.Uint16(ext[0:2]))
-	end := min(2+listLen, len(ext))
-	off := 2
-	for off+3 <= end {
-		nameType := ext[off]
-		nameLen := int(binary.BigEndian.Uint16(ext[off+1 : off+3]))
-		off += 3
-		if off+nameLen > end {
+	list := ext[:min(int(listLen), len(ext))]
+	for len(list) >= 3 {
+		nameType, _ := readUint8(&list)
+		name, ok := readVec16(&list)
+		if !ok {
 			return ""
 		}
-		if nameType == 0 && nameLen > 0 {
-			return strings.ToLower(string(ext[off : off+nameLen]))
+		if nameType == 0 && len(name) > 0 {
+			return strings.ToLower(string(name))
 		}
-		off += nameLen
 	}
 	return ""
 }
 
 func parseALPNExtension(ext []byte) string {
-	if len(ext) < 3 {
+	list, ok := readVec16(&ext)
+	if !ok || len(list) < 2 {
 		return ""
 	}
-	listLen := int(binary.BigEndian.Uint16(ext[0:2]))
-	if listLen < 2 || 2+listLen > len(ext) {
+	proto, ok := readVec8(&list)
+	if !ok || len(proto) == 0 {
 		return ""
 	}
-	pLen := int(ext[2])
-	if pLen == 0 || 3+pLen > 2+listLen {
-		return ""
-	}
-	return string(ext[3 : 3+pLen])
-}
-
-var httpMethods = [][]byte{
-	[]byte("GET "),
-	[]byte("POST "),
-	[]byte("PUT "),
-	[]byte("DELETE "),
-	[]byte("HEAD "),
-	[]byte("OPTIONS "),
-	[]byte("PATCH "),
-	[]byte("CONNECT "),
-	[]byte("TRACE "),
+	return string(proto)
 }
 
 // ParseHTTPRequest inspects an HTTP/1.x request payload and returns the
 // method, request target path, and lowercase Host header value (if present).
 func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
-	matchedMethod := false
-	for _, prefix := range httpMethods {
-		if bytes.HasPrefix(b, prefix) {
-			method = string(prefix[:len(prefix)-1])
-			matchedMethod = true
-			break
-		}
+	sp := bytes.IndexByte(b[:min(len(b), 9)], ' ')
+	if sp < 3 {
+		return "", "", "", false
 	}
-	if !matchedMethod {
+	switch string(b[:sp]) {
+	case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE":
+		method = string(b[:sp])
+	default:
 		return "", "", "", false
 	}
 
-	lineEnd := bytes.IndexByte(b, '\n')
-	if lineEnd <= 0 || lineEnd > 8192 {
+	reqLine, headers, found := bytes.Cut(b, []byte{'\n'})
+	if !found || len(reqLine) == 0 || len(reqLine) > 8192 {
 		return "", "", "", false
 	}
-	reqLine := bytes.TrimSuffix(b[:lineEnd], []byte{'\r'})
-	rest := reqLine[len(method)+1:]
-	sp := bytes.IndexByte(rest, ' ')
-	if sp <= 0 {
-		return "", "", "", false
-	}
-	target := rest[:sp]
-	version := rest[sp+1:]
-	if !bytes.HasPrefix(version, []byte("HTTP/1.")) {
+	reqLine = bytes.TrimSuffix(reqLine, []byte{'\r'})
+	target, version, found := bytes.Cut(reqLine[sp+1:], []byte{' '})
+	if !found || len(target) == 0 || !bytes.HasPrefix(version, []byte("HTTP/1.")) {
 		return "", "", "", false
 	}
 	path = string(target)
 
 	// Scan up to 64 headers (bounded to first 8 KiB) for Host.
-	headers := b[lineEnd+1:]
-	if len(headers) > 8192 {
-		headers = headers[:8192]
-	}
+	headers = headers[:min(len(headers), 8192)]
 	for range 64 {
 		if len(headers) == 0 {
 			break
 		}
-		idx := bytes.IndexByte(headers, '\n')
 		var line []byte
-		if idx < 0 {
-			line = headers
-			headers = nil
-		} else {
-			line = headers[:idx]
-			headers = headers[idx+1:]
-		}
+		line, headers, _ = bytes.Cut(headers, []byte{'\n'})
 		line = bytes.TrimSuffix(line, []byte{'\r'})
 		if len(line) == 0 {
 			break

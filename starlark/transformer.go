@@ -9,6 +9,7 @@ import (
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 const defaultTransformEntry = "transform"
@@ -17,7 +18,6 @@ const defaultTransformEntry = "transform"
 // It implements engine.Transformer and is safe for concurrent use by multiple
 // goroutines.
 type Transformer struct {
-	name   string
 	script *Script
 }
 
@@ -26,42 +26,26 @@ var _ engine.Transformer = (*Transformer)(nil)
 // NewTransformer compiles the configured Starlark script and returns a
 // ready-to-use Transformer. Entry defaults to "transform".
 func NewTransformer(opts Options) (*Transformer, error) {
-	if opts.Entry == "" {
-		opts.Entry = defaultTransformEntry
-	}
-
-	script, err := CompileScript(ScriptConfig{
-		Name:     opts.Name,
-		Code:     opts.Code,
-		File:     opts.File,
-		Entry:    opts.Entry,
-		MaxSteps: opts.MaxSteps,
-		Logger:   opts.Logger,
-		Predeclared: starlark.StringDict{
-			"CONTINUE": decision{label: "Continue", allow: true},
-			"DROP":     decision{label: "Drop", allow: false},
-		},
+	script, err := compileOptions(opts, "", defaultTransformEntry, starlark.StringDict{
+		"CONTINUE": decision{label: "Continue", allow: true},
+		"DROP":     decision{label: "Drop", allow: false},
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	return &Transformer{
-		name:   script.Name(),
-		script: script,
-	}, nil
+	return &Transformer{script: script}, nil
 }
 
 // Name returns the transformer's module name.
 func (t *Transformer) Name() string {
-	return t.name
+	return t.script.Name()
 }
 
 // Process executes the Starlark script directly against pkt and translates its
 // return value into an engine.Action.
 func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
 	if pkt == nil {
-		return nil, engine.Drop, fmt.Errorf("starlark %q: nil packet", t.name)
+		return nil, engine.Drop, fmt.Errorf("starlark %q: nil packet", t.Name())
 	}
 
 	proxy := &packetProxy{pkt: pkt}
@@ -70,7 +54,7 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, engine.Drop, err
 	}
 
-	cont, err := evalDecision(t.name, ret, "CONTINUE, DROP, bool, or None")
+	cont, err := evalDecision(t.Name(), ret, "CONTINUE, DROP, bool, or None")
 	if err != nil {
 		return nil, engine.Drop, err
 	}
@@ -110,6 +94,9 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	if v, ok := tupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
 		return v, nil
 	}
+	if v, ok, err := metaAttr(name, "packet", "packet", true, func() bool { return p.frozen }, func() map[string]any { return p.pkt.Meta }, p.pkt.GetMeta, p.pkt.SetMeta, p.pkt.DelMeta); ok {
+		return v, err
+	}
 	switch name {
 	case "payload":
 		return starlark.String(p.pkt.Payload), nil
@@ -121,29 +108,21 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 		return starlark.String(p.pkt.EgressIface), nil
 	case "name":
 		return starlark.String(p.pkt.Name), nil
-	case "meta":
-		return frozenDict(p.pkt.Meta), nil
-	case "get_meta":
-		return metaGetBuiltin("packet.get_meta", p.pkt.GetMeta), nil
-	case "set_meta":
-		return metaSetBuiltin("packet.set_meta", "packet", func() bool { return p.frozen }, p.pkt.SetMeta), nil
-	case "del_meta":
-		return metaDelBuiltin("packet.del_meta", "packet", func() bool { return p.frozen }, p.pkt.DelMeta), nil
 	case "ip":
 		if p.pkt.IP == nil {
 			return starlark.None, nil
 		}
-		return &ipHeaderView{hdr: p.pkt.IP}, nil
+		return &ipHeaderView{unhashableType: "ip_header", hdr: p.pkt.IP}, nil
 	case "tcp":
 		if p.pkt.TCP == nil {
 			return starlark.None, nil
 		}
-		return &tcpHeaderView{hdr: p.pkt.TCP}, nil
+		return &tcpHeaderView{unhashableType: "tcp_header", hdr: p.pkt.TCP}, nil
 	case "icmp":
 		if p.pkt.ICMP == nil {
 			return starlark.None, nil
 		}
-		return &icmpHeaderView{hdr: p.pkt.ICMP}, nil
+		return &icmpHeaderView{unhashableType: "icmp_header", hdr: p.pkt.ICMP}, nil
 	case "flow":
 		if p.pkt.Flow == nil {
 			return starlark.None, nil
@@ -166,42 +145,30 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 	}
 
 	switch name {
-	case "src":
-		if err := setAddrPort(&p.pkt.Src, name, val); err != nil {
-			return err
+	case "src", "src_ip", "src_port", "dst", "dst_ip", "dst_port", "proto":
+		var err error
+		switch name {
+		case "src":
+			err = setAddrPort(&p.pkt.Src, name, val)
+		case "src_ip":
+			err = setIP(&p.pkt.Src, name, val)
+		case "src_port":
+			err = setPort(&p.pkt.Src, name, val)
+		case "dst":
+			err = setAddrPort(&p.pkt.Dst, name, val)
+		case "dst_ip":
+			err = setIP(&p.pkt.Dst, name, val)
+		case "dst_port":
+			err = setPort(&p.pkt.Dst, name, val)
+		case "proto":
+			var pr proto.Proto
+			if pr, err = UnpackProto("packet."+name, val); err == nil {
+				p.pkt.Proto = pr
+			}
 		}
-		p.pkt.InvalidateCaptureRaw()
-	case "src_ip":
-		if err := setIP(&p.pkt.Src, name, val); err != nil {
-			return err
-		}
-		p.pkt.InvalidateCaptureRaw()
-	case "src_port":
-		if err := setPort(&p.pkt.Src, name, val); err != nil {
-			return err
-		}
-		p.pkt.InvalidateCaptureRaw()
-	case "dst":
-		if err := setAddrPort(&p.pkt.Dst, name, val); err != nil {
-			return err
-		}
-		p.pkt.InvalidateCaptureRaw()
-	case "dst_ip":
-		if err := setIP(&p.pkt.Dst, name, val); err != nil {
-			return err
-		}
-		p.pkt.InvalidateCaptureRaw()
-	case "dst_port":
-		if err := setPort(&p.pkt.Dst, name, val); err != nil {
-			return err
-		}
-		p.pkt.InvalidateCaptureRaw()
-	case "proto":
-		pr, err := UnpackProto("packet."+name, val)
 		if err != nil {
 			return err
 		}
-		p.pkt.Proto = pr
 		p.pkt.InvalidateCaptureRaw()
 	case "payload":
 		raw, err := toBytes(name, val)
@@ -215,24 +182,19 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 			return err
 		}
 		p.pkt.Size = n
-	case "ingress_iface":
+	case "ingress_iface", "egress_iface", "name":
 		s, err := toString(name, val)
 		if err != nil {
 			return err
 		}
-		p.pkt.IngressIface = s
-	case "egress_iface":
-		s, err := toString(name, val)
-		if err != nil {
-			return err
+		switch name {
+		case "ingress_iface":
+			p.pkt.IngressIface = s
+		case "egress_iface":
+			p.pkt.EgressIface = s
+		case "name":
+			p.pkt.Name = s
 		}
-		p.pkt.EgressIface = s
-	case "name":
-		s, err := toString(name, val)
-		if err != nil {
-			return err
-		}
-		p.pkt.Name = s
 	default:
 		return fmt.Errorf("packet attribute %q is not writable", name)
 	}

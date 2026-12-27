@@ -620,7 +620,7 @@ func (t *Table) runCreateHooks(ctx context.Context, id ID, orig Tuple, packetByt
 			return false, nil, nil
 		}
 	}
-	return true, ev.Meta(), nil
+	return true, ev.meta, nil
 }
 
 func (t *Table) runEstablishedHooks(ctx context.Context, f *Flow) {

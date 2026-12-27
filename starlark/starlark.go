@@ -5,7 +5,9 @@ package starlark
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
@@ -180,4 +182,72 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported starlark value type %s", v.Type())
 	}
+}
+
+// FromGo converts a plain Go value into a Starlark value.
+func FromGo(v any) starlark.Value {
+	switch x := v.(type) {
+	case nil:
+		return starlark.None
+	case bool:
+		return starlark.Bool(x)
+	case int:
+		return starlark.MakeInt(x)
+	case int8:
+		return starlark.MakeInt(int(x))
+	case int16:
+		return starlark.MakeInt(int(x))
+	case int32:
+		return starlark.MakeInt(int(x))
+	case int64:
+		return starlark.MakeInt64(x)
+	case uint:
+		return starlark.MakeUint(x)
+	case uint8:
+		return starlark.MakeUint(uint(x))
+	case uint16:
+		return starlark.MakeUint(uint(x))
+	case uint32:
+		return starlark.MakeUint64(uint64(x))
+	case uint64:
+		return starlark.MakeUint64(x)
+	case float32:
+		return starlark.Float(x)
+	case float64:
+		return starlark.Float(x)
+	case string:
+		return starlark.String(x)
+	case []byte:
+		return starlark.String(x)
+	case []any:
+		elems := make([]starlark.Value, len(x))
+		for i, item := range x {
+			elems[i] = FromGo(item)
+		}
+		return starlark.NewList(elems)
+	case []string:
+		elems := make([]starlark.Value, len(x))
+		for i, s := range x {
+			elems[i] = starlark.String(s)
+		}
+		return starlark.NewList(elems)
+	case map[string]any:
+		return goMapToDict(x)
+	default:
+		return starlark.String(fmt.Sprint(x))
+	}
+}
+
+func goMapToDict(m map[string]any) *starlark.Dict {
+	d := starlark.NewDict(len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		_ = d.SetKey(starlark.String(k), FromGo(m[k]))
+	}
+	return d
+}
+
+func frozenDict(m map[string]any) *starlark.Dict {
+	d := goMapToDict(m)
+	d.Freeze()
+	return d
 }

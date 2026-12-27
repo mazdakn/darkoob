@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/netip"
 	"os"
-	"slices"
 	"sync"
 
 	"go.starlark.net/starlark"
@@ -70,6 +69,24 @@ type ScriptConfig struct {
 	MaxSteps    uint64
 	Logger      *slog.Logger
 	Predeclared starlark.StringDict
+}
+
+func compileOptions(opts Options, defaultName, defaultEntry string, predeclared starlark.StringDict) (*Script, error) {
+	if opts.Name == "" {
+		opts.Name = defaultName
+	}
+	if opts.Entry == "" {
+		opts.Entry = defaultEntry
+	}
+	return CompileScript(ScriptConfig{
+		Name:        opts.Name,
+		Code:        opts.Code,
+		File:        opts.File,
+		Entry:       opts.Entry,
+		MaxSteps:    opts.MaxSteps,
+		Logger:      opts.Logger,
+		Predeclared: predeclared,
+	})
 }
 
 type callState struct {
@@ -308,79 +325,41 @@ func builtinBytes(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 	return starlark.String(out), nil
 }
 
-// stringsToList converts a Go string slice into a Starlark list.
-func stringsToList(items []string) *starlark.List {
-	elems := make([]starlark.Value, len(items))
-	for i, s := range items {
-		elems[i] = starlark.String(s)
-	}
-	return starlark.NewList(elems)
-}
+type unhashableType string
 
-// frozenDict converts a Go map into a frozen Starlark dict snapshot.
-func frozenDict(m map[string]any) *starlark.Dict {
-	d := goMapToDict(m)
-	d.Freeze()
-	return d
-}
+func (t unhashableType) Type() string          { return string(t) }
+func (t unhashableType) Freeze()               {}
+func (t unhashableType) Truth() starlark.Bool  { return starlark.True }
+func (t unhashableType) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: %s", t) }
 
-// goMapToDict converts a Go string-keyed map into a Starlark dict in sorted
-// key order.
-func goMapToDict(m map[string]any) *starlark.Dict {
-	d := starlark.NewDict(len(m))
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		_ = d.SetKey(starlark.String(k), FromGo(m[k]))
-	}
-	return d
-}
-
-// FromGo converts a plain Go value into a Starlark value.
-func FromGo(v any) starlark.Value {
-	switch x := v.(type) {
-	case nil:
-		return starlark.None
-	case bool:
-		return starlark.Bool(x)
-	case int:
-		return starlark.MakeInt(x)
-	case int8:
-		return starlark.MakeInt(int(x))
-	case int16:
-		return starlark.MakeInt(int(x))
-	case int32:
-		return starlark.MakeInt(int(x))
-	case int64:
-		return starlark.MakeInt64(x)
-	case uint:
-		return starlark.MakeUint(x)
-	case uint8:
-		return starlark.MakeUint(uint(x))
-	case uint16:
-		return starlark.MakeUint(uint(x))
-	case uint32:
-		return starlark.MakeUint64(uint64(x))
-	case uint64:
-		return starlark.MakeUint64(x)
-	case float32:
-		return starlark.Float(x)
-	case float64:
-		return starlark.Float(x)
-	case string:
-		return starlark.String(x)
-	case []byte:
-		return starlark.String(x)
-	case []any:
-		elems := make([]starlark.Value, len(x))
-		for i, item := range x {
-			elems[i] = FromGo(item)
+// metaAttr resolves standard metadata attributes (meta, get_meta, set_meta,
+// del_meta) shared by packet and flow Starlark proxies.
+func metaAttr(
+	name, kind, frozenKind string,
+	writable bool,
+	isFrozen func() bool,
+	snap func() map[string]any,
+	get func(string) (any, bool),
+	set func(string, any),
+	del func(string),
+) (starlark.Value, bool, error) {
+	switch name {
+	case "meta":
+		return frozenDict(snap()), true, nil
+	case "get_meta":
+		return metaGetBuiltin(kind+".get_meta", get), true, nil
+	case "set_meta":
+		if !writable {
+			return nil, true, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 		}
-		return starlark.NewList(elems)
-	case []string:
-		return stringsToList(x)
-	case map[string]any:
-		return goMapToDict(x)
+		return metaSetBuiltin(kind+".set_meta", frozenKind, isFrozen, set), true, nil
+	case "del_meta":
+		if !writable {
+			return nil, true, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
+		}
+		return metaDelBuiltin(kind+".del_meta", frozenKind, isFrozen, del), true, nil
 	default:
-		return starlark.String(fmt.Sprint(x))
+		return nil, false, nil
 	}
 }
 

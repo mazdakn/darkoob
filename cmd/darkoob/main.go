@@ -2,19 +2,12 @@ package main
 
 import (
 	"context"
-	"log/slog"
-	"maps"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
-
-	"github.com/mazdakn/darkoob/engine"
 )
-
-var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -53,40 +46,4 @@ func newRootCmd() *cobra.Command {
 	)
 
 	return root
-}
-
-func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) error {
-	runErr := eng.Run(ctx)
-
-	stats := eng.Stats()
-	for _, name := range slices.Sorted(maps.Keys(stats.Chains)) {
-		cs := stats.Chains[name]
-		logger.Info("chain stats",
-			"chain", name,
-			"in", cs.PacketsIn,
-			"out", cs.PacketsOut,
-			"dropped", cs.PacketsDropped,
-			"errors", cs.Errors,
-		)
-	}
-	for _, name := range slices.Sorted(maps.Keys(stats.FanOuts)) {
-		fs := stats.FanOuts[name]
-		logger.Info("fanout stats",
-			"fanout", name,
-			"in", fs.PacketsIn,
-			"dispatched", fs.Dispatched,
-			"dropped", fs.Dropped,
-			"errors", fs.Errors,
-		)
-	}
-	if stats.Flows != nil {
-		logger.Info("flow stats",
-			"active", stats.Flows.Active,
-			"created", stats.Flows.Created,
-			"expired", stats.Flows.Expired,
-			"denied", stats.Flows.Denied,
-			"rejected", stats.Flows.Rejected,
-		)
-	}
-	return runErr
 }

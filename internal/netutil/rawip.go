@@ -13,120 +13,12 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
-	"unicode"
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-// DeadlineFile wraps an *os.File with deadline-unblocking ResetDeadline, Wake,
-// and Close methods shared by Linux L3 packet readers (afpacket, tun).
-type DeadlineFile struct {
-	File *os.File
-}
-
-// ResetDeadline clears any prior read deadline on the underlying file.
-func (d *DeadlineFile) ResetDeadline() { _ = d.File.SetReadDeadline(time.Time{}) }
-
-// Wake unblocks any goroutine currently blocked in Read on the underlying file.
-func (d *DeadlineFile) Wake() { _ = d.File.SetReadDeadline(time.Now()) }
-
-// Close wakes blocked readers and closes the underlying file.
-func (d *DeadlineFile) Close() error {
-	d.Wake()
-	return d.File.Close()
-}
-
-// WakeOnCancel clears any prior read deadline via reset, then schedules wake to
-// run when ctx is canceled. The returned cleanup function is idempotent and
-// blocks until any in-flight wake call has completed, preventing a delayed
-// wakeup from racing with a subsequent Run restart.
-func WakeOnCancel(ctx context.Context, reset, wake func()) func() {
-	if reset != nil {
-		reset()
-	}
-	if ctx == nil || wake == nil {
-		return func() {}
-	}
-	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(done)
-		wake()
-	})
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			if !stop() {
-				<-done
-			}
-		})
-	}
-}
-
-// NormalizeAddrPort unmaps IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
-// so address comparisons and map keys remain canonical.
-func NormalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-}
-
-// ValidateHostPort performs purely syntactic validation of a host:port address
-// without DNS lookups or opening sockets.
-func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("invalid address %q: %w", addr, err)
-	}
-	if !allowEmptyHost && host == "" {
-		return fmt.Errorf("invalid address %q: host must not be empty", addr)
-	}
-	if portStr == "" {
-		return fmt.Errorf("invalid address %q: port must not be empty", addr)
-	}
-	if n, err := strconv.ParseInt(portStr, 10, 64); err == nil {
-		minPort := int64(1)
-		if allowZeroPort {
-			minPort = 0
-		}
-		if n < minPort || n > 65535 {
-			return fmt.Errorf("invalid address %q: port %d out of range [%d, 65535]", addr, n, minPort)
-		}
-	} else if errors.Is(err, strconv.ErrRange) {
-		return fmt.Errorf("invalid address %q: port %q out of range", addr, portStr)
-	}
-	return nil
-}
-
-// maxIfaceNameLen matches Linux IFNAMSIZ (16) minus the trailing NUL terminator.
-const maxIfaceNameLen = 15
-
-// ValidateIfaceName checks that name is a syntactically valid Linux network
-// interface name (non-empty, <= 15 bytes, no path separators, traversal
-// segments, whitespace, or control characters).
-func ValidateIfaceName(name string) error {
-	if name == "" {
-		return fmt.Errorf("interface name must not be empty")
-	}
-	if len(name) > maxIfaceNameLen {
-		return fmt.Errorf("interface name %q exceeds %d bytes", name, maxIfaceNameLen)
-	}
-	if name == "." || name == ".." {
-		return fmt.Errorf("invalid interface name %q", name)
-	}
-	if strings.ContainsAny(name, `/\`) {
-		return fmt.Errorf("interface name %q must not contain path separators", name)
-	}
-	if strings.IndexFunc(name, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) >= 0 {
-		return fmt.Errorf("interface name %q must not contain whitespace or control characters", name)
-	}
-	return nil
-}
 
 // RawIPLoopConfig configures RunRawIPLoop for raw L3 packet inputs
 // (modules/io/afpacket, modules/io/tun).
@@ -220,6 +112,157 @@ const (
 	tcpOptMSS = 2
 )
 
+type decodedL3 struct {
+	srcIP            netip.Addr
+	dstIP            netip.Addr
+	proto            proto.Proto
+	l4Start          int
+	l4End            int
+	isNonInitialFrag bool
+	ipHdr            packet.IPHeader
+}
+
+func parseIPv4Bounds(raw []byte, strict bool) (ihl, l4End int, ok bool) {
+	if len(raw) < ipv4MinHeaderLen {
+		return 0, 0, false
+	}
+	ihl = int(raw[0]&0x0f) * 4
+	if ihl < ipv4MinHeaderLen || ihl > len(raw) {
+		return 0, 0, false
+	}
+	totLen := int(binary.BigEndian.Uint16(raw[2:4]))
+	if strict {
+		if totLen < ihl || totLen > len(raw) {
+			return 0, 0, false
+		}
+		return ihl, totLen, true
+	}
+	if totLen > 0 && totLen < ihl {
+		return 0, 0, false
+	}
+	l4End = len(raw)
+	if totLen >= ihl && totLen < l4End {
+		l4End = totLen
+	}
+	return ihl, l4End, true
+}
+
+func decodeIPv4(raw []byte) (decodedL3, bool) {
+	ihl, l4End, ok := parseIPv4Bounds(raw, false)
+	if !ok {
+		return decodedL3{}, false
+	}
+	fragField := binary.BigEndian.Uint16(raw[6:8])
+	fragOff := fragField & 0x1fff
+
+	var ipFlags packet.IPFlags
+	if fragField&0x8000 != 0 {
+		ipFlags |= packet.IPFlagEvil
+	}
+	if fragField&0x4000 != 0 {
+		ipFlags |= packet.IPFlagDF
+	}
+	if fragField&0x2000 != 0 {
+		ipFlags |= packet.IPFlagMF
+	}
+
+	return decodedL3{
+		srcIP:            netip.AddrFrom4([4]byte(raw[12:16])),
+		dstIP:            netip.AddrFrom4([4]byte(raw[16:20])),
+		proto:            proto.Proto(raw[9]),
+		l4Start:          ihl,
+		l4End:            l4End,
+		isNonInitialFrag: fragOff != 0,
+		ipHdr: packet.IPHeader{
+			Version:    4,
+			TTL:        raw[8],
+			DSCP:       raw[1] >> 2,
+			ECN:        raw[1] & 0x03,
+			Flags:      ipFlags,
+			FragOffset: fragOff,
+			HeaderLen:  uint16(ihl),
+			ID:         uint32(binary.BigEndian.Uint16(raw[4:6])),
+		},
+	}, true
+}
+
+func decodeIPv6(raw []byte) (decodedL3, bool) {
+	if len(raw) < ipv6HeaderLen {
+		return decodedL3{}, false
+	}
+	vtf := binary.BigEndian.Uint32(raw[0:4])
+	tc := uint8((vtf >> 20) & 0xff)
+	payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
+	l4End := len(raw)
+	if (payloadLen > 0 || raw[6] != ipv6ExtHopByHop) && ipv6HeaderLen+payloadLen < l4End {
+		l4End = ipv6HeaderLen + payloadLen
+	}
+
+	out := decodedL3{
+		srcIP: netip.AddrFrom16([16]byte(raw[8:24])),
+		dstIP: netip.AddrFrom16([16]byte(raw[24:40])),
+		l4End: l4End,
+		ipHdr: packet.IPHeader{
+			Version:   6,
+			TTL:       raw[7],
+			DSCP:      tc >> 2,
+			ECN:       tc & 0x03,
+			FlowLabel: vtf & 0x000fffff,
+		},
+	}
+
+	nextHdr := raw[6]
+	offset := ipv6HeaderLen
+	for offset < l4End {
+		switch nextHdr {
+		case ipv6ExtHopByHop, ipv6ExtRouting, ipv6ExtDestOpts:
+			if offset+2 > l4End {
+				goto doneExt
+			}
+			extLen := (int(raw[offset+1]) + 1) * 8
+			if offset+extLen > l4End {
+				goto doneExt
+			}
+			nextHdr = raw[offset]
+			offset += extLen
+		case ipv6ExtAuth:
+			if offset+2 > l4End {
+				goto doneExt
+			}
+			extLen := (int(raw[offset+1]) + 2) * 4
+			if offset+extLen > l4End {
+				goto doneExt
+			}
+			nextHdr = raw[offset]
+			offset += extLen
+		case ipv6ExtFragment:
+			if offset+ipv6FragHdrBytes > l4End {
+				goto doneExt
+			}
+			fragField := binary.BigEndian.Uint16(raw[offset+2 : offset+4])
+			fragOff := fragField >> 3
+			if fragField&0x0001 != 0 {
+				out.ipHdr.Flags |= packet.IPFlagMF
+			}
+			out.ipHdr.FragOffset = fragOff
+			out.ipHdr.ID = binary.BigEndian.Uint32(raw[offset+4 : offset+8])
+			nextHdr = raw[offset]
+			offset += ipv6FragHdrBytes
+			if fragOff != 0 {
+				out.isNonInitialFrag = true
+				goto doneExt
+			}
+		default:
+			goto doneExt
+		}
+	}
+doneExt:
+	out.ipHdr.HeaderLen = uint16(min(offset, 0xffff))
+	out.proto = proto.Proto(nextHdr)
+	out.l4Start = offset
+	return out, true
+}
+
 // DecodeRawIP parses a raw IPv4 or IPv6 packet (no link-layer header) into a
 // darkoob Packet, populating decoded L3/L4 headers (IP, TCP, ICMP) while
 // preserving raw bytes and capture metadata in Packet.Meta.
@@ -230,155 +273,36 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 	}
 
 	var (
-		srcIP            netip.Addr
-		dstIP            netip.Addr
-		p                proto.Proto
-		l4Start          int
-		l4End            int
-		isNonInitialFrag bool
-		ipHdr            packet.IPHeader
+		l3 decodedL3
+		ok bool
 	)
-
 	switch raw[0] >> 4 {
 	case 4:
-		if len(raw) < ipv4MinHeaderLen {
-			return nil, false
-		}
-		ihl := int(raw[0]&0x0f) * 4
-		if ihl < ipv4MinHeaderLen || ihl > len(raw) {
-			return nil, false
-		}
-		totLen := int(binary.BigEndian.Uint16(raw[2:4]))
-		if totLen > 0 && totLen < ihl {
-			return nil, false
-		}
-		l4Start = ihl
-		l4End = len(raw)
-		if totLen >= ihl && totLen < l4End {
-			l4End = totLen
-		}
-		fragField := binary.BigEndian.Uint16(raw[6:8])
-		fragOff := fragField & 0x1fff
-		isNonInitialFrag = fragOff != 0
-
-		var ipFlags packet.IPFlags
-		if fragField&0x8000 != 0 {
-			ipFlags |= packet.IPFlagEvil
-		}
-		if fragField&0x4000 != 0 {
-			ipFlags |= packet.IPFlagDF
-		}
-		if fragField&0x2000 != 0 {
-			ipFlags |= packet.IPFlagMF
-		}
-
-		ipHdr = packet.IPHeader{
-			Version:    4,
-			TTL:        raw[8],
-			DSCP:       raw[1] >> 2,
-			ECN:        raw[1] & 0x03,
-			Flags:      ipFlags,
-			FragOffset: fragOff,
-			HeaderLen:  uint16(ihl),
-			ID:         uint32(binary.BigEndian.Uint16(raw[4:6])),
-		}
-
-		srcIP = netip.AddrFrom4([4]byte(raw[12:16]))
-		dstIP = netip.AddrFrom4([4]byte(raw[16:20]))
-		p = proto.Proto(raw[9])
-
+		l3, ok = decodeIPv4(raw)
 	case 6:
-		if len(raw) < ipv6HeaderLen {
-			return nil, false
-		}
-		vtf := binary.BigEndian.Uint32(raw[0:4])
-		tc := uint8((vtf >> 20) & 0xff)
-		payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
-		l4End = len(raw)
-		if (payloadLen > 0 || raw[6] != ipv6ExtHopByHop) && ipv6HeaderLen+payloadLen < l4End {
-			l4End = ipv6HeaderLen + payloadLen
-		}
-		srcIP = netip.AddrFrom16([16]byte(raw[8:24]))
-		dstIP = netip.AddrFrom16([16]byte(raw[24:40]))
-
-		ipHdr = packet.IPHeader{
-			Version:   6,
-			TTL:       raw[7],
-			DSCP:      tc >> 2,
-			ECN:       tc & 0x03,
-			FlowLabel: vtf & 0x000fffff,
-		}
-
-		nextHdr := raw[6]
-		offset := ipv6HeaderLen
-		for offset < l4End {
-			switch nextHdr {
-			case ipv6ExtHopByHop, ipv6ExtRouting, ipv6ExtDestOpts:
-				if offset+2 > l4End {
-					goto doneExt
-				}
-				extLen := (int(raw[offset+1]) + 1) * 8
-				if offset+extLen > l4End {
-					goto doneExt
-				}
-				nextHdr = raw[offset]
-				offset += extLen
-			case ipv6ExtAuth:
-				if offset+2 > l4End {
-					goto doneExt
-				}
-				extLen := (int(raw[offset+1]) + 2) * 4
-				if offset+extLen > l4End {
-					goto doneExt
-				}
-				nextHdr = raw[offset]
-				offset += extLen
-			case ipv6ExtFragment:
-				if offset+ipv6FragHdrBytes > l4End {
-					goto doneExt
-				}
-				fragField := binary.BigEndian.Uint16(raw[offset+2 : offset+4])
-				fragOff := fragField >> 3
-				if fragField&0x0001 != 0 {
-					ipHdr.Flags |= packet.IPFlagMF
-				}
-				ipHdr.FragOffset = fragOff
-				ipHdr.ID = binary.BigEndian.Uint32(raw[offset+4 : offset+8])
-				nextHdr = raw[offset]
-				offset += ipv6FragHdrBytes
-				if fragOff != 0 {
-					isNonInitialFrag = true
-					goto doneExt
-				}
-			default:
-				goto doneExt
-			}
-		}
-	doneExt:
-		ipHdr.HeaderLen = uint16(min(offset, 0xffff))
-		p = proto.Proto(nextHdr)
-		l4Start = offset
-
-	default:
+		l3, ok = decodeIPv6(raw)
+	}
+	if !ok {
 		return nil, false
 	}
 
-	l4 := raw[l4Start:l4End]
+	l4 := raw[l3.l4Start:l3.l4End]
 
 	var (
 		srcPort  uint16
 		dstPort  uint16
-		payStart int
-		payEnd   int
+		payStart = l3.l4Start
+		payEnd   = l3.l4End
 		hasTCP   bool
 		tcpHdr   packet.TCPHeader
 		hasICMP  bool
 		icmpHdr  packet.ICMPHeader
 	)
 
-	if !isNonInitialFrag {
-		switch p {
+	if !l3.isNonInitialFrag {
+		switch l3.proto {
 		case proto.UDP:
+			payStart, payEnd = 0, 0
 			if len(l4) >= udpHeaderLen {
 				srcPort = binary.BigEndian.Uint16(l4[0:2])
 				dstPort = binary.BigEndian.Uint16(l4[2:4])
@@ -387,10 +311,11 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 				if udpLen >= udpHeaderLen && udpLen < end {
 					end = udpLen
 				}
-				payStart = l4Start + udpHeaderLen
-				payEnd = l4Start + end
+				payStart = l3.l4Start + udpHeaderLen
+				payEnd = l3.l4Start + end
 			}
 		case proto.TCP:
+			payStart, payEnd = 0, 0
 			if len(l4) >= tcpMinHeaderLen {
 				srcPort = binary.BigEndian.Uint16(l4[0:2])
 				dstPort = binary.BigEndian.Uint16(l4[2:4])
@@ -409,8 +334,8 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					if dataOff > tcpMinHeaderLen {
 						tcpHdr.MSS = parseTCPMSS(l4[tcpMinHeaderLen:dataOff])
 					}
-					payStart = l4Start + dataOff
-					payEnd = l4End
+					payStart = l3.l4Start + dataOff
+					payEnd = l3.l4End
 				}
 			}
 		case proto.ICMP, proto.ICMPv6:
@@ -421,20 +346,12 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 					Code:     l4[1],
 					Checksum: binary.BigEndian.Uint16(l4[2:4]),
 				}
-				if len(l4) >= icmpEchoHdrLen && isICMPEcho(p, icmpHdr.Type) {
+				if len(l4) >= icmpEchoHdrLen && isICMPEcho(l3.proto, icmpHdr.Type) {
 					icmpHdr.ID = binary.BigEndian.Uint16(l4[4:6])
 					icmpHdr.Seq = binary.BigEndian.Uint16(l4[6:8])
 				}
 			}
-			payStart = l4Start
-			payEnd = l4End
-		default:
-			payStart = l4Start
-			payEnd = l4End
 		}
-	} else {
-		payStart = l4Start
-		payEnd = l4End
 	}
 
 	if origLen < uint32(len(raw)) {
@@ -462,27 +379,27 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 	var pkt *packet.Packet
 	switch {
 	case hasTCP:
-		s := &decodedTCPPacket{ip: ipHdr, tcp: tcpHdr, capture: capture}
+		s := &decodedTCPPacket{ip: l3.ipHdr, tcp: tcpHdr, capture: capture}
 		s.pkt.IP = &s.ip
 		s.pkt.TCP = &s.tcp
 		s.pkt.Capture = &s.capture
 		pkt = &s.pkt
 	case hasICMP:
-		s := &decodedICMPPacket{ip: ipHdr, icmp: icmpHdr, capture: capture}
+		s := &decodedICMPPacket{ip: l3.ipHdr, icmp: icmpHdr, capture: capture}
 		s.pkt.IP = &s.ip
 		s.pkt.ICMP = &s.icmp
 		s.pkt.Capture = &s.capture
 		pkt = &s.pkt
 	default:
-		s := &decodedIPPacket{ip: ipHdr, capture: capture}
+		s := &decodedIPPacket{ip: l3.ipHdr, capture: capture}
 		s.pkt.IP = &s.ip
 		s.pkt.Capture = &s.capture
 		pkt = &s.pkt
 	}
 
-	pkt.Src = netip.AddrPortFrom(srcIP, srcPort)
-	pkt.Dst = netip.AddrPortFrom(dstIP, dstPort)
-	pkt.Proto = p
+	pkt.Src = netip.AddrPortFrom(l3.srcIP, srcPort)
+	pkt.Dst = netip.AddrPortFrom(l3.dstIP, dstPort)
+	pkt.Proto = l3.proto
 	pkt.Payload = payload
 	pkt.Size = origLen
 	pkt.IngressIface = iface
@@ -567,15 +484,8 @@ func isRawIP(b []byte) bool {
 	}
 	switch b[0] >> 4 {
 	case 4:
-		if len(b) < ipv4MinHeaderLen {
-			return false
-		}
-		ihl := int(b[0]&0x0f) * 4
-		if ihl < ipv4MinHeaderLen || ihl > len(b) {
-			return false
-		}
-		totLen := int(binary.BigEndian.Uint16(b[2:4]))
-		return totLen >= ihl && totLen <= len(b)
+		_, _, ok := parseIPv4Bounds(b, true)
+		return ok
 	case 6:
 		if len(b) < ipv6HeaderLen {
 			return false

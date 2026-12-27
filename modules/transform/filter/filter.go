@@ -155,57 +155,41 @@ func (f *Filter) Metrics() []engine.Metric {
 // with Accept or Drop matches.
 func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
 	if pkt == nil {
-		return nil, fmt.Errorf("evaluate: nil packet")
+		return nil, fmt.Errorf("filter %q: nil packet", f.name)
 	}
-
-	result := &Result{}
-	for _, r := range f.rules {
-		result.Trace = append(result.Trace, r)
-		if r.match(pkt) {
-			result.Verdict = r.action
-			break
-		}
-	}
-
-	return result, nil
+	verdict, trace := f.evaluate(pkt, true)
+	return &Result{Verdict: verdict, Trace: trace}, nil
 }
 
 // Process implements engine.Transformer. It evaluates pkt against the rule list,
 // applies DefaultAction if no rule matched, optionally records the trace in
 // pkt.Meta, and returns engine.Drop or engine.Continue.
 func (f *Filter) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
-	if f.trace {
-		res, err := f.Evaluate(pkt)
-		if err != nil {
-			return nil, engine.Drop, err
-		}
-		pkt.SetMeta(TraceMetaKey, res.Trace)
-		return f.applyVerdict(pkt, res.Verdict)
-	}
-
 	if pkt == nil {
-		return nil, engine.Drop, fmt.Errorf("evaluate: nil packet")
+		return nil, engine.Drop, fmt.Errorf("filter %q: nil packet", f.name)
 	}
-
-	return f.applyVerdict(pkt, f.evaluateFast(pkt))
-}
-
-func (f *Filter) evaluateFast(pkt *packet.Packet) Action {
-	for _, r := range f.rules {
-		if r.match(pkt) {
-			return r.action
-		}
+	verdict, trace := f.evaluate(pkt, f.trace)
+	if f.trace {
+		pkt.SetMeta(TraceMetaKey, trace)
 	}
-	return Undecided
-}
-
-func (f *Filter) applyVerdict(pkt *packet.Packet, verdict Action) (*packet.Packet, engine.Action, error) {
 	if verdict == Undecided {
 		verdict = f.defaultAction
 	}
-
 	if verdict == Drop {
 		return nil, engine.Drop, nil
 	}
 	return pkt, engine.Continue, nil
+}
+
+func (f *Filter) evaluate(pkt *packet.Packet, recordTrace bool) (Action, []*Rule) {
+	var trace []*Rule
+	for _, r := range f.rules {
+		if recordTrace {
+			trace = append(trace, r)
+		}
+		if r.match(pkt) {
+			return r.action, trace
+		}
+	}
+	return Undecided, trace
 }

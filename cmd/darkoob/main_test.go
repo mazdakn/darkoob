@@ -255,11 +255,9 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runConfigFileWithReload(ctx, runConfig{
-			configPath:  cfgPath,
-			metricsAddr: "127.0.0.1:0",
-			logLevel:    "error",
-			logLevelSet: true,
+		errCh <- runConfigFileWithReload(ctx, cfgPath, config.LoadConfig{
+			MetricsAddr: "127.0.0.1:0",
+			LogLevel:    "error",
 		}, reloadCh, func(res *config.Result, metricsAddr string) {
 			srv := res.IO["edge"].(*udp.Server)
 			started <- startInfo{udpAddr: srv.Addr().String(), metricsAddr: metricsAddr}

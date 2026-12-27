@@ -100,22 +100,8 @@ func (p *Packet) SetPayload(payload []byte) {
 	oldLen := len(p.Payload)
 	p.Payload = bytes.Clone(payload)
 	newLen := len(p.Payload)
-	if p.Size == 0 {
-		if uint64(newLen) > math.MaxUint32 {
-			p.Size = math.MaxUint32
-		} else {
-			p.Size = uint32(newLen)
-		}
-		return
-	}
-	adjusted := int64(p.Size) + int64(newLen-oldLen)
-	if adjusted < int64(newLen) {
-		adjusted = int64(newLen)
-	}
-	if adjusted > math.MaxUint32 {
-		adjusted = math.MaxUint32
-	}
-	p.Size = uint32(adjusted)
+	adjusted := max(int64(p.Size)+int64(newLen-oldLen), int64(newLen))
+	p.Size = uint32(min(adjusted, math.MaxUint32))
 }
 
 // Clone returns a copy of p with an independent Payload slice, deep-cloned

@@ -26,6 +26,7 @@ func hasFlagBuiltin[T ~uint8](name string, cur T, parse func(string) (T, error))
 }
 
 type ipHeaderView struct {
+	unhashableType
 	hdr *packet.IPHeader
 }
 
@@ -37,10 +38,6 @@ var (
 func (v *ipHeaderView) String() string {
 	return fmt.Sprintf("ip_header(v=%d, ttl=%d)", v.hdr.Version, v.hdr.TTL)
 }
-func (v *ipHeaderView) Type() string          { return "ip_header" }
-func (v *ipHeaderView) Freeze()               {}
-func (v *ipHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (v *ipHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ip_header") }
 
 func (v *ipHeaderView) AttrNames() []string {
 	return []string{
@@ -82,6 +79,7 @@ func (v *ipHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type tcpHeaderView struct {
+	unhashableType
 	hdr *packet.TCPHeader
 }
 
@@ -93,10 +91,6 @@ var (
 func (v *tcpHeaderView) String() string {
 	return fmt.Sprintf("tcp_header(flags=%q, seq=%d, ack=%d)", v.hdr.Flags.String(), v.hdr.Seq, v.hdr.Ack)
 }
-func (v *tcpHeaderView) Type() string          { return "tcp_header" }
-func (v *tcpHeaderView) Freeze()               {}
-func (v *tcpHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (v *tcpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: tcp_header") }
 
 func (v *tcpHeaderView) AttrNames() []string {
 	return []string{
@@ -134,6 +128,7 @@ func (v *tcpHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type icmpHeaderView struct {
+	unhashableType
 	hdr *packet.ICMPHeader
 }
 
@@ -145,10 +140,6 @@ var (
 func (v *icmpHeaderView) String() string {
 	return fmt.Sprintf("icmp_header(type=%d, code=%d)", v.hdr.Type, v.hdr.Code)
 }
-func (v *icmpHeaderView) Type() string          { return "icmp_header" }
-func (v *icmpHeaderView) Freeze()               {}
-func (v *icmpHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (v *icmpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: icmp_header") }
 
 func (v *icmpHeaderView) AttrNames() []string {
 	return []string{"checksum", "code", "id", "seq", "type"}

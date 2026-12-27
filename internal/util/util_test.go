@@ -51,7 +51,7 @@ func TestCloneMapAndValueDeepCopy(t *testing.T) {
 	}
 }
 
-func TestParseLogLevelAndNewLogger(t *testing.T) {
+func TestParseLogLevel(t *testing.T) {
 	cases := []struct {
 		in   string
 		want slog.Level
@@ -67,14 +67,8 @@ func TestParseLogLevelAndNewLogger(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("ParseLogLevel(%q) = (%v, %v); want (%v, nil)", tc.in, got, err, tc.want)
 		}
-		if _, err := util.NewLogger(tc.in); err != nil {
-			t.Errorf("NewLogger(%q) unexpected error: %v", tc.in, err)
-		}
 	}
 	if _, err := util.ParseLogLevel("verbose"); err == nil {
 		t.Fatal("expected error for invalid log level")
-	}
-	if _, err := util.NewLogger("verbose"); err == nil {
-		t.Fatal("expected error from NewLogger for invalid log level")
 	}
 }
