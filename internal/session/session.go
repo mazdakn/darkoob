@@ -4,11 +4,13 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +23,7 @@ var monoEpoch = time.Now()
 
 const (
 	defaultReplyBufferSize = 256
+	maxReplyShards         = 8
 	DefaultSessionTimeout  = 60 * time.Second
 	DefaultMaxSessions     = 512
 	minReapInterval        = 20 * time.Millisecond
@@ -47,6 +50,7 @@ type Session[T any] struct {
 	Target netip.AddrPort
 	Value  T
 
+	replyShard uint8
 	lastActive atomic.Int64 // monotonic ns since monoEpoch
 	closed     chan struct{}
 	closeOnce  sync.Once
@@ -86,10 +90,28 @@ type Table[T any] struct {
 	closed        bool
 	reaperStarted bool
 
-	replies   chan *packet.Packet
-	done      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	replyShards []chan *packet.Packet
+	done        chan struct{}
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
+}
+
+func addrPortHash(ap netip.AddrPort) uint64 {
+	var h uint64 = 14695981039346656037
+	if a := ap.Addr(); a.Is4() {
+		b := a.As4()
+		h ^= uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24
+		h *= 1099511628211
+	} else {
+		b := a.As16()
+		h ^= binary.LittleEndian.Uint64(b[0:8])
+		h *= 1099511628211
+		h ^= binary.LittleEndian.Uint64(b[8:16])
+		h *= 1099511628211
+	}
+	h ^= uint64(ap.Port())
+	h *= 1099511628211
+	return h ^ (h >> 32)
 }
 
 // New constructs a session Table.
@@ -98,13 +120,21 @@ func New[T any](opts Options[T]) *Table[T] {
 	if timeout == 0 {
 		timeout = DefaultSessionTimeout
 	}
-	var replies chan *packet.Packet
+	var replyShards []chan *packet.Packet
 	if !opts.DisableReplies {
 		replyBuf := opts.ReplyBuffer
 		if replyBuf == 0 {
 			replyBuf = defaultReplyBufferSize
 		}
-		replies = make(chan *packet.Packet, replyBuf)
+		nShards := 1
+		if replyBuf >= 16 {
+			nShards = min(max(runtime.GOMAXPROCS(0), 1), maxReplyShards, replyBuf/4)
+		}
+		perShard := max(1, replyBuf/nShards)
+		replyShards = make([]chan *packet.Packet, nShards)
+		for i := range replyShards {
+			replyShards[i] = make(chan *packet.Packet, perShard)
+		}
 	}
 	return &Table[T]{
 		label:          opts.Label,
@@ -116,7 +146,7 @@ func New[T any](opts Options[T]) *Table[T] {
 		onClose:        opts.OnClose,
 		readLoop:       opts.ReadLoop,
 		sessions:       make(map[netip.AddrPort]*Session[T]),
-		replies:        replies,
+		replyShards:    replyShards,
 		done:           make(chan struct{}),
 	}
 }
@@ -140,11 +170,16 @@ func (t *Table[T]) Add(key, target netip.AddrPort, val T) (*Session[T], error) {
 }
 
 func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
+	var shard uint8
+	if n := len(t.replyShards); n > 1 {
+		shard = uint8(addrPortHash(key) % uint64(n))
+	}
 	sess := &Session[T]{
-		Key:    key,
-		Target: target,
-		Value:  val,
-		closed: make(chan struct{}),
+		Key:        key,
+		Target:     target,
+		Value:      val,
+		replyShard: shard,
+		closed:     make(chan struct{}),
 	}
 	sess.Touch()
 	return sess
@@ -269,10 +304,10 @@ func (t *Table[T]) Remove(sess *Session[T]) {
 	t.mu.Unlock()
 }
 
-// EmitReply delivers pkt to the reply channel, returning false if replies are
-// disabled or either sess or the table has been closed.
+// EmitReply delivers pkt to the session's reply shard, returning false if
+// replies are disabled or either sess or the table has been closed.
 func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
-	if t.replies == nil {
+	if len(t.replyShards) == 0 {
 		return false
 	}
 	select {
@@ -282,8 +317,9 @@ func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
 		return false
 	default:
 	}
+	ch := t.replyShards[sess.replyShard]
 	select {
-	case t.replies <- pkt:
+	case ch <- pkt:
 		return true
 	case <-sess.closed:
 		return false
@@ -422,23 +458,38 @@ func (r ReplyInput[T]) Name() string { return r.name + "-replies" }
 func (r ReplyInput[T]) Close() error { return r.closer.Close() }
 
 func (r ReplyInput[T]) Run(ctx context.Context, emit engine.EmitFunc) error {
-	if r.table == nil || r.table.replies == nil {
+	if r.table == nil || len(r.table.replyShards) == 0 {
 		return fmt.Errorf("%s %q: ReplyInput requires Bidirectional: true", r.label, r.name)
 	}
 	if emit == nil {
 		return fmt.Errorf("%s %q: emit function must not be nil", r.label, r.name)
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-r.table.done:
-			return nil
-		case pkt := <-r.table.replies:
-			if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
-				r.logger.Error(r.label+" reply emit error", "module", r.name, "err", err)
+	drain := func(ch <-chan *packet.Packet) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.table.done:
+				return
+			case pkt := <-ch:
+				if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
+					r.logger.Error(r.label+" reply emit error", "module", r.name, "err", err)
+				}
 			}
 		}
 	}
+
+	if len(r.table.replyShards) == 1 {
+		drain(r.table.replyShards[0])
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	for _, ch := range r.table.replyShards {
+		c := ch
+		wg.Go(func() { drain(c) })
+	}
+	wg.Wait()
+	return nil
 }

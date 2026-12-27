@@ -2,8 +2,10 @@ package session_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -314,5 +316,83 @@ func TestClientHelpers(t *testing.T) {
 	}
 	if msg, attrs := session.ClientStatus("active", staticRemote, false); msg != "active" || attrs[0].Value.String() != staticRemote.String() {
 		t.Fatalf("ClientStatus static = (%q, %v)", msg, attrs)
+	}
+}
+
+func TestShardedReplyInputPreservesPerSessionFIFO(t *testing.T) {
+	tbl := session.New(session.Options[int]{
+		Label:       "test",
+		Name:        "sharded",
+		ReplyBuffer: 256,
+	})
+	defer func() { _ = tbl.Close() }()
+
+	const (
+		numSessions = 16
+		numMsgs     = 32
+	)
+	sessions := make([]*session.Session[int], numSessions)
+	for i := range numSessions {
+		key := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}), uint16(30000+i))
+		s, err := tbl.Add(key, netip.MustParseAddrPort("10.1.0.1:80"), i)
+		if err != nil {
+			t.Fatalf("Add session %d: %v", i, err)
+		}
+		sessions[i] = s
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		lastSeq  = make(map[netip.AddrPort]uint32, numSessions)
+		received atomic.Int64
+		orderErr atomic.Bool
+	)
+	total := int64(numSessions * numMsgs)
+	ri := session.NewReplyInput("test", "sharded", tbl, tbl, nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- ri.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			seq := binary.BigEndian.Uint32(pkt.Payload)
+			mu.Lock()
+			if seq != lastSeq[pkt.Dst]+1 {
+				orderErr.Store(true)
+			}
+			lastSeq[pkt.Dst] = seq
+			mu.Unlock()
+			if received.Add(1) == total {
+				cancel()
+			}
+			return nil
+		})
+	}()
+
+	var prodWG sync.WaitGroup
+	for _, s := range sessions {
+		sess := s
+		prodWG.Go(func() {
+			for seq := uint32(1); seq <= numMsgs; seq++ {
+				var buf [4]byte
+				binary.BigEndian.PutUint32(buf[:], seq)
+				if !tbl.EmitReply(sess, &packet.Packet{Dst: sess.Key, Payload: buf[:]}) {
+					return
+				}
+			}
+		})
+	}
+	prodWG.Wait()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ReplyInput.Run error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %d replies (got %d)", total, received.Load())
+	}
+	if orderErr.Load() {
+		t.Fatal("per-session FIFO order violated across sharded ReplyInput")
 	}
 }
