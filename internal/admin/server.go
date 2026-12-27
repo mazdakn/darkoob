@@ -63,6 +63,12 @@ func Start(addr string, eng *engine.Engine, logger *slog.Logger) (*Server, error
 	if err != nil {
 		return nil, fmt.Errorf("admin listen %q: %w", addr, err)
 	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		if ip := tcpAddr.AddrPort().Addr().Unmap(); !ip.IsLoopback() {
+			logger.Warn("admin server listening on non-loopback address without authentication",
+				"addr", ln.Addr().String())
+		}
+	}
 
 	s := &Server{
 		eng:    eng,

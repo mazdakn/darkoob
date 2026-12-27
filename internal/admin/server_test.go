@@ -1,9 +1,11 @@
 package admin_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -151,5 +153,31 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
 		t.Fatalf("oversized header status = %d; want 431", resp.StatusCode)
+	}
+}
+
+func TestAdminServerWarnsOnNonLoopbackBind(t *testing.T) {
+	eng := engine.New(engine.Config{})
+
+	var loopbackLogs bytes.Buffer
+	loopbackLogger := slog.New(slog.NewTextHandler(&loopbackLogs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	loopSrv, err := admin.Start("127.0.0.1:0", eng, loopbackLogger)
+	if err != nil {
+		t.Fatalf("admin.Start loopback: %v", err)
+	}
+	_ = loopSrv.Close()
+	if loopbackLogs.Len() != 0 {
+		t.Fatalf("expected no warning on loopback bind, got: %q", loopbackLogs.String())
+	}
+
+	var wildLogs bytes.Buffer
+	wildLogger := slog.New(slog.NewTextHandler(&wildLogs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	wildSrv, err := admin.Start("0.0.0.0:0", eng, wildLogger)
+	if err != nil {
+		t.Fatalf("admin.Start wildcard: %v", err)
+	}
+	_ = wildSrv.Close()
+	if !strings.Contains(wildLogs.String(), "non-loopback") {
+		t.Fatalf("expected non-loopback warning, got: %q", wildLogs.String())
 	}
 }
