@@ -161,12 +161,17 @@ type tupleEntry struct {
 	dir  Direction
 }
 
+type pendingFlow struct {
+	done chan struct{}
+}
+
 // Table is a concurrent, dual-tuple flow/session table.
 type Table struct {
 	cfg TableConfig
 
-	mu      sync.RWMutex
-	entries map[Tuple]tupleEntry
+	mu       sync.RWMutex
+	entries  map[Tuple]tupleEntry
+	creating map[Tuple]*pendingFlow
 
 	nextID   atomic.Uint64
 	active   atomic.Int64
@@ -215,8 +220,9 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	cfg.OnExpire = slices.Clone(cfg.OnExpire)
 
 	return &Table{
-		cfg:     cfg,
-		entries: make(map[Tuple]tupleEntry),
+		cfg:      cfg,
+		entries:  make(map[Tuple]tupleEntry),
+		creating: make(map[Tuple]*pendingFlow),
 	}, nil
 }
 
@@ -312,56 +318,126 @@ func (t *Table) rejectIfFull() error {
 }
 
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
-	if len(t.cfg.OnCreate) > 0 {
-		if err := t.rejectIfFull(); err != nil {
-			return nil, DirForward, false, err
-		}
-	}
+	if len(t.cfg.OnCreate) == 0 {
+		id := ID(t.nextID.Add(1))
+		f := newFlow(t, id, norm, now, nil)
+		f.recordPacket(DirForward, packetBytes, now)
 
-	id := ID(t.nextID.Add(1))
-	var initialMeta map[string]any
-	if len(t.cfg.OnCreate) > 0 {
-		allowed, meta, err := t.runCreateHooks(ctx, id, norm, packetBytes, payload)
+		t.mu.Lock()
+		existing, err := t.insertNewFlowLocked(norm, f)
+		t.mu.Unlock()
 		if err != nil {
 			return nil, DirForward, false, err
 		}
-		if !allowed {
-			t.denied.Add(1)
-			return nil, DirForward, false, nil
+		if existing != nil {
+			t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
+			return existing.flow, existing.dir, true, nil
 		}
-		initialMeta = meta
+		return f, DirForward, true, nil
+	}
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
 	}
 
 	reply := norm.Reverse()
+	var pending *pendingFlow
+	for {
+		t.mu.Lock()
+		if t.closed.Load() {
+			t.mu.Unlock()
+			return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
+		}
+		if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
+			t.mu.Unlock()
+			t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
+			return existing.flow, existing.dir, true, nil
+		}
+		wait := t.creating[norm]
+		if wait == nil && reply != norm {
+			wait = t.creating[reply]
+		}
+		if wait != nil {
+			t.mu.Unlock()
+			select {
+			case <-wait.done:
+				continue
+			case <-ctxDone:
+				return nil, DirForward, false, ctx.Err()
+			}
+		}
+		if err := t.rejectIfFull(); err != nil {
+			t.mu.Unlock()
+			return nil, DirForward, false, err
+		}
+		pending = &pendingFlow{done: make(chan struct{})}
+		t.creating[norm] = pending
+		t.mu.Unlock()
+		break
+	}
+
+	// Always release waiting goroutines if hooks deny, error, or panic.
+	released := false
+	defer func() {
+		if released {
+			return
+		}
+		t.mu.Lock()
+		delete(t.creating, norm)
+		close(pending.done)
+		t.mu.Unlock()
+	}()
+
+	id := ID(t.nextID.Add(1))
+	allowed, initialMeta, err := t.runCreateHooks(ctx, id, norm, packetBytes, payload)
+	if err != nil {
+		return nil, DirForward, false, err
+	}
+	if !allowed {
+		t.denied.Add(1)
+		return nil, DirForward, false, nil
+	}
+
 	f := newFlow(t, id, norm, now, initialMeta)
 	f.recordPacket(DirForward, packetBytes, now)
 
 	t.mu.Lock()
-	if t.closed.Load() {
-		t.mu.Unlock()
-		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
+	delete(t.creating, norm)
+	released = true
+	existing, err := t.insertNewFlowLocked(norm, f)
+	close(pending.done)
+	t.mu.Unlock()
+	if err != nil {
+		return nil, DirForward, false, err
 	}
-	if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
-		t.mu.Unlock()
+	if existing != nil {
 		t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
 		return existing.flow, existing.dir, true, nil
 	}
+	return f, DirForward, true, nil
+}
+
+func (t *Table) insertNewFlowLocked(norm Tuple, f *Flow) (*tupleEntry, error) {
+	if t.closed.Load() {
+		return nil, fmt.Errorf("flow table %q is closed", t.cfg.Name)
+	}
+	if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
+		return &existing, nil
+	}
 	if err := t.rejectIfFull(); err != nil {
-		t.mu.Unlock()
-		return nil, DirForward, false, err
+		return nil, err
 	}
 
 	t.entries[norm] = tupleEntry{flow: f, dir: DirForward}
-	if reply != norm {
+	if reply := norm.Reverse(); reply != norm {
 		if cur, occupied := t.entries[reply]; !occupied || cur.flow.State() == StateClosed {
 			t.entries[reply] = tupleEntry{flow: f, dir: DirReverse}
 		}
 	}
 	t.active.Add(1)
 	t.created.Add(1)
-	t.mu.Unlock()
-
-	return f, DirForward, true, nil
+	return nil, nil
 }
 
 func (t *Table) touchExisting(ctx context.Context, f *Flow, dir Direction, packetBytes int, now time.Time) {

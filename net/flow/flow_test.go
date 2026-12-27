@@ -556,6 +556,106 @@ func TestForeignFlowIgnoredByOtherTable(t *testing.T) {
 	}
 }
 
+func TestTableConcurrentCreateRunsOnCreateOnce(t *testing.T) {
+	var createCalls atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	tbl, err := flow.NewTable(flow.TableConfig{
+		OnCreate: []flow.CreateHook{func(_ context.Context, ev *flow.CreateEvent) (bool, error) {
+			createCalls.Add(1)
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			ev.SetMeta("admitted_by", "singleflight")
+			return true, nil
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	fwd := mustTuple(proto.UDP, "10.0.0.1:40000", "10.0.0.2:53")
+	rev := fwd.Reverse()
+
+	// Start the first goroutine and wait until it enters OnCreate.
+	const numFwd = 8
+	flows := make([]*flow.Flow, numFwd)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		f, dir, allowed, err := tbl.Track(context.Background(), fwd, 10, []byte("p0"))
+		if err != nil || !allowed || dir != flow.DirForward {
+			t.Errorf("first Track = (%v, %v, %v, %v)", f, dir, allowed, err)
+		}
+		flows[0] = f
+	})
+	<-entered
+
+	// Launch concurrent forward goroutines, a concurrent reverse goroutine, and
+	// a waiter whose context cancels before OnCreate completes.
+	for i := 1; i < numFwd; i++ {
+		idx := i
+		wg.Go(func() {
+			f, dir, allowed, err := tbl.Track(context.Background(), fwd, 10, []byte("p"))
+			if err != nil || !allowed || dir != flow.DirForward {
+				t.Errorf("concurrent fwd Track[%d] = (%v, %v, %v, %v)", idx, f, dir, allowed, err)
+			}
+			flows[idx] = f
+		})
+	}
+
+	var revFlow *flow.Flow
+	var revDir flow.Direction
+	wg.Go(func() {
+		f, dir, allowed, err := tbl.Track(context.Background(), rev, 20, []byte("reply"))
+		if err != nil || !allowed {
+			t.Errorf("concurrent rev Track = (%v, %v, %v, %v)", f, dir, allowed, err)
+		}
+		revFlow = f
+		revDir = dir
+	})
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, _, err := tbl.Track(cancelCtx, fwd, 10, []byte("canceled")); err == nil {
+		t.Fatal("expected canceled waiter to return context error")
+	}
+
+	close(release)
+	wg.Wait()
+
+	if got := createCalls.Load(); got != 1 {
+		t.Fatalf("OnCreate called %d times; want 1", got)
+	}
+	if tbl.Stats().Created != 1 || tbl.Len() != 1 {
+		t.Fatalf("stats=%+v len=%d; want created=1 len=1", tbl.Stats(), tbl.Len())
+	}
+	base := flows[0]
+	if base == nil {
+		t.Fatal("expected non-nil Flow")
+	}
+	for i, f := range flows {
+		if f != base {
+			t.Fatalf("flows[%d] = %p; want %p", i, f, base)
+		}
+	}
+	if revFlow != base || revDir != flow.DirReverse {
+		t.Fatalf("rev = (%p, %v); want (%p, reverse)", revFlow, revDir, base)
+	}
+	if base.State() != flow.StateEstablished {
+		t.Fatalf("flow state = %v; want established", base.State())
+	}
+	if base.FwdPackets() != numFwd || base.RevPackets() != 1 {
+		t.Fatalf("counters fwd=%d rev=%d; want %d, 1", base.FwdPackets(), base.RevPackets(), numFwd)
+	}
+	if v, ok := base.GetMeta("admitted_by"); !ok || v != "singleflight" {
+		t.Fatalf("GetMeta(admitted_by) = (%v, %v); want singleflight", v, ok)
+	}
+}
+
 func BenchmarkTableTrackHit(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {
