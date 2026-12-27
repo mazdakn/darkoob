@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -67,6 +68,59 @@ func TestIPSetNormalizationAndPrefixEdgeCases(t *testing.T) {
 
 	if _, err := newIPSet([]string{"not-an-ip"}); err == nil {
 		t.Fatal("expected error for invalid IP/CIDR")
+	}
+
+	// Default routes (/0), overlapping prefixes in both orders, and invalid IP.
+	for _, entries := range [][]string{
+		{"10.0.0.0/8", "10.1.2.0/24"},
+		{"10.1.2.0/24", "10.0.0.0/8"},
+	} {
+		ov, err := newIPSet(entries)
+		if err != nil {
+			t.Fatalf("newIPSet(%v): %v", entries, err)
+		}
+		if !ov.match(netip.MustParseAddr("10.1.2.3")) || !ov.match(netip.MustParseAddr("10.250.0.1")) || ov.match(netip.MustParseAddr("11.0.0.1")) {
+			t.Fatalf("unexpected overlapping match for %v", entries)
+		}
+		if ov.match(netip.Addr{}) {
+			t.Fatal("expected invalid Addr not to match")
+		}
+	}
+
+	anyV4, err := newIPSet([]string{"0.0.0.0/0"})
+	if err != nil {
+		t.Fatalf("newIPSet(0.0.0.0/0): %v", err)
+	}
+	if !anyV4.match(netip.MustParseAddr("203.0.113.9")) || anyV4.match(netip.MustParseAddr("2001:db8::1")) {
+		t.Fatal("0.0.0.0/0 must match all IPv4 and no IPv6")
+	}
+
+	anyV6, err := newIPSet([]string{"::/0"})
+	if err != nil {
+		t.Fatalf("newIPSet(::/0): %v", err)
+	}
+	if !anyV6.match(netip.MustParseAddr("2001:db8::1")) || anyV6.match(netip.MustParseAddr("203.0.113.9")) {
+		t.Fatal("::/0 must match all IPv6 and no IPv4")
+	}
+}
+
+func BenchmarkIPSetLargeCIDRList(b *testing.B) {
+	entries := make([]string, 0, 1024)
+	for i := range 1024 {
+		entries = append(entries, fmt.Sprintf("10.%d.%d.0/24", (i>>8)&0xff, i&0xff))
+	}
+	s, err := newIPSet(entries)
+	if err != nil {
+		b.Fatalf("newIPSet: %v", err)
+	}
+	hit := netip.MustParseAddr("10.3.255.42")
+	miss := netip.MustParseAddr("192.168.1.1")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if !s.match(hit) || s.match(miss) {
+			b.Fatal("unexpected match result")
+		}
 	}
 }
 

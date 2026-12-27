@@ -2,6 +2,7 @@ package filter
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -125,10 +126,86 @@ func parseCIDROrIP(v string) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("invalid IP/CIDR %q", v)
 }
 
-// ipSet is an immutable set of exact IPs and CIDR blocks.
+type trieNode struct {
+	child [2]uint32
+	match bool
+}
+
+func insertPrefixTrie(nodes *[]trieNode, addr []byte, bits int) {
+	if len(*nodes) == 0 {
+		*nodes = append(*nodes, trieNode{})
+	}
+	cur := uint32(0)
+	for i := range bits {
+		if (*nodes)[cur].match {
+			return
+		}
+		bit := (addr[i>>3] >> (7 - uint(i&7))) & 1
+		next := (*nodes)[cur].child[bit]
+		if next == 0 {
+			next = uint32(len(*nodes))
+			*nodes = append(*nodes, trieNode{})
+			(*nodes)[cur].child[bit] = next
+		}
+		cur = next
+	}
+	(*nodes)[cur].match = true
+}
+
+func lookupTrie4(nodes []trieNode, ip uint32) bool {
+	if len(nodes) == 0 {
+		return false
+	}
+	cur := uint32(0)
+	for shift := 31; ; shift-- {
+		n := nodes[cur]
+		if n.match {
+			return true
+		}
+		if shift < 0 {
+			return false
+		}
+		cur = n.child[(ip>>uint(shift))&1]
+		if cur == 0 {
+			return false
+		}
+	}
+}
+
+func lookupTrie6(nodes []trieNode, hi, lo uint64) bool {
+	if len(nodes) == 0 {
+		return false
+	}
+	cur := uint32(0)
+	for i := range 64 {
+		n := nodes[cur]
+		if n.match {
+			return true
+		}
+		cur = n.child[(hi>>uint(63-i))&1]
+		if cur == 0 {
+			return false
+		}
+	}
+	for i := range 64 {
+		n := nodes[cur]
+		if n.match {
+			return true
+		}
+		cur = n.child[(lo>>uint(63-i))&1]
+		if cur == 0 {
+			return false
+		}
+	}
+	return nodes[cur].match
+}
+
+// ipSet is an immutable set of exact IPs and CIDR blocks backed by a hash map
+// for exact addresses and flat-array binary prefix tries for IPv4/IPv6 CIDRs.
 type ipSet struct {
-	exact map[netip.Addr]struct{}
-	nets  []netip.Prefix
+	exact  map[netip.Addr]struct{}
+	v4Trie []trieNode
+	v6Trie []trieNode
 }
 
 func newIPSet(entries []string) (*ipSet, error) {
@@ -148,24 +225,37 @@ func newIPSet(entries []string) (*ipSet, error) {
 			s.exact[prefix.Addr()] = struct{}{}
 			continue
 		}
-		if !slices.Contains(s.nets, prefix) {
-			s.nets = append(s.nets, prefix)
+		if prefix.Addr().Is4() {
+			b := prefix.Addr().As4()
+			insertPrefixTrie(&s.v4Trie, b[:], prefix.Bits())
+		} else {
+			b := prefix.Addr().As16()
+			insertPrefixTrie(&s.v6Trie, b[:], prefix.Bits())
 		}
 	}
 	return s, nil
 }
 
 func (s *ipSet) match(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
 	ip = normalizeAddr(ip)
 	if _, ok := s.exact[ip]; ok {
 		return true
 	}
-	for _, prefix := range s.nets {
-		if prefix.Contains(ip) {
-			return true
+	if ip.Is4() {
+		if len(s.v4Trie) == 0 {
+			return false
 		}
+		b := ip.As4()
+		return lookupTrie4(s.v4Trie, binary.BigEndian.Uint32(b[:]))
 	}
-	return false
+	if len(s.v6Trie) == 0 {
+		return false
+	}
+	b := ip.As16()
+	return lookupTrie6(s.v6Trie, binary.BigEndian.Uint64(b[0:8]), binary.BigEndian.Uint64(b[8:16]))
 }
 
 // ipPortSet is an immutable set of exact ip:port endpoints.
