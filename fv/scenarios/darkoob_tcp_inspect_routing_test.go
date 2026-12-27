@@ -28,27 +28,19 @@ func TestDarkoobTCPInspectRoutingAndAdmin(t *testing.T) {
 		t.Fatalf("create net-tcp-l7: %v", err)
 	}
 
-	client, err := topo.CreateNode(ctx, "dk-tcp-client", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netTCP, IPv4: "172.30.50.10"}},
-	})
+	client, err := topo.CreateNode(ctx, "dk-tcp-client", netTCP.Attach("172.30.50.10"))
 	if err != nil {
 		t.Fatalf("create client: %v", err)
 	}
-	gateway, err := topo.CreateNode(ctx, "dk-tcp-gateway", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netTCP, IPv4: "172.30.50.254"}},
-	})
+	gateway, err := topo.CreateNode(ctx, "dk-tcp-gateway", netTCP.Attach("172.30.50.254"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}
-	apiNode, err := topo.CreateNode(ctx, "dk-tcp-api", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netTCP, IPv4: "172.30.50.21"}},
-	})
+	apiNode, err := topo.CreateNode(ctx, "dk-tcp-api", netTCP.Attach("172.30.50.21"))
 	if err != nil {
 		t.Fatalf("create api node: %v", err)
 	}
-	webNode, err := topo.CreateNode(ctx, "dk-tcp-web", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netTCP, IPv4: "172.30.50.22"}},
-	})
+	webNode, err := topo.CreateNode(ctx, "dk-tcp-web", netTCP.Attach("172.30.50.22"))
 	if err != nil {
 		t.Fatalf("create web node: %v", err)
 	}

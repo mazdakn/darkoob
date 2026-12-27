@@ -40,6 +40,9 @@ func RunRawIPLoop(ctx context.Context, emit engine.EmitFunc, cfg RawIPLoopConfig
 	if emit == nil {
 		return fmt.Errorf("%s %q: emit function must not be nil", cfg.Label, cfg.Name)
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
 
 	stopWake := WakeOnCancel(ctx, cfg.ResetDeadline, cfg.Wake)
 	defer stopWake()
@@ -213,31 +216,25 @@ func decodeIPv6(raw []byte) (decodedL3, bool) {
 
 	nextHdr := raw[6]
 	offset := ipv6HeaderLen
+extLoop:
 	for offset < l4End {
 		switch nextHdr {
-		case ipv6ExtHopByHop, ipv6ExtRouting, ipv6ExtDestOpts:
+		case ipv6ExtHopByHop, ipv6ExtRouting, ipv6ExtDestOpts, ipv6ExtAuth:
 			if offset+2 > l4End {
-				goto doneExt
+				break extLoop
 			}
 			extLen := (int(raw[offset+1]) + 1) * 8
-			if offset+extLen > l4End {
-				goto doneExt
+			if nextHdr == ipv6ExtAuth {
+				extLen = (int(raw[offset+1]) + 2) * 4
 			}
-			nextHdr = raw[offset]
-			offset += extLen
-		case ipv6ExtAuth:
-			if offset+2 > l4End {
-				goto doneExt
-			}
-			extLen := (int(raw[offset+1]) + 2) * 4
 			if offset+extLen > l4End {
-				goto doneExt
+				break extLoop
 			}
 			nextHdr = raw[offset]
 			offset += extLen
 		case ipv6ExtFragment:
 			if offset+ipv6FragHdrBytes > l4End {
-				goto doneExt
+				break extLoop
 			}
 			fragField := binary.BigEndian.Uint16(raw[offset+2 : offset+4])
 			fragOff := fragField >> 3
@@ -250,17 +247,87 @@ func decodeIPv6(raw []byte) (decodedL3, bool) {
 			offset += ipv6FragHdrBytes
 			if fragOff != 0 {
 				out.isNonInitialFrag = true
-				goto doneExt
+				break extLoop
 			}
 		default:
-			goto doneExt
+			break extLoop
 		}
 	}
-doneExt:
 	out.ipHdr.HeaderLen = uint16(min(offset, 0xffff))
 	out.proto = proto.Proto(nextHdr)
 	out.l4Start = offset
 	return out, true
+}
+
+type decodedL4 struct {
+	srcPort  uint16
+	dstPort  uint16
+	payStart int
+	payEnd   int
+	hasTCP   bool
+	tcpHdr   packet.TCPHeader
+	hasICMP  bool
+	icmpHdr  packet.ICMPHeader
+}
+
+func decodeL4(l3 decodedL3, l4 []byte) decodedL4 {
+	out := decodedL4{payStart: l3.l4Start, payEnd: l3.l4End}
+	if l3.isNonInitialFrag {
+		return out
+	}
+	switch l3.proto {
+	case proto.UDP:
+		out.payStart, out.payEnd = 0, 0
+		if len(l4) >= udpHeaderLen {
+			out.srcPort = binary.BigEndian.Uint16(l4[0:2])
+			out.dstPort = binary.BigEndian.Uint16(l4[2:4])
+			udpLen := int(binary.BigEndian.Uint16(l4[4:6]))
+			end := len(l4)
+			if udpLen >= udpHeaderLen && udpLen < end {
+				end = udpLen
+			}
+			out.payStart = l3.l4Start + udpHeaderLen
+			out.payEnd = l3.l4Start + end
+		}
+	case proto.TCP:
+		out.payStart, out.payEnd = 0, 0
+		if len(l4) >= tcpMinHeaderLen {
+			out.srcPort = binary.BigEndian.Uint16(l4[0:2])
+			out.dstPort = binary.BigEndian.Uint16(l4[2:4])
+			dataOff := int(l4[12]>>4) * 4
+			out.hasTCP = true
+			out.tcpHdr = packet.TCPHeader{
+				Seq:        binary.BigEndian.Uint32(l4[4:8]),
+				Ack:        binary.BigEndian.Uint32(l4[8:12]),
+				Window:     binary.BigEndian.Uint16(l4[14:16]),
+				Checksum:   binary.BigEndian.Uint16(l4[16:18]),
+				Urgent:     binary.BigEndian.Uint16(l4[18:20]),
+				DataOffset: uint8(dataOff),
+				Flags:      packet.TCPFlags(l4[13]),
+			}
+			if dataOff >= tcpMinHeaderLen && dataOff <= len(l4) {
+				if dataOff > tcpMinHeaderLen {
+					out.tcpHdr.MSS = parseTCPMSS(l4[tcpMinHeaderLen:dataOff])
+				}
+				out.payStart = l3.l4Start + dataOff
+				out.payEnd = l3.l4End
+			}
+		}
+	case proto.ICMP, proto.ICMPv6:
+		if len(l4) >= icmpMinHeaderLen {
+			out.hasICMP = true
+			out.icmpHdr = packet.ICMPHeader{
+				Type:     l4[0],
+				Code:     l4[1],
+				Checksum: binary.BigEndian.Uint16(l4[2:4]),
+			}
+			if len(l4) >= icmpEchoHdrLen && isICMPEcho(l3.proto, out.icmpHdr.Type) {
+				out.icmpHdr.ID = binary.BigEndian.Uint16(l4[4:6])
+				out.icmpHdr.Seq = binary.BigEndian.Uint16(l4[6:8])
+			}
+		}
+	}
+	return out
 }
 
 // DecodeRawIP parses a raw IPv4 or IPv6 packet (no link-layer header) into a
@@ -294,73 +361,7 @@ func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface 
 		return nil, false
 	}
 
-	l4 := l3Raw[l3.l4Start:l3.l4End]
-
-	var (
-		srcPort  uint16
-		dstPort  uint16
-		payStart = l3.l4Start
-		payEnd   = l3.l4End
-		hasTCP   bool
-		tcpHdr   packet.TCPHeader
-		hasICMP  bool
-		icmpHdr  packet.ICMPHeader
-	)
-
-	if !l3.isNonInitialFrag {
-		switch l3.proto {
-		case proto.UDP:
-			payStart, payEnd = 0, 0
-			if len(l4) >= udpHeaderLen {
-				srcPort = binary.BigEndian.Uint16(l4[0:2])
-				dstPort = binary.BigEndian.Uint16(l4[2:4])
-				udpLen := int(binary.BigEndian.Uint16(l4[4:6]))
-				end := len(l4)
-				if udpLen >= udpHeaderLen && udpLen < end {
-					end = udpLen
-				}
-				payStart = l3.l4Start + udpHeaderLen
-				payEnd = l3.l4Start + end
-			}
-		case proto.TCP:
-			payStart, payEnd = 0, 0
-			if len(l4) >= tcpMinHeaderLen {
-				srcPort = binary.BigEndian.Uint16(l4[0:2])
-				dstPort = binary.BigEndian.Uint16(l4[2:4])
-				dataOff := int(l4[12]>>4) * 4
-				hasTCP = true
-				tcpHdr = packet.TCPHeader{
-					Seq:        binary.BigEndian.Uint32(l4[4:8]),
-					Ack:        binary.BigEndian.Uint32(l4[8:12]),
-					Window:     binary.BigEndian.Uint16(l4[14:16]),
-					Checksum:   binary.BigEndian.Uint16(l4[16:18]),
-					Urgent:     binary.BigEndian.Uint16(l4[18:20]),
-					DataOffset: uint8(dataOff),
-					Flags:      packet.TCPFlags(l4[13]),
-				}
-				if dataOff >= tcpMinHeaderLen && dataOff <= len(l4) {
-					if dataOff > tcpMinHeaderLen {
-						tcpHdr.MSS = parseTCPMSS(l4[tcpMinHeaderLen:dataOff])
-					}
-					payStart = l3.l4Start + dataOff
-					payEnd = l3.l4End
-				}
-			}
-		case proto.ICMP, proto.ICMPv6:
-			if len(l4) >= icmpMinHeaderLen {
-				hasICMP = true
-				icmpHdr = packet.ICMPHeader{
-					Type:     l4[0],
-					Code:     l4[1],
-					Checksum: binary.BigEndian.Uint16(l4[2:4]),
-				}
-				if len(l4) >= icmpEchoHdrLen && isICMPEcho(l3.proto, icmpHdr.Type) {
-					icmpHdr.ID = binary.BigEndian.Uint16(l4[4:6])
-					icmpHdr.Seq = binary.BigEndian.Uint16(l4[6:8])
-				}
-			}
-		}
-	}
+	l4 := decodeL4(l3, l3Raw[l3.l4Start:l3.l4End])
 
 	if origLen < uint32(len(raw)) {
 		origLen = uint32(len(raw))
@@ -370,9 +371,9 @@ func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface 
 	// capacity so append(pkt.Payload, ...) cannot overwrite raw bytes.
 	rawCopy := bytes.Clone(raw)
 	var payload []byte
-	if payStart < payEnd {
-		start := l3Offset + payStart
-		end := l3Offset + payEnd
+	if l4.payStart < l4.payEnd {
+		start := l3Offset + l4.payStart
+		end := l3Offset + l4.payEnd
 		payload = rawCopy[start:end:end]
 	}
 
@@ -388,14 +389,14 @@ func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface 
 	// per decoded packet: the slab and rawCopy).
 	var pkt *packet.Packet
 	switch {
-	case hasTCP:
-		s := &decodedTCPPacket{ip: l3.ipHdr, tcp: tcpHdr, capture: capture}
+	case l4.hasTCP:
+		s := &decodedTCPPacket{ip: l3.ipHdr, tcp: l4.tcpHdr, capture: capture}
 		s.pkt.IP = &s.ip
 		s.pkt.TCP = &s.tcp
 		s.pkt.Capture = &s.capture
 		pkt = &s.pkt
-	case hasICMP:
-		s := &decodedICMPPacket{ip: l3.ipHdr, icmp: icmpHdr, capture: capture}
+	case l4.hasICMP:
+		s := &decodedICMPPacket{ip: l3.ipHdr, icmp: l4.icmpHdr, capture: capture}
 		s.pkt.IP = &s.ip
 		s.pkt.ICMP = &s.icmp
 		s.pkt.Capture = &s.capture
@@ -407,8 +408,8 @@ func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface 
 		pkt = &s.pkt
 	}
 
-	pkt.Src = netip.AddrPortFrom(l3.srcIP, srcPort)
-	pkt.Dst = netip.AddrPortFrom(l3.dstIP, dstPort)
+	pkt.Src = netip.AddrPortFrom(l3.srcIP, l4.srcPort)
+	pkt.Dst = netip.AddrPortFrom(l3.dstIP, l4.dstPort)
 	pkt.Proto = l3.proto
 	pkt.Payload = payload
 	pkt.Size = origLen

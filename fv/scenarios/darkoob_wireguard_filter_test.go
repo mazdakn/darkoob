@@ -26,15 +26,11 @@ func TestDarkoobWireGuardInlineFilter(t *testing.T) {
 		t.Fatalf("create net-wg-filter: %v", err)
 	}
 
-	peerA, err := topo.CreateNode(ctx, "dk-wg-peer-a", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netWG, IPv4: "172.29.10.10"}},
-	})
+	peerA, err := topo.CreateNode(ctx, "dk-wg-peer-a", netWG.Attach("172.29.10.10"))
 	if err != nil {
 		t.Fatalf("create dk-wg-peer-a: %v", err)
 	}
-	peerB, err := topo.CreateNode(ctx, "dk-wg-peer-b", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netWG, IPv4: "172.29.10.20"}},
-	})
+	peerB, err := topo.CreateNode(ctx, "dk-wg-peer-b", netWG.Attach("172.29.10.20"))
 	if err != nil {
 		t.Fatalf("create dk-wg-peer-b: %v", err)
 	}
@@ -49,21 +45,28 @@ func TestDarkoobWireGuardInlineFilter(t *testing.T) {
 	}
 
 	// Start standard darkoob WireGuard tunnel on peer-a (io.tun address+up <-> io.wireguard).
-	err = peerA.SetupWireGuard(ctx, lab.WGInterfaceConfig{
-		Interface:  "wg0",
-		Address:    "10.100.0.1/24",
-		PrivateKey: keyA.PrivateKey,
-		ListenPort: 51820,
-		Peers: []lab.WGPeerConfig{
-			{
-				PublicKey:  keyB.PublicKey,
-				Endpoint:   "172.29.10.20:51820",
-				AllowedIPs: []string{"10.100.0.2/32"},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("setup wireguard on peer-a: %v", err)
+	peerAConfig := fmt.Sprintf(`
+t = io.tun("tun", iface = "wg0", mtu = 1420, address = "10.100.0.1/24", up = True)
+wg = io.wireguard(
+    "wg",
+    private_key = %q,
+    listen_port = 51820,
+    mtu = 1420,
+    uapi = "wg0",
+    peers = [
+        peer(
+            public_key = %q,
+            endpoint = "172.29.10.20:51820",
+            allowed_ips = ["10.100.0.2/32"],
+        ),
+    ],
+)
+chain("egress",  input = t,        output = wg)
+chain("ingress", input = wg.reply, output = t.reply)
+`, keyA.PrivateKey, keyB.PublicKey)
+
+	if _, err := peerA.StartDarkoob(ctx, "wg0", peerAConfig, "wireguard tunnel active"); err != nil {
+		t.Fatalf("start wireguard pipeline on peer-a: %v", err)
 	}
 
 	// Start a custom darkoob pipeline on peer-b that drops decrypted ICMP on

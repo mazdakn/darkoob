@@ -14,10 +14,7 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
-	"github.com/mazdakn/darkoob/internal/netutil"
-	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
-	"github.com/mazdakn/darkoob/net/proto"
 )
 
 var monoEpoch = time.Now()
@@ -28,115 +25,8 @@ const (
 	DefaultMaxSessions     = 512
 )
 
-// ResolveRemoteAddr resolves a static TCP or UDP remote host:port into a
-// canonical AddrPort with a non-zero port.
-func ResolveRemoteAddr(network, raw string) (netip.AddrPort, error) {
-	if raw == "" {
-		return netip.AddrPort{}, nil
-	}
-	var ap netip.AddrPort
-	switch network {
-	case "tcp":
-		addr, err := net.ResolveTCPAddr("tcp", raw)
-		if err != nil {
-			return netip.AddrPort{}, fmt.Errorf("resolve remote addr %q: %w", raw, err)
-		}
-		ap = addr.AddrPort()
-	case "udp":
-		addr, err := net.ResolveUDPAddr("udp", raw)
-		if err != nil {
-			return netip.AddrPort{}, fmt.Errorf("resolve remote addr %q: %w", raw, err)
-		}
-		ap = addr.AddrPort()
-	default:
-		return netip.AddrPort{}, fmt.Errorf("unsupported network %q", network)
-	}
-	ap = netutil.NormalizeAddrPort(ap)
-	if !ap.IsValid() || ap.Port() == 0 {
-		return netip.AddrPort{}, fmt.Errorf("resolve remote addr %q: invalid destination %v", raw, ap)
-	}
-	return ap, nil
-}
-
-// PrepareClientWrite runs the standard nil-packet, context-cancellation, and
-// destination-address checks shared by TCP and UDP Client.Write.
-func PrepareClientWrite(label, name string, ctx context.Context, pkt *packet.Packet, usePacketDst bool, remoteAddr netip.AddrPort) (netip.AddrPort, error) {
-	if pkt == nil {
-		return netip.AddrPort{}, fmt.Errorf("%s %q: nil packet", label, name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return netip.AddrPort{}, err
-		}
-	}
-	return ResolveTarget(label, name, usePacketDst, remoteAddr, pkt)
-}
-
-// BindReplyFlow registers the asymmetric reverse tuple for a NAT/proxy client
-// session when flow tracking is enabled on pkt.
-func BindReplyFlow(flows *flow.Table, pkt *packet.Packet, p proto.Proto, target, client netip.AddrPort) {
-	if flows != nil && pkt.Flow != nil {
-		flows.BindReplyTuple(pkt.Flow, flow.Tuple{
-			Proto: p,
-			Src:   target,
-			Dst:   client,
-		})
-	}
-}
-
-// ValidateClientConfig validates the shared fields of TCP and UDP client
-// configurations without resolving DNS or opening sockets.
-func ValidateClientConfig(label, remoteAddr string, usePacketDst bool, sessionTimeout time.Duration, maxSessions, readBuf, replyBuf int) error {
-	if remoteAddr == "" && !usePacketDst {
-		return fmt.Errorf("%s requires RemoteAddr or UsePacketDst", label)
-	}
-	if remoteAddr != "" {
-		if err := netutil.ValidateHostPort(remoteAddr, false, false); err != nil {
-			return fmt.Errorf("%s remote: %w", label, err)
-		}
-	}
-	if sessionTimeout < 0 {
-		return fmt.Errorf("session timeout must be positive, got %v", sessionTimeout)
-	}
-	if maxSessions < 0 {
-		return fmt.Errorf("max sessions must be non-negative, got %d", maxSessions)
-	}
-	if readBuf < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", readBuf)
-	}
-	if replyBuf < 0 {
-		return fmt.Errorf("reply buffer size must be positive, got %d", replyBuf)
-	}
-	return nil
-}
-
-// ResolveTarget selects the destination address from pkt.Dst (when
-// usePacketDst is enabled and pkt.Dst is valid) or falls back to remoteAddr.
-func ResolveTarget(label, name string, usePacketDst bool, remoteAddr netip.AddrPort, pkt *packet.Packet) (netip.AddrPort, error) {
-	if usePacketDst && pkt.Dst.IsValid() {
-		return netutil.NormalizeAddrPort(pkt.Dst), nil
-	}
-	if remoteAddr.IsValid() {
-		return remoteAddr, nil
-	}
-	return netip.AddrPort{}, fmt.Errorf("%s %q: no valid destination address", label, name)
-}
-
-// ClientStatus formats the standard startup log message and attributes for
-// TCP and UDP client modules.
-func ClientStatus(msg string, remoteAddr netip.AddrPort, bidirectional bool) (string, []slog.Attr) {
-	remote := "packet_dst"
-	if remoteAddr.IsValid() {
-		remote = remoteAddr.String()
-	}
-	return msg, []slog.Attr{
-		slog.String("remote", remote),
-		slog.Bool("bidirectional", bidirectional),
-	}
-}
-
 // Options configures a session Table.
-type Options struct {
+type Options[T any] struct {
 	Label          string
 	Name           string
 	Timeout        time.Duration
@@ -144,6 +34,8 @@ type Options struct {
 	ReplyBuffer    int
 	DisableReplies bool
 	MatchTarget    bool
+	OnClose        func(T)
+	ReadLoop       func(*Session[T])
 }
 
 // Session represents a single active bidirectional client session.
@@ -155,7 +47,6 @@ type Session[T any] struct {
 	lastActive atomic.Int64 // monotonic ns since monoEpoch
 	closed     chan struct{}
 	closeOnce  sync.Once
-	onClose    func(T)
 }
 
 // Touch refreshes the session's last-activity timestamp.
@@ -171,11 +62,11 @@ func (s *Session[T]) IdleFor() time.Duration {
 // Closed returns a channel that is closed when the session terminates.
 func (s *Session[T]) Closed() <-chan struct{} { return s.closed }
 
-func (s *Session[T]) close() {
+func (s *Session[T]) close(onClose func(T)) {
 	s.closeOnce.Do(func() {
 		close(s.closed)
-		if s.onClose != nil {
-			s.onClose(s.Value)
+		if onClose != nil {
+			onClose(s.Value)
 		}
 	})
 }
@@ -188,6 +79,8 @@ type Table[T any] struct {
 	timeout     time.Duration
 	maxSessions int
 	matchTarget bool
+	onClose     func(T)
+	readLoop    func(*Session[T])
 
 	mu            sync.Mutex
 	sessions      map[netip.AddrPort]*Session[T]
@@ -201,7 +94,7 @@ type Table[T any] struct {
 }
 
 // New constructs a session Table.
-func New[T any](opts Options) *Table[T] {
+func New[T any](opts Options[T]) *Table[T] {
 	timeout := opts.Timeout
 	if timeout == 0 {
 		timeout = DefaultSessionTimeout
@@ -220,6 +113,8 @@ func New[T any](opts Options) *Table[T] {
 		timeout:     timeout,
 		maxSessions: opts.MaxSessions,
 		matchTarget: opts.MatchTarget,
+		onClose:     opts.OnClose,
+		readLoop:    opts.ReadLoop,
 		sessions:    make(map[netip.AddrPort]*Session[T]),
 		replies:     replies,
 		done:        make(chan struct{}),
@@ -239,64 +134,65 @@ func (t *Table[T]) Get(key netip.AddrPort) (*Session[T], bool) {
 
 // Add registers a pre-created session value under key, replacing any previous
 // session for key and evicting expired sessions if at capacity. If Add fails,
-// onClose is invoked on val.
-func (t *Table[T]) Add(key, target netip.AddrPort, val T, onClose func(T)) (*Session[T], error) {
-	return t.insert(t.newSession(key, target, val, onClose), false, nil)
+// the table's OnClose callback is invoked on val.
+func (t *Table[T]) Add(key, target netip.AddrPort, val T) (*Session[T], error) {
+	return t.insert(t.newSession(key, target, val), false, false)
 }
 
-func (t *Table[T]) newSession(key, target netip.AddrPort, val T, onClose func(T)) *Session[T] {
+func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
 	sess := &Session[T]{
-		Key:     key,
-		Target:  target,
-		Value:   val,
-		closed:  make(chan struct{}),
-		onClose: onClose,
+		Key:    key,
+		Target: target,
+		Value:  val,
+		closed: make(chan struct{}),
 	}
 	sess.Touch()
 	return sess
 }
 
-func (t *Table[T]) insert(sess *Session[T], reuseExisting bool, readLoop func(*Session[T])) (*Session[T], error) {
+func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop bool) (*Session[T], error) {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
-		sess.close()
+		sess.close(t.onClose)
 		return nil, net.ErrClosed
 	}
-	var replaced *Session[T]
+	var (
+		replaced *Session[T]
+		expired  []*Session[T]
+	)
 	if existing, ok := t.sessions[sess.Key]; ok {
 		if reuseExisting && (!t.matchTarget || existing.Target == sess.Target) {
 			t.mu.Unlock()
-			sess.close()
+			sess.close(t.onClose)
 			existing.Touch()
 			return existing, nil
 		}
 		replaced = existing
 		delete(t.sessions, sess.Key)
-	}
-	expired, capErr := t.ensureCapacityLocked()
-	if capErr != nil {
-		t.mu.Unlock()
-		sess.close()
-		if replaced != nil {
-			replaced.close()
+	} else {
+		var capErr error
+		expired, capErr = t.ensureCapacityLocked()
+		if capErr != nil {
+			t.mu.Unlock()
+			sess.close(t.onClose)
+			t.closeAll(expired)
+			return nil, capErr
 		}
-		closeAll(expired)
-		return nil, capErr
 	}
 	t.sessions[sess.Key] = sess
 	t.ensureReaperLocked()
-	if readLoop != nil {
+	if runReadLoop && t.readLoop != nil {
 		t.wg.Go(func() {
 			defer t.Remove(sess)
-			readLoop(sess)
+			t.readLoop(sess)
 		})
 	}
 	t.mu.Unlock()
 	if replaced != nil {
-		replaced.close()
+		replaced.close(t.onClose)
 	}
-	closeAll(expired)
+	t.closeAll(expired)
 	return sess, nil
 }
 
@@ -314,15 +210,10 @@ func (t *Table[T]) Len() int {
 }
 
 // GetOrCreate returns an active session for key, or dials a new one and starts
-// its readLoop goroutine (plus the lazy idle reaper). When MatchTarget is true
-// and the existing session targets a different address, the old session is
-// replaced and closed.
-func (t *Table[T]) GetOrCreate(
-	key, target netip.AddrPort,
-	dial func() (T, error),
-	onClose func(T),
-	readLoop func(*Session[T]),
-) (*Session[T], error) {
+// the table's ReadLoop goroutine (plus the lazy idle reaper). When MatchTarget
+// is true and the existing session targets a different address, the old session
+// is replaced and closed.
+func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error)) (*Session[T], error) {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -338,7 +229,7 @@ func (t *Table[T]) GetOrCreate(
 	} else {
 		expired, capErr := t.ensureCapacityLocked()
 		t.mu.Unlock()
-		closeAll(expired)
+		t.closeAll(expired)
 		if capErr != nil {
 			return nil, capErr
 		}
@@ -349,12 +240,12 @@ func (t *Table[T]) GetOrCreate(
 		return nil, err
 	}
 
-	return t.insert(t.newSession(key, target, val, onClose), true, readLoop)
+	return t.insert(t.newSession(key, target, val), true, true)
 }
 
 // Remove closes sess and removes it from the table if still registered.
 func (t *Table[T]) Remove(sess *Session[T]) {
-	sess.close()
+	sess.close(t.onClose)
 	t.mu.Lock()
 	if cur, ok := t.sessions[sess.Key]; ok && cur == sess {
 		delete(t.sessions, sess.Key)
@@ -387,7 +278,7 @@ func (t *Table[T]) CloseAll() {
 	t.mu.Lock()
 	sessions := t.drainLocked()
 	t.mu.Unlock()
-	closeAll(sessions)
+	t.closeAll(sessions)
 }
 
 // Close shuts down all active sessions and waits for reader and reaper
@@ -404,7 +295,7 @@ func (t *Table[T]) Close() error {
 		sessions := t.drainLocked()
 		t.mu.Unlock()
 
-		closeAll(sessions)
+		t.closeAll(sessions)
 		t.wg.Wait()
 	})
 	return nil
@@ -462,14 +353,14 @@ func (t *Table[T]) reapIdle() {
 			t.mu.Lock()
 			expired := t.evictExpiredLocked()
 			t.mu.Unlock()
-			closeAll(expired)
+			t.closeAll(expired)
 		}
 	}
 }
 
-func closeAll[T any](sessions []*Session[T]) {
+func (t *Table[T]) closeAll(sessions []*Session[T]) {
 	for _, s := range sessions {
-		s.close()
+		s.close(t.onClose)
 	}
 }
 

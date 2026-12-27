@@ -157,38 +157,31 @@ func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args
 	return starlark.None, nil
 }
 
-type scriptSpec struct {
-	code     string
-	file     string
-	entry    string
-	maxSteps uint64
-}
-
-func scriptSpecPairs(sc *scriptSpec) []any {
+func scriptOptionsPairs(opts *dkstar.Options) []any {
 	return []any{
-		"code?", optNonEmptyString(&sc.code, "code"),
-		"file?", optNonEmptyString(&sc.file, "file"),
-		"entry?", optString(&sc.entry),
-		"max_steps?", optBounded(&sc.maxSteps, 1, math.MaxInt64),
+		"code?", optNonEmptyString(&opts.Code, "code"),
+		"file?", optNonEmptyString(&opts.File, "file"),
+		"entry?", optString(&opts.Entry),
+		"max_steps?", optBounded(&opts.MaxSteps, 1, math.MaxInt64),
 	}
 }
 
-func (e *scriptEnv) loadScriptSpec(sc *scriptSpec) error {
-	if sc.file == "" {
+func (e *scriptEnv) loadScriptOptions(opts *dkstar.Options) error {
+	if opts.File == "" {
 		return nil
 	}
-	if sc.code != "" {
+	if opts.Code != "" {
 		return fmt.Errorf("specify either code or file, not both")
 	}
-	data, err := e.readSandboxedFile(sc.file)
+	data, err := e.readSandboxedFile(opts.File)
 	if err != nil {
 		return err
 	}
 	if len(data) == 0 {
-		return fmt.Errorf("file %q must not be empty", sc.file)
+		return fmt.Errorf("file %q must not be empty", opts.File)
 	}
-	sc.code = string(data)
-	sc.file = ""
+	opts.Code = string(data)
+	opts.File = ""
 	return nil
 }
 
@@ -203,15 +196,10 @@ func compileFlowHooks[H any](
 			return nil, err
 		}
 		out := make([]H, 0, len(scripts))
-		for i, sc := range scripts {
-			h, err := compile(dkstar.Options{
-				Name:     fmt.Sprintf("flows:%s[%d]", event, i),
-				Code:     sc.code,
-				File:     sc.file,
-				Entry:    sc.entry,
-				MaxSteps: sc.maxSteps,
-				Logger:   e.runtimeLogger,
-			})
+		for i, opts := range scripts {
+			opts.Name = fmt.Sprintf("flows:%s[%d]", event, i)
+			opts.Logger = e.runtimeLogger
+			h, err := compile(opts)
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
@@ -238,27 +226,30 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 	); err != nil {
 		return nil, err
 	}
-	e.flowsEnabled = enabled
-	e.flowCfg = &cfg
+	if enabled {
+		e.flowCfg = &cfg
+	} else {
+		e.flowCfg = nil
+	}
 	return starlark.None, nil
 }
 
-func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]scriptSpec, error) {
-	return unpackSequence(v, true, "script string, dict, or list", func(item starlark.Value) (scriptSpec, error) {
+func (e *scriptEnv) unpackFlowScripts(v starlark.Value) ([]dkstar.Options, error) {
+	return unpackSequence(v, func(item starlark.Value) (dkstar.Options, error) {
 		switch x := item.(type) {
 		case starlark.String:
 			if x == "" {
-				return scriptSpec{}, fmt.Errorf("code must not be empty")
+				return dkstar.Options{}, fmt.Errorf("code must not be empty")
 			}
-			return scriptSpec{code: string(x)}, nil
+			return dkstar.Options{Code: string(x)}, nil
 		case *starlark.Dict:
-			var sc scriptSpec
-			if err := unpackDict("script", x, scriptSpecPairs(&sc)...); err != nil {
-				return sc, err
+			var opts dkstar.Options
+			if err := unpackDict("script", x, scriptOptionsPairs(&opts)...); err != nil {
+				return opts, err
 			}
-			return sc, e.loadScriptSpec(&sc)
+			return opts, e.loadScriptOptions(&opts)
 		default:
-			return scriptSpec{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
+			return dkstar.Options{}, fmt.Errorf("expected script string or dict, got %s", item.Type())
 		}
 	})
 }
@@ -462,24 +453,16 @@ func (e *scriptEnv) builtinInspect(_ *starlark.Thread, fn *starlark.Builtin, arg
 }
 
 func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var name string
-	var sc scriptSpec
-	pairs := append([]any{"name", &name}, scriptSpecPairs(&sc)...)
+	opts := dkstar.Options{Logger: e.runtimeLogger}
+	pairs := append([]any{"name", &opts.Name}, scriptOptionsPairs(&opts)...)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
 		return nil, err
 	}
-	if err := e.loadScriptSpec(&sc); err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
+	if err := e.loadScriptOptions(&opts); err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), opts.Name, err)
 	}
-	tx, err := dkstar.NewTransformer(dkstar.Options{
-		Name:     name,
-		Code:     sc.code,
-		File:     sc.file,
-		Entry:    sc.entry,
-		MaxSteps: sc.maxSteps,
-		Logger:   e.runtimeLogger,
-	})
-	return e.addTransform(fn, name, tx, err)
+	tx, err := dkstar.NewTransformer(opts)
+	return e.addTransform(fn, opts.Name, tx, err)
 }
 
 func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -504,19 +487,23 @@ func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args
 	return e.addTransform(fn, cfg.Name, tx, err)
 }
 
+func unpackPort(v starlark.Value) (uint16, error) {
+	return dkstar.UnpackUint16("port", v)
+}
+
+func unpackUint8(v starlark.Value) (uint8, error) {
+	return dkstar.UnpackBounded[uint8]("value", v, 0, math.MaxUint8)
+}
+
 func criteriaMatchPairs(prefix string, c *filter.Criteria) []any {
 	return []any{
-		prefix + "proto?", optList(&c.Protos, true, "protocol or list of protocols", func(v starlark.Value) (proto.Proto, error) {
+		prefix + "proto?", optList(&c.Protos, func(v starlark.Value) (proto.Proto, error) {
 			return dkstar.UnpackProto("proto", v)
 		}),
 		prefix + "src_net?", optStrings(&c.SrcNets),
 		prefix + "dst_net?", optStrings(&c.DstNets),
-		prefix + "src_port?", optList(&c.SrcPorts, true, "port or list of ports", func(v starlark.Value) (uint16, error) {
-			return dkstar.UnpackUint16("port", v)
-		}),
-		prefix + "dst_port?", optList(&c.DstPorts, true, "port or list of ports", func(v starlark.Value) (uint16, error) {
-			return dkstar.UnpackUint16("port", v)
-		}),
+		prefix + "src_port?", optList(&c.SrcPorts, unpackPort),
+		prefix + "dst_port?", optList(&c.DstPorts, unpackPort),
 		prefix + "src_addr_port?", optStrings(&c.SrcAddrPorts),
 		prefix + "dst_addr_port?", optStrings(&c.DstAddrPorts),
 		prefix + "src_iface?", optStrings(&c.SrcIfaces),
@@ -527,12 +514,8 @@ func criteriaMatchPairs(prefix string, c *filter.Criteria) []any {
 		prefix + "flow_meta?", optParse(&c.FlowMeta, unpackMetaDict),
 		prefix + "ip_flags?", optParsedStrings(&c.IPFlags, packet.ParseIPFlags),
 		prefix + "tcp_flags?", optParsedStrings(&c.TCPFlags, packet.ParseTCPFlags),
-		prefix + "icmp_type?", optList(&c.ICMPTypes, true, "uint8 or list of uint8", func(v starlark.Value) (uint8, error) {
-			return dkstar.UnpackBounded[uint8]("value", v, 0, math.MaxUint8)
-		}),
-		prefix + "icmp_code?", optList(&c.ICMPCodes, true, "uint8 or list of uint8", func(v starlark.Value) (uint8, error) {
-			return dkstar.UnpackBounded[uint8]("value", v, 0, math.MaxUint8)
-		}),
+		prefix + "icmp_type?", optList(&c.ICMPTypes, unpackUint8),
+		prefix + "icmp_code?", optList(&c.ICMPCodes, unpackUint8),
 	}
 }
 
@@ -599,7 +582,7 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 	var backpressure string
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
-		"branches", optList(&def.branches, true, "endpoint or list of endpoints", unpackEndpoint),
+		"branches", optList(&def.branches, unpackEndpoint),
 		"buffer_size?", optNonNegInt(&def.bufSize),
 		"backpressure?", &backpressure,
 	); err != nil {
@@ -648,9 +631,14 @@ func chainFieldPairs(def *chainDef, inputSet *bool) []any {
 			if inputSet != nil {
 				*inputSet = true
 			}
-			return optList(&def.from, true, "endpoint or list of endpoints", unpackEndpoint).Unpack(v)
+			eps, err := unpackSequence(v, unpackEndpoint)
+			if err != nil {
+				return err
+			}
+			def.from = eps
+			return nil
 		}),
-		"transforms?", optList(&def.transforms, true, "transform or list of transforms", unpackTransform),
+		"transforms?", optList(&def.transforms, unpackTransform),
 		"output?", optParse(&def.to, unpackEndpoint),
 		"fan_in?", &def.fanIn,
 		"buffer_size?", optNonNegInt(&def.fanInBufSize),
@@ -667,6 +655,9 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
 		return nil, err
 	}
+	if err := e.registerEndpoint(def.name, kindChain); err != nil {
+		return nil, err
+	}
 
 	var revDef *chainDef
 	if reverseVal != nil && reverseVal != starlark.None {
@@ -676,19 +667,17 @@ func (e *scriptEnv) builtinChain(_ *starlark.Thread, fn *starlark.Builtin, args 
 			return nil, fmt.Errorf("chain %q: reverse: %w", def.name, err)
 		}
 	}
-
-	if err := e.registerEndpoint(def.name, kindChain); err != nil {
-		return nil, err
-	}
-	e.chainDefs[def.name] = &def
-
 	if revDef != nil {
+		if revDef.name == def.name {
+			return nil, fmt.Errorf("duplicate endpoint name %q used by both %s and %s", revDef.name, kindChain, kindChain)
+		}
 		if err := e.registerEndpoint(revDef.name, kindChain); err != nil {
-			delete(e.chainDefs, def.name)
 			return nil, err
 		}
 		e.chainDefs[revDef.name] = revDef
 	}
+
+	e.chainDefs[def.name] = &def
 	return &endpointHandle{module: def.name, kind: kindChain}, nil
 }
 
@@ -707,7 +696,7 @@ func (e *scriptEnv) unpackReverseChain(fwd chainDef, v starlark.Value) (*chainDe
 			return nil, nil
 		}
 	case *transformHandle, *starlark.List, starlark.Tuple:
-		txs, err := unpackSequence(v, true, "transform or list of transforms", unpackTransform)
+		txs, err := unpackSequence(v, unpackTransform)
 		if err != nil {
 			return nil, err
 		}
@@ -748,29 +737,20 @@ func (e *scriptEnv) unpackReverseChain(fwd chainDef, v starlark.Value) (*chainDe
 
 func (e *scriptEnv) collectReplyInputs(ep *endpointHandle) []*endpointHandle {
 	var out []*endpointHandle
-	seenIO := make(map[string]bool)
-	visitedChain := make(map[string]bool)
-	visitedFO := make(map[string]bool)
+	visited := make(map[string]bool)
 
 	var visit func(h *endpointHandle)
 	visit = func(h *endpointHandle) {
-		if h == nil {
+		if h == nil || h.reply || visited[h.module] {
 			return
 		}
+		visited[h.module] = true
 		switch h.kind {
 		case kindIO:
-			if h.reply || seenIO[h.module] {
-				return
-			}
 			if def, ok := e.ioDefs[h.module]; ok && def.caps.hasReplyInput {
-				seenIO[h.module] = true
 				out = append(out, &endpointHandle{module: h.module, reply: true, kind: kindIO})
 			}
 		case kindFanOut, kindRouter:
-			if visitedFO[h.module] {
-				return
-			}
-			visitedFO[h.module] = true
 			if fo, ok := e.fanOutDefs[h.module]; ok {
 				_ = fo.forEachTarget(func(_ string, target *endpointHandle) error {
 					visit(target)
@@ -778,10 +758,6 @@ func (e *scriptEnv) collectReplyInputs(ep *endpointHandle) []*endpointHandle {
 				})
 			}
 		case kindChain:
-			if visitedChain[h.module] {
-				return
-			}
-			visitedChain[h.module] = true
 			if ch, ok := e.chainDefs[h.module]; ok && ch.enabled {
 				visit(ch.to)
 			}

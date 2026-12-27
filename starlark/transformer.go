@@ -94,10 +94,11 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	if v, ok := tupleAttr(name, p.pkt.Proto, p.pkt.Src, p.pkt.Dst); ok {
 		return v, nil
 	}
-	if v, ok, err := metaAttr(name, "packet", "packet", true, func() bool { return p.frozen }, func() map[string]any { return p.pkt.Meta }, p.pkt.GetMeta, p.pkt.SetMeta, p.pkt.DelMeta); ok {
-		return v, err
-	}
 	switch name {
+	case "meta":
+		return frozenDict(p.pkt.Meta), nil
+	case "get_meta", "set_meta", "del_meta":
+		return metaMethod(name, "packet", true, func() bool { return p.frozen }, p.pkt)
 	case "payload":
 		return starlark.String(p.pkt.Payload), nil
 	case "size":

@@ -332,92 +332,70 @@ func (t unhashableType) Freeze()               {}
 func (t unhashableType) Truth() starlark.Bool  { return starlark.True }
 func (t unhashableType) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: %s", t) }
 
-// metaAttr resolves standard metadata attributes (meta, get_meta, set_meta,
-// del_meta) shared by packet and flow Starlark proxies.
-func metaAttr(
-	name, kind, frozenKind string,
-	writable bool,
-	isFrozen func() bool,
-	snap func() map[string]any,
-	get func(string) (any, bool),
-	set func(string, any),
-	del func(string),
-) (starlark.Value, bool, error) {
+type metaStore interface {
+	GetMeta(key string) (any, bool)
+	SetMeta(key string, val any)
+	DelMeta(key string)
+}
+
+// metaMethod constructs a get_meta, set_meta, or del_meta Starlark method for
+// a packet or flow proxy.
+func metaMethod(name, kind string, writable bool, isFrozen func() bool, store metaStore) (starlark.Value, error) {
 	switch name {
-	case "meta":
-		return frozenDict(snap()), true, nil
 	case "get_meta":
-		return metaGetBuiltin(kind+".get_meta", get), true, nil
+		return starlark.NewBuiltin(kind+".get_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var key string
+			var defVal starlark.Value = starlark.None
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
+				return nil, err
+			}
+			v, ok := store.GetMeta(key)
+			if !ok {
+				return defVal, nil
+			}
+			return FromGo(v), nil
+		}), nil
 	case "set_meta":
 		if !writable {
-			return nil, true, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
+			return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 		}
-		return metaSetBuiltin(kind+".set_meta", frozenKind, isFrozen, set), true, nil
+		return starlark.NewBuiltin(kind+".set_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if isFrozen != nil && isFrozen() {
+				return nil, fmt.Errorf("cannot modify frozen %s", kind)
+			}
+			var key string
+			var val starlark.Value
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
+				return nil, err
+			}
+			if key == "" {
+				return nil, fmt.Errorf("meta key must not be empty")
+			}
+			goVal, err := ToGo(val)
+			if err != nil {
+				return nil, fmt.Errorf("%s.set_meta(%q): %w", kind, key, err)
+			}
+			store.SetMeta(key, goVal)
+			return starlark.None, nil
+		}), nil
 	case "del_meta":
 		if !writable {
-			return nil, true, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
+			return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 		}
-		return metaDelBuiltin(kind+".del_meta", frozenKind, isFrozen, del), true, nil
+		return starlark.NewBuiltin(kind+".del_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if isFrozen != nil && isFrozen() {
+				return nil, fmt.Errorf("cannot modify frozen %s", kind)
+			}
+			var key string
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
+				return nil, err
+			}
+			store.DelMeta(key)
+			return starlark.None, nil
+		}), nil
 	default:
-		return nil, false, nil
+		return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 	}
-}
-
-// metaGetBuiltin constructs a Starlark get_meta(key, default=None) method
-// backed by get.
-func metaGetBuiltin(name string, get func(string) (any, bool)) *starlark.Builtin {
-	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var key string
-		var defVal starlark.Value = starlark.None
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "default?", &defVal); err != nil {
-			return nil, err
-		}
-		v, ok := get(key)
-		if !ok {
-			return defVal, nil
-		}
-		return FromGo(v), nil
-	})
-}
-
-// metaSetBuiltin constructs a Starlark set_meta(key, value) method backed by
-// set, rejecting writes when isFrozen reports true or key is empty.
-func metaSetBuiltin(name, kind string, isFrozen func() bool, set func(string, any)) *starlark.Builtin {
-	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		if isFrozen != nil && isFrozen() {
-			return nil, fmt.Errorf("cannot modify frozen %s", kind)
-		}
-		var key string
-		var val starlark.Value
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key, "value", &val); err != nil {
-			return nil, err
-		}
-		if key == "" {
-			return nil, fmt.Errorf("meta key must not be empty")
-		}
-		goVal, err := ToGo(val)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): %w", name, key, err)
-		}
-		set(key, goVal)
-		return starlark.None, nil
-	})
-}
-
-// metaDelBuiltin constructs a Starlark del_meta(key) method backed by del,
-// rejecting writes when isFrozen reports true.
-func metaDelBuiltin(name, kind string, isFrozen func() bool, del func(string)) *starlark.Builtin {
-	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		if isFrozen != nil && isFrozen() {
-			return nil, fmt.Errorf("cannot modify frozen %s", kind)
-		}
-		var key string
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "key", &key); err != nil {
-			return nil, err
-		}
-		del(key)
-		return starlark.None, nil
-	})
 }
 
 // decision is a named Starlark boolean verdict constant (e.g., ALLOW/DENY or

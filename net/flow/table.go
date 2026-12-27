@@ -163,18 +163,7 @@ type tupleEntry struct {
 
 // Table is a concurrent, dual-tuple flow/session table.
 type Table struct {
-	name           string
-	maxFlows       int
-	defaultTimeout time.Duration
-	udpTimeout     time.Duration
-	tcpTimeout     time.Duration
-	icmpTimeout    time.Duration
-	closingTimeout time.Duration
-	reapInterval   time.Duration
-	onCreate       []CreateHook
-	onEstablished  []EstablishedHook
-	onExpire       []ExpireHook
-	logger         *slog.Logger
+	cfg TableConfig
 
 	mu      sync.RWMutex
 	entries map[Tuple]tupleEntry
@@ -217,48 +206,38 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-
-	reapInterval := cfg.ReapInterval
-	if reapInterval == 0 {
+	if cfg.ReapInterval == 0 {
 		minTO := min(cfg.DefaultTimeout, cfg.UDPTimeout, cfg.TCPTimeout, cfg.ICMPTimeout, cfg.ClosingTimeout)
-		reapInterval = min(max(minTO/2, minReapInterval), maxReapInterval)
+		cfg.ReapInterval = min(max(minTO/2, minReapInterval), maxReapInterval)
 	}
+	cfg.OnCreate = slices.Clone(cfg.OnCreate)
+	cfg.OnEstablished = slices.Clone(cfg.OnEstablished)
+	cfg.OnExpire = slices.Clone(cfg.OnExpire)
 
 	return &Table{
-		name:           cfg.Name,
-		maxFlows:       cfg.MaxFlows,
-		defaultTimeout: cfg.DefaultTimeout,
-		udpTimeout:     cfg.UDPTimeout,
-		tcpTimeout:     cfg.TCPTimeout,
-		icmpTimeout:    cfg.ICMPTimeout,
-		closingTimeout: cfg.ClosingTimeout,
-		reapInterval:   reapInterval,
-		onCreate:       slices.Clone(cfg.OnCreate),
-		onEstablished:  slices.Clone(cfg.OnEstablished),
-		onExpire:       slices.Clone(cfg.OnExpire),
-		logger:         cfg.Logger,
-		entries:        make(map[Tuple]tupleEntry),
+		cfg:     cfg,
+		entries: make(map[Tuple]tupleEntry),
 	}, nil
 }
 
 // Name returns the table's module name.
 func (t *Table) Name() string {
-	return t.name
+	return t.cfg.Name
 }
 
 func (t *Table) timeoutFor(f *Flow) time.Duration {
 	if f.State() == StateClosing {
-		return t.closingTimeout
+		return t.cfg.ClosingTimeout
 	}
 	switch f.origTuple.Proto {
 	case proto.UDP:
-		return t.udpTimeout
+		return t.cfg.UDPTimeout
 	case proto.TCP:
-		return t.tcpTimeout
+		return t.cfg.TCPTimeout
 	case proto.ICMP, proto.ICMPv6:
-		return t.icmpTimeout
+		return t.cfg.ICMPTimeout
 	default:
-		return t.defaultTimeout
+		return t.cfg.DefaultTimeout
 	}
 }
 
@@ -287,7 +266,7 @@ func (t *Table) Lookup(tuple Tuple) (*Flow, Direction, bool) {
 // (nil, DirForward, false, nil).
 func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload []byte) (*Flow, Direction, bool, error) {
 	if t.closed.Load() {
-		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.name)
+		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
 	}
 	if !tuple.IsValid() {
 		return nil, DirForward, true, nil
@@ -311,14 +290,25 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 		t.expireFlow(ctx, entry.flow, now)
 	}
 
-	if t.maxFlows > 0 && t.active.Load() >= int64(t.maxFlows) {
+	return t.createFlow(ctx, norm, packetBytes, payload, now)
+}
+
+func (t *Table) rejectIfFull() error {
+	if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
 		t.rejected.Add(1)
-		return nil, DirForward, false, fmt.Errorf("flow table %q: max flows limit (%d) reached", t.name, t.maxFlows)
+		return fmt.Errorf("flow table %q: max flows limit (%d) reached", t.cfg.Name, t.cfg.MaxFlows)
+	}
+	return nil
+}
+
+func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
+	if err := t.rejectIfFull(); err != nil {
+		return nil, DirForward, false, err
 	}
 
 	id := ID(t.nextID.Add(1))
 	var initialMeta map[string]any
-	if len(t.onCreate) > 0 {
+	if len(t.cfg.OnCreate) > 0 {
 		allowed, meta, err := t.runCreateHooks(ctx, id, norm, packetBytes, payload)
 		if err != nil {
 			return nil, DirForward, false, err
@@ -331,23 +321,22 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	}
 
 	reply := norm.Reverse()
-	f := newFlow(id, norm, now, initialMeta)
+	f := newFlow(t, id, norm, now, initialMeta)
 	f.recordPacket(DirForward, packetBytes, now)
 
 	t.mu.Lock()
 	if t.closed.Load() {
 		t.mu.Unlock()
-		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.name)
+		return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
 	}
 	if existing, exists := t.entries[norm]; exists && existing.flow.State() != StateClosed {
 		t.mu.Unlock()
 		t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
 		return existing.flow, existing.dir, true, nil
 	}
-	if t.maxFlows > 0 && t.active.Load() >= int64(t.maxFlows) {
+	if err := t.rejectIfFull(); err != nil {
 		t.mu.Unlock()
-		t.rejected.Add(1)
-		return nil, DirForward, false, fmt.Errorf("flow table %q: max flows limit (%d) reached", t.name, t.maxFlows)
+		return nil, DirForward, false, err
 	}
 
 	t.entries[norm] = tupleEntry{flow: f, dir: DirForward}
@@ -365,7 +354,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 
 func (t *Table) touchExisting(ctx context.Context, f *Flow, dir Direction, packetBytes int, now time.Time) {
 	becameEst := f.recordPacket(dir, packetBytes, now)
-	if becameEst && len(t.onEstablished) > 0 {
+	if becameEst && len(t.cfg.OnEstablished) > 0 {
 		t.runEstablishedHooks(ctx, f)
 	}
 }
@@ -375,7 +364,7 @@ func (t *Table) touchExisting(ctx context.Context, f *Flow, dir Direction, packe
 // than f.OrigTuple().Dst). Subsequent packets matching reply resolve to f with
 // DirReverse.
 func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
-	if t == nil || f == nil || !reply.IsValid() {
+	if t == nil || f == nil || f.owner != t || !reply.IsValid() {
 		return
 	}
 	norm := reply.Normalize()
@@ -435,7 +424,7 @@ func (t *Table) ReapExpired(ctx context.Context, now time.Time) int {
 
 // RunReaper periodically reaps idle flows until ctx is canceled.
 func (t *Table) RunReaper(ctx context.Context) {
-	ticker := time.NewTicker(t.reapInterval)
+	ticker := time.NewTicker(t.cfg.ReapInterval)
 	defer ticker.Stop()
 
 	for {
@@ -562,6 +551,9 @@ func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) {
 }
 
 func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {
+	if f == nil || f.owner != t {
+		return false
+	}
 	// Atomically claim closure so concurrent reapers / stale lookups / Close
 	// expire each flow at most once.
 	var prevState State
@@ -593,7 +585,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 	t.expired.Add(1)
 	t.mu.Unlock()
 
-	if len(t.onExpire) > 0 {
+	if len(t.cfg.OnExpire) > 0 {
 		t.runExpireHooks(ctx, f, prevState, now)
 	}
 	return true
@@ -606,7 +598,7 @@ func (t *Table) runCreateHooks(ctx context.Context, id ID, orig Tuple, packetByt
 		Payload: payload,
 		Size:    packetBytes,
 	}
-	for _, fn := range t.onCreate {
+	for _, fn := range t.cfg.OnCreate {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return false, nil, err
@@ -624,12 +616,12 @@ func (t *Table) runCreateHooks(ctx context.Context, id ID, orig Tuple, packetByt
 }
 
 func (t *Table) runEstablishedHooks(ctx context.Context, f *Flow) {
-	for _, fn := range t.onEstablished {
+	for _, fn := range t.cfg.OnEstablished {
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
 		if err := fn(ctx, f); err != nil {
-			t.logger.Error("flow on_established hook error", "module", t.name, "flow_id", f.id, "err", err)
+			t.cfg.Logger.Error("flow on_established hook error", "module", t.cfg.Name, "flow_id", f.id, "err", err)
 			return
 		}
 	}
@@ -644,9 +636,9 @@ func (t *Table) runExpireHooks(ctx context.Context, f *Flow, prevState State, no
 		PrevState: prevState,
 		Duration:  now.Sub(f.createdAt),
 	}
-	for _, fn := range t.onExpire {
+	for _, fn := range t.cfg.OnExpire {
 		if err := fn(ctx, ev); err != nil {
-			t.logger.Error("flow on_expire hook error", "module", t.name, "flow_id", f.id, "err", err)
+			t.cfg.Logger.Error("flow on_expire hook error", "module", t.cfg.Name, "flow_id", f.id, "err", err)
 			return
 		}
 	}

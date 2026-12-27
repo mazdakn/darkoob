@@ -141,10 +141,11 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 	if v, ok := tupleAttr(name, orig.Proto, orig.Src, orig.Dst); ok {
 		return v, nil
 	}
-	if v, ok, err := metaAttr(name, "flow", "flow", p.writable, p.checkFrozen, p.flow.Meta, p.flow.GetMeta, p.flow.SetMeta, p.flow.DelMeta); ok {
-		return v, err
-	}
 	switch name {
+	case "meta":
+		return frozenDict(p.flow.Meta()), nil
+	case "get_meta", "set_meta", "del_meta":
+		return metaMethod(name, "flow", p.writable, p.checkFrozen, p.flow)
 	case "id":
 		return starlark.MakeUint64(uint64(p.flow.ID())), nil
 	case "state":
@@ -203,10 +204,11 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 	if v, ok := tupleAttr(name, p.ev.Tuple.Proto, p.ev.Tuple.Src, p.ev.Tuple.Dst); ok {
 		return v, nil
 	}
-	if v, ok, err := metaAttr(name, "flow_create", "flow_create event", true, func() bool { return p.frozen }, p.ev.Meta, p.ev.GetMeta, p.ev.SetMeta, p.ev.DelMeta); ok {
-		return v, err
-	}
 	switch name {
+	case "meta":
+		return frozenDict(p.ev.Meta()), nil
+	case "get_meta", "set_meta", "del_meta":
+		return metaMethod(name, "flow_create", true, func() bool { return p.frozen }, p.ev)
 	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
 	case "payload":

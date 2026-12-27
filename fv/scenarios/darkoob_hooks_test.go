@@ -25,27 +25,19 @@ func TestDarkoobStarlarkHooks(t *testing.T) {
 		t.Fatalf("create net-udp-hooks: %v", err)
 	}
 
-	clientAllowed, err := topo.CreateNode(ctx, "dk-hook-allowed", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netHooks, IPv4: "172.30.40.10"}},
-	})
+	clientAllowed, err := topo.CreateNode(ctx, "dk-hook-allowed", netHooks.Attach("172.30.40.10"))
 	if err != nil {
 		t.Fatalf("create allowed client: %v", err)
 	}
-	clientDenied, err := topo.CreateNode(ctx, "dk-hook-denied", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netHooks, IPv4: "172.30.40.20"}},
-	})
+	clientDenied, err := topo.CreateNode(ctx, "dk-hook-denied", netHooks.Attach("172.30.40.20"))
 	if err != nil {
 		t.Fatalf("create denied client: %v", err)
 	}
-	gateway, err := topo.CreateNode(ctx, "dk-hook-gateway", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netHooks, IPv4: "172.30.40.254"}},
-	})
+	gateway, err := topo.CreateNode(ctx, "dk-hook-gateway", netHooks.Attach("172.30.40.254"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}
-	upstream, err := topo.CreateNode(ctx, "dk-hook-upstream", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netHooks, IPv4: "172.30.40.30"}},
-	})
+	upstream, err := topo.CreateNode(ctx, "dk-hook-upstream", netHooks.Attach("172.30.40.30"))
 	if err != nil {
 		t.Fatalf("create upstream: %v", err)
 	}

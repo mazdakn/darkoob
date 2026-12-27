@@ -24,21 +24,15 @@ func TestDarkoobPCAPReplay(t *testing.T) {
 		t.Fatalf("create net-pcap-replay: %v", err)
 	}
 
-	client, err := topo.CreateNode(ctx, "dk-replay-client", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netReplay, IPv4: "172.30.60.10"}},
-	})
+	client, err := topo.CreateNode(ctx, "dk-replay-client", netReplay.Attach("172.30.60.10"))
 	if err != nil {
 		t.Fatalf("create client: %v", err)
 	}
-	gateway, err := topo.CreateNode(ctx, "dk-replay-gateway", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netReplay, IPv4: "172.30.60.254"}},
-	})
+	gateway, err := topo.CreateNode(ctx, "dk-replay-gateway", netReplay.Attach("172.30.60.254"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}
-	upstream, err := topo.CreateNode(ctx, "dk-replay-upstream", lab.NodeConfig{
-		Networks: []lab.NetworkAttachment{{Network: netReplay, IPv4: "172.30.60.20"}},
-	})
+	upstream, err := topo.CreateNode(ctx, "dk-replay-upstream", netReplay.Attach("172.30.60.20"))
 	if err != nil {
 		t.Fatalf("create upstream: %v", err)
 	}

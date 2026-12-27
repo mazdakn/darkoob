@@ -13,11 +13,13 @@ import (
 )
 
 func TestTableMatchTargetReplacesAndClosesOldSession(t *testing.T) {
-	tbl := session.New[*atomic.Bool](session.Options{
+	tbl := session.New(session.Options[*atomic.Bool]{
 		Label:       "test",
 		Name:        "t",
 		Timeout:     time.Second,
 		MatchTarget: true,
+		OnClose:     func(b *atomic.Bool) { b.Store(true) },
+		ReadLoop:    func(s *session.Session[*atomic.Bool]) { <-s.Closed() },
 	})
 	defer func() { _ = tbl.Close() }()
 
@@ -26,19 +28,17 @@ func TestTableMatchTargetReplacesAndClosesOldSession(t *testing.T) {
 	t2 := netip.MustParseAddrPort("10.0.0.3:80")
 
 	dial := func() (*atomic.Bool, error) { return new(atomic.Bool), nil }
-	onClose := func(b *atomic.Bool) { b.Store(true) }
-	waitClosed := func(s *session.Session[*atomic.Bool]) { <-s.Closed() }
 
-	s1, err := tbl.GetOrCreate(key, t1, dial, onClose, waitClosed)
+	s1, err := tbl.GetOrCreate(key, t1, dial)
 	if err != nil {
 		t.Fatalf("first GetOrCreate: %v", err)
 	}
-	s1Again, err := tbl.GetOrCreate(key, t1, dial, onClose, waitClosed)
+	s1Again, err := tbl.GetOrCreate(key, t1, dial)
 	if err != nil || s1Again != s1 {
 		t.Fatalf("expected existing session reuse, got (%v, %v)", s1Again, err)
 	}
 
-	s2, err := tbl.GetOrCreate(key, t2, dial, onClose, waitClosed)
+	s2, err := tbl.GetOrCreate(key, t2, dial)
 	if err != nil {
 		t.Fatalf("second GetOrCreate: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestTableMatchTargetReplacesAndClosesOldSession(t *testing.T) {
 }
 
 func TestReplyInputComparabilityAndValidation(t *testing.T) {
-	tbl := session.New[int](session.Options{
+	tbl := session.New(session.Options[int]{
 		Label:       "test",
 		Name:        "mod",
 		ReplyBuffer: 2,
@@ -75,7 +75,7 @@ func TestReplyInputComparabilityAndValidation(t *testing.T) {
 	}
 
 	// Nil logger must default safely and not panic when emit returns an error.
-	sess, err := tbl.Add(netip.MustParseAddrPort("10.0.0.1:1000"), netip.MustParseAddrPort("10.0.0.2:80"), 1, nil)
+	sess, err := tbl.Add(netip.MustParseAddrPort("10.0.0.1:1000"), netip.MustParseAddrPort("10.0.0.2:80"), 1)
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestReplyInputComparabilityAndValidation(t *testing.T) {
 		t.Fatal("expected error when table is nil")
 	}
 
-	noRepliesTbl := session.New[int](session.Options{
+	noRepliesTbl := session.New(session.Options[int]{
 		Label:          "test",
 		Name:           "mod",
 		DisableReplies: true,
@@ -108,21 +108,21 @@ func TestReplyInputComparabilityAndValidation(t *testing.T) {
 }
 
 func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
-	tbl := session.New[*atomic.Bool](session.Options{
+	tbl := session.New(session.Options[*atomic.Bool]{
 		Label:          "test",
 		Name:           "t",
 		Timeout:        40 * time.Millisecond,
 		MaxSessions:    1,
 		DisableReplies: true,
+		OnClose:        func(b *atomic.Bool) { b.Store(true) },
 	})
 	defer func() { _ = tbl.Close() }()
 
 	k1 := netip.MustParseAddrPort("10.0.0.1:1001")
 	k2 := netip.MustParseAddrPort("10.0.0.2:1002")
-	onClose := func(b *atomic.Bool) { b.Store(true) }
 
 	v1 := new(atomic.Bool)
-	s1, err := tbl.Add(k1, k1, v1, onClose)
+	s1, err := tbl.Add(k1, k1, v1)
 	if err != nil {
 		t.Fatalf("Add k1: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 
 	// Capacity cap rejects k2 while k1 is active and invokes onClose on v2.
 	v2 := new(atomic.Bool)
-	if _, err := tbl.Add(k2, k2, v2, onClose); err == nil {
+	if _, err := tbl.Add(k2, k2, v2); err == nil {
 		t.Fatal("expected Add k2 to fail while k1 is active at MaxSessions=1")
 	}
 	if !v2.Load() {
@@ -145,7 +145,7 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 	// Wait past timeout: Add evicts expired k1 and admits k2.
 	time.Sleep(60 * time.Millisecond)
 	v2Retry := new(atomic.Bool)
-	s2, err := tbl.Add(k2, k2, v2Retry, onClose)
+	s2, err := tbl.Add(k2, k2, v2Retry)
 	if err != nil {
 		t.Fatalf("Add k2 after k1 expiry: %v", err)
 	}
@@ -160,16 +160,16 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 	}
 	_ = s2
 
-	// GetOrCreate with nil readLoop (one-way mode) creates and reuses sessions.
+	// GetOrCreate with nil ReadLoop (one-way mode) creates and reuses sessions.
 	v3 := new(atomic.Bool)
-	s3, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) { return v3, nil }, onClose, nil)
+	s3, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) { return v3, nil })
 	if err != nil {
 		t.Fatalf("GetOrCreate nil readLoop: %v", err)
 	}
 	s3Again, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) {
 		t.Fatal("dial should not be called on reuse")
 		return nil, nil
-	}, onClose, nil)
+	})
 	if err != nil || s3Again != s3 {
 		t.Fatalf("expected reuse of s3, got (%v, %v)", s3Again, err)
 	}

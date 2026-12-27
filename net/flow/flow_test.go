@@ -518,6 +518,44 @@ func TestTableConfigValidationAndUnlimited(t *testing.T) {
 	}
 }
 
+func TestForeignFlowIgnoredByOtherTable(t *testing.T) {
+	t1, err := flow.NewTable(flow.TableConfig{Name: "t1"})
+	if err != nil {
+		t.Fatalf("NewTable t1: %v", err)
+	}
+	defer func() { _ = t1.Close() }()
+
+	t2, err := flow.NewTable(flow.TableConfig{Name: "t2"})
+	if err != nil {
+		t.Fatalf("NewTable t2: %v", err)
+	}
+	defer func() { _ = t2.Close() }()
+
+	ctx := context.Background()
+	tup := mustTuple(proto.UDP, "10.0.0.1:4000", "10.0.0.2:53")
+	f, _, ok, err := t1.Track(ctx, tup, 32, nil)
+	if err != nil || !ok {
+		t.Fatalf("t1.Track: ok=%v err=%v", ok, err)
+	}
+
+	alias := mustTuple(proto.UDP, "10.9.9.9:53", "10.0.0.1:4000")
+	t2.BindReplyTuple(f, alias)
+	if _, _, ok := t2.Lookup(alias); ok {
+		t.Fatalf("t2.BindReplyTuple registered foreign flow alias")
+	}
+
+	t2.Remove(ctx, f)
+	if stats := t2.Stats(); stats.Active != 0 || stats.Expired != 0 {
+		t.Fatalf("t2.Remove mutated stats for foreign flow: %+v", stats)
+	}
+	if got, _, ok := t1.Lookup(tup); !ok || got != f {
+		t.Fatalf("t2.Remove affected flow in owning table t1")
+	}
+	if f.State() == flow.StateClosed {
+		t.Fatalf("t2.Remove closed foreign flow")
+	}
+}
+
 func BenchmarkTableTrackHit(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {

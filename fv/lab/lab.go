@@ -61,20 +61,13 @@ type NetworkAttachment struct {
 	IPv4    string
 }
 
-// NodeConfig configures a container Node created by Lab.CreateNode.
-// Zero values apply safe defaults (alpine:latest, NET_ADMIN/NET_RAW caps,
-// and an immediate-SIGTERM idle loop).
-type NodeConfig struct {
-	Image    string
-	Networks []NetworkAttachment
-	Sysctls  map[string]string
-	CapAdd   []string
-	Cmd      []string
+// Attach returns a NetworkAttachment binding a Node to n with the given static IPv4 address.
+func (n *Network) Attach(ipv4 string) NetworkAttachment {
+	return NetworkAttachment{Network: n, IPv4: ipv4}
 }
 
 // Node represents a running container participating in a networking scenario.
 type Node struct {
-	t         testing.TB
 	lab       *Lab
 	Name      string
 	Container testcontainers.Container
@@ -213,102 +206,26 @@ func (l *Lab) Cleanup(ctx context.Context) error {
 	return firstErr
 }
 
-func withDockerClient(ctx context.Context, fn func(client.APIClient) error) error {
+// cleanupStaleResources removes any leftover Docker containers and networks labeled with labelManagedBy.
+func cleanupStaleResources(ctx context.Context) error {
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = cli.Close() }()
-	return fn(cli)
-}
 
-func forceRemoveContainer(ctx context.Context, cli client.APIClient, id string) {
-	_, _ = cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{
-		Force:         true,
-		RemoveVolumes: true,
-	})
-}
-
-func forceRemoveContainersByFilter(ctx context.Context, cli client.APIClient, f client.Filters, skipCurrentRun bool) {
-	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: f,
-	})
-	if err != nil {
-		return
+	f := make(client.Filters).Add("label", labelManagedBy+"=true")
+	if ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f}); err == nil {
+		for _, c := range ctrs.Items {
+			_, _ = cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+		}
 	}
-	for _, c := range ctrs.Items {
-		if skipCurrentRun && c.Labels[labelRunID] == processRunID {
-			continue
-		}
-		forceRemoveContainer(ctx, cli, c.ID)
-	}
-}
-
-// cleanupStaleResources removes any leftover Docker containers and networks labeled with labelManagedBy.
-func cleanupStaleResources(ctx context.Context) error {
-	return withDockerClient(ctx, func(cli client.APIClient) error {
-		f := make(client.Filters).Add("label", labelManagedBy+"=true")
-		forceRemoveContainersByFilter(ctx, cli, f, false)
-
-		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
-			Filters: f,
-		})
-		if err == nil {
-			for _, nw := range nets.Items {
-				_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
-			}
-		}
-		return nil
-	})
-}
-
-func removeContainerIfExists(ctx context.Context, name string) {
-	_ = withDockerClient(ctx, func(cli client.APIClient) error {
-		f := make(client.Filters).
-			Add("label", labelManagedBy+"=true").
-			Add("name", "^/"+name+"$")
-		forceRemoveContainersByFilter(ctx, cli, f, true)
-		return nil
-	})
-}
-
-func removeOverlappingNetworks(ctx context.Context, prefix netip.Prefix) {
-	_ = withDockerClient(ctx, func(cli client.APIClient) error {
-		f := make(client.Filters).Add("label", labelManagedBy+"=true")
-		nets, err := cli.NetworkList(ctx, client.NetworkListOptions{
-			Filters: f,
-		})
-		if err != nil {
-			return nil
-		}
-
+	if nets, err := cli.NetworkList(ctx, client.NetworkListOptions{Filters: f}); err == nil {
 		for _, nw := range nets.Items {
-			// Do not tear down active networks created by parallel tests in this process.
-			if nw.Labels[labelRunID] == processRunID {
-				continue
-			}
-			overlaps := false
-			for _, cfg := range nw.IPAM.Config {
-				if cfg.Subnet.IsValid() && cfg.Subnet.Overlaps(prefix) {
-					overlaps = true
-					break
-				}
-			}
-			if !overlaps {
-				continue
-			}
-
-			// Disconnect and remove any containers still attached to the conflicting network
-			if inspected, err := cli.NetworkInspect(ctx, nw.ID, client.NetworkInspectOptions{}); err == nil {
-				for cid := range inspected.Network.Containers {
-					forceRemoveContainer(ctx, cli, cid)
-				}
-			}
 			_, _ = cli.NetworkRemove(ctx, nw.ID, client.NetworkRemoveOptions{})
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // CreateNetwork creates an isolated bridge network with an explicit IPv4 subnet (e.g. "172.28.10.0/24")
@@ -322,8 +239,6 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 	if err != nil {
 		return nil, fmt.Errorf("parse gateway IP %q for network %s: %w", hostBridgeIP, name, err)
 	}
-
-	removeOverlappingNetworks(ctx, prefix)
 
 	labels := map[string]string{
 		labelManagedBy:   "true",
@@ -363,34 +278,17 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 	return net, nil
 }
 
-// CreateNode starts a container node with NET_ADMIN capability and /dev/net/tun access,
-// attaching it to all requested networks.
-func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Node, error) {
-	image := cfg.Image
-	if image == "" {
-		image = defaultImage
-	}
-	capAdd := cfg.CapAdd
-	if len(capAdd) == 0 {
-		capAdd = []string{"NET_ADMIN", "NET_RAW"}
-	}
-	cmd := cfg.Cmd
-	if len(cmd) == 0 {
-		// Trap SIGTERM so container teardown completes immediately instead of waiting 10s
-		cmd = []string{"sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"}
-	}
-	sysctls := maps.Clone(cfg.Sysctls)
-
-	parsedAddrs := make(map[string]netip.Addr, len(cfg.Networks))
-	for _, att := range cfg.Networks {
+// CreateNode starts a container node with NET_ADMIN/NET_RAW capabilities and
+// /dev/net/tun access, attaching it to all requested networks.
+func (l *Lab) CreateNode(ctx context.Context, name string, nets ...NetworkAttachment) (*Node, error) {
+	parsedAddrs := make(map[string]netip.Addr, len(nets))
+	for _, att := range nets {
 		addr, err := netip.ParseAddr(att.IPv4)
 		if err != nil {
 			return nil, fmt.Errorf("invalid IPv4 %q for node %s on network %s: %w", att.IPv4, name, att.Network.Name, err)
 		}
 		parsedAddrs[att.Network.DockerNet.Name] = addr
 	}
-
-	removeContainerIfExists(ctx, name)
 
 	labels := map[string]string{
 		labelManagedBy: "true",
@@ -402,16 +300,16 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 	}
 
 	req := testcontainers.ContainerRequest{
-		Name:   name,
-		Image:  image,
-		Cmd:    cmd,
+		Name:  name,
+		Image: defaultImage,
+		// Trap SIGTERM so container teardown completes immediately instead of waiting 10s.
+		Cmd:    []string{"sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"},
 		Labels: labels,
 		ConfigModifier: func(cc *container.Config) {
 			cc.Hostname = name
 		},
 		HostConfigModifier: func(hc *container.HostConfig) {
-			hc.CapAdd = capAdd
-			hc.Sysctls = sysctls
+			hc.CapAdd = []string{"NET_ADMIN", "NET_RAW"}
 			hc.Devices = []container.DeviceMapping{
 				{
 					PathOnHost:        "/dev/net/tun",
@@ -421,7 +319,7 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 			}
 		},
 		EndpointSettingsModifier: func(settings map[string]*network.EndpointSettings) {
-			for _, att := range cfg.Networks {
+			for _, att := range nets {
 				netName := att.Network.DockerNet.Name
 				settings[netName] = &network.EndpointSettings{
 					NetworkID: att.Network.DockerNet.ID,
@@ -446,7 +344,6 @@ func (l *Lab) CreateNode(ctx context.Context, name string, cfg NodeConfig) (*Nod
 	}
 
 	node := &Node{
-		t:         l.t,
 		lab:       l,
 		Name:      name,
 		Container: ctr,
@@ -522,9 +419,5 @@ func (n *Node) ensureDarkoob(ctx context.Context) (string, error) {
 func (n *Node) onCleanup(fn func(context.Context)) {
 	if n.lab != nil {
 		n.lab.onCleanup(fn)
-	} else if n.t != nil {
-		n.t.Cleanup(func() {
-			fn(context.Background())
-		})
 	}
 }

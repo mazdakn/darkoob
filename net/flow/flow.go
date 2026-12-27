@@ -159,6 +159,7 @@ type Stats struct {
 // session across forward and reverse pipeline chains. All methods are safe for
 // concurrent use.
 type Flow struct {
+	owner     *Table
 	id        ID
 	origTuple Tuple
 	createdAt time.Time
@@ -175,8 +176,9 @@ type Flow struct {
 	meta    map[string]any
 }
 
-func newFlow(id ID, orig Tuple, now time.Time, initialMeta map[string]any) *Flow {
+func newFlow(owner *Table, id ID, orig Tuple, now time.Time, initialMeta map[string]any) *Flow {
 	f := &Flow{
+		owner:     owner,
 		id:        id,
 		origTuple: orig,
 		createdAt: now,

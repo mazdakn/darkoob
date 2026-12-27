@@ -130,12 +130,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		maxConns:    cfg.MaxConnections,
 		idleTimeout: cfg.IdleTimeout,
 		logger:      cfg.Logger,
-		conns: session.New[*tcpConn](session.Options{
+		conns: session.New(session.Options[*tcpConn]{
 			Label:          "tcp server",
 			Name:           cfg.Name,
 			Timeout:        cfg.IdleTimeout,
 			MaxSessions:    cfg.MaxConnections,
 			DisableReplies: true,
+			OnClose:        closeTCPConn,
 		}),
 	}, nil
 }
@@ -195,9 +196,8 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 		}
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
-		sess, err := s.conns.Add(remoteAP, s.localAddr, &tcpConn{conn: conn}, closeTCPConn)
+		sess, err := s.conns.Add(remoteAP, s.localAddr, &tcpConn{conn: conn})
 		if err != nil {
-			_ = conn.Close()
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
@@ -308,19 +308,11 @@ func (s *Server) Close() error {
 // WriteReply writes pkt.Payload back over the connected client's TCP socket
 // identified by pkt.Dst.
 func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("tcp server %q reply: nil packet", s.name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if !pkt.Dst.IsValid() {
-		return fmt.Errorf("tcp server %q reply: invalid destination address", s.name)
+	dst, err := netutil.PrepareReplyDst("tcp server", s.name, ctx, pkt)
+	if err != nil {
+		return err
 	}
 
-	dst := netutil.NormalizeAddrPort(pkt.Dst)
 	sess, ok := s.conns.Get(dst)
 	if !ok {
 		return fmt.Errorf("tcp server %q reply: no active connection for %s", s.name, dst)

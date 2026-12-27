@@ -139,7 +139,7 @@ func hashString(s string) uint32 {
 	return h.Sum32()
 }
 
-func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) ([]T, error) {
+func unpackSequence[T any](v starlark.Value, parse func(starlark.Value) (T, error)) ([]T, error) {
 	switch seq := v.(type) {
 	case *starlark.List, starlark.Tuple:
 		idx := seq.(starlark.Indexable)
@@ -153,9 +153,6 @@ func unpackSequence[T any](v starlark.Value, allowSingle bool, expected string, 
 		}
 		return out, nil
 	default:
-		if !allowSingle {
-			return nil, fmt.Errorf("expected %s, got %s", expected, v.Type())
-		}
 		elem, err := parse(v)
 		if err != nil {
 			return nil, err
@@ -277,25 +274,32 @@ func optParse[T any](dst *T, parse func(starlark.Value) (T, error)) starlark.Unp
 	})
 }
 
-func optList[T any](dst *[]T, allowSingle bool, expected string, parse func(starlark.Value) (T, error)) starlark.Unpacker {
+func optList[T any](dst *[]T, parse func(starlark.Value) (T, error)) starlark.Unpacker {
 	return optParse(dst, func(v starlark.Value) ([]T, error) {
-		return unpackSequence(v, allowSingle, expected, parse)
+		return unpackSequence(v, parse)
 	})
 }
 
 func optOpaqueList[T any](dst *[]T, typ string) starlark.Unpacker {
-	return optList(dst, false, "list of "+typ+"(...)", func(item starlark.Value) (T, error) {
-		h, ok := item.(*opaqueHandle[T])
-		if !ok {
-			var zero T
-			return zero, fmt.Errorf("expected %s(...), got %s", typ, item.Type())
+	return optParse(dst, func(v starlark.Value) ([]T, error) {
+		switch v.(type) {
+		case *starlark.List, starlark.Tuple:
+		default:
+			return nil, fmt.Errorf("expected list of %s(...), got %s", typ, v.Type())
 		}
-		return h.val, nil
+		return unpackSequence(v, func(item starlark.Value) (T, error) {
+			h, ok := item.(*opaqueHandle[T])
+			if !ok {
+				var zero T
+				return zero, fmt.Errorf("expected %s(...), got %s", typ, item.Type())
+			}
+			return h.val, nil
+		})
 	})
 }
 
 func optParsedStrings[T any](dst *[]T, parse func(string) (T, error)) starlark.Unpacker {
-	return optList(dst, true, "string or list of strings", func(item starlark.Value) (T, error) {
+	return optList(dst, func(item starlark.Value) (T, error) {
 		s, err := unpackString(item)
 		if err != nil {
 			var zero T
@@ -306,7 +310,7 @@ func optParsedStrings[T any](dst *[]T, parse func(string) (T, error)) starlark.U
 }
 
 func optStrings(dst *[]string) starlark.Unpacker {
-	return optList(dst, true, "string or list of strings", unpackString)
+	return optList(dst, unpackString)
 }
 
 func optString(dst *string) starlark.Unpacker { return optParse(dst, unpackString) }

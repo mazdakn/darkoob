@@ -62,7 +62,7 @@ func ParseAction(s string) (Action, error) {
 type endpointFilter struct {
 	ips     *ipSet
 	ports   valueSet[uint16]
-	ipPorts *ipPortSet
+	ipPorts ipPortSet
 	ifaces  valueSet[string]
 }
 

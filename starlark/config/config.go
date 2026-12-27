@@ -140,8 +140,7 @@ type scriptEnv struct {
 	logLevel       slog.Level
 	metricsAddr    string
 
-	flowsEnabled bool
-	flowCfg      *flow.TableConfig
+	flowCfg *flow.TableConfig
 
 	txNames    map[string]struct{}
 	ioDefs     map[string]*ioDef
@@ -427,8 +426,13 @@ func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
 }
 
 func (e *scriptEnv) validate() error {
-	boundChains := 0
+	var rootChains []string
 	boundInputs := make(map[string]string)
+	reach := reachableSet{
+		io:      make(map[string]bool),
+		fanOuts: make(map[string]bool),
+		chains:  make(map[string]bool),
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(e.chainDefs)) {
 		ch := e.chainDefs[name]
@@ -447,23 +451,18 @@ func (e *scriptEnv) validate() error {
 				return fmt.Errorf("chain %q: input %q is already bound to chain %q", name, key, prev)
 			}
 			boundInputs[key] = name
+			reach.io[from.module] = true
 		}
 		if len(ch.from) > 0 {
-			boundChains++
+			rootChains = append(rootChains, name)
 		}
 	}
 
-	if boundChains == 0 {
+	if len(rootChains) == 0 {
 		return fmt.Errorf("pipeline has no enabled chains with bound inputs")
 	}
 
-	reach := reachableSet{
-		io:      make(map[string]bool),
-		fanOuts: make(map[string]bool),
-		chains:  make(map[string]bool),
-	}
 	visiting := make(map[string]bool)
-	visited := make(map[string]bool)
 	var checkEndpoint func(ep *endpointHandle) error
 	checkEndpoint = func(ep *endpointHandle) error {
 		if ep == nil {
@@ -473,15 +472,14 @@ func (e *scriptEnv) validate() error {
 			reach.io[ep.module] = true
 			return nil
 		}
-		key := string(ep.kind) + ":" + ep.module
-		if visiting[key] {
+		if visiting[ep.module] {
 			return fmt.Errorf("cycle detected in pipeline graph at %s %q", ep.kind, ep.module)
 		}
-		if visited[key] {
+		if reach.chains[ep.module] || reach.fanOuts[ep.module] {
 			return nil
 		}
-		visiting[key] = true
-		defer delete(visiting, key)
+		visiting[ep.module] = true
+		defer delete(visiting, ep.module)
 
 		switch ep.kind {
 		case kindChain:
@@ -490,16 +488,11 @@ func (e *scriptEnv) validate() error {
 				return nil
 			}
 			reach.chains[ep.module] = true
-			for _, from := range ch.from {
-				reach.io[from.module] = true
-			}
 			if ch.to != nil {
 				if err := e.validateOutputEndpoint(ch.to); err != nil {
 					return fmt.Errorf("chain %q: output %q: %w", ep.module, ch.to.String(), err)
 				}
-				if err := checkEndpoint(ch.to); err != nil {
-					return err
-				}
+				return checkEndpoint(ch.to)
 			}
 		case kindFanOut, kindRouter:
 			fo := e.fanOutDefs[ep.module]
@@ -507,26 +500,19 @@ func (e *scriptEnv) validate() error {
 				return nil
 			}
 			reach.fanOuts[ep.module] = true
-			if err := fo.forEachTarget(func(label string, target *endpointHandle) error {
+			return fo.forEachTarget(func(label string, target *endpointHandle) error {
 				if err := e.validateOutputEndpoint(target); err != nil {
 					return fmt.Errorf("%s %q %s %q: %w", fo.kind, ep.module, label, target.String(), err)
 				}
 				return checkEndpoint(target)
-			}); err != nil {
-				return err
-			}
+			})
 		}
-
-		visited[key] = true
 		return nil
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(e.chainDefs)) {
-		ch := e.chainDefs[name]
-		if ch.enabled && len(ch.from) > 0 {
-			if err := checkEndpoint(&endpointHandle{module: name, kind: kindChain}); err != nil {
-				return err
-			}
+	for _, name := range rootChains {
+		if err := checkEndpoint(&endpointHandle{module: name, kind: kindChain}); err != nil {
+			return err
 		}
 	}
 	e.reach = reach
@@ -576,7 +562,7 @@ func (b *buildState) run() (*Result, error) {
 	reach := b.env.reach
 	logger := b.env.runtimeLogger
 
-	if b.env.flowsEnabled && b.env.flowCfg != nil {
+	if b.env.flowCfg != nil {
 		c := *b.env.flowCfg
 		c.Logger = logger
 		tbl, err := flow.NewTable(c)
@@ -676,6 +662,10 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 	}
 	def := b.env.fanOutDefs[name]
 
+	var (
+		out engine.Output
+		err error
+	)
 	if def.kind == kindFanOut {
 		bufSize := def.bufSize
 		if bufSize <= 0 && b.env.defaultBufSize > 0 {
@@ -683,42 +673,29 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 		}
 		branches := make([]engine.Output, 0, len(def.branches))
 		for _, br := range def.branches {
-			out, err := b.resolveOutput(br)
-			if err != nil {
-				return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), err)
+			bo, berr := b.resolveOutput(br)
+			if berr != nil {
+				return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), berr)
 			}
-			branches = append(branches, out)
+			branches = append(branches, bo)
 		}
-		fo, err := engine.NewFanOut(engine.FanOutConfig{
+		out, err = engine.NewFanOut(engine.FanOutConfig{
 			Name:         name,
 			Branches:     branches,
 			BufferSize:   bufSize,
 			Backpressure: def.backpressure,
 		})
-		if err != nil {
-			return nil, err
-		}
-		b.foInsts[name] = fo
-		return fo, nil
+	} else {
+		out, err = b.buildRouter(name, def)
 	}
-
-	branches, routerFn, err := b.buildRoutedFanOut(name, def)
 	if err != nil {
 		return nil, err
 	}
-	rt, err := engine.NewRouter(engine.RouterConfig{
-		Name:     name,
-		Branches: branches,
-		Route:    routerFn,
-	})
-	if err != nil {
-		return nil, err
-	}
-	b.foInsts[name] = rt
-	return rt, nil
+	b.foInsts[name] = out
+	return out, nil
 }
 
-func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Output, engine.RouteFunc, error) {
+func (b *buildState) buildRouter(name string, def *fanOutDef) (engine.Output, error) {
 	var branches []engine.Output
 	branchIdx := make(map[string]int)
 
@@ -745,7 +722,7 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Ou
 	for i, rt := range def.routes {
 		idx, err := intern(rt.target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("router %q route[%d] target %q: %w", name, i, rt.target.String(), err)
+			return nil, fmt.Errorf("router %q route[%d] target %q: %w", name, i, rt.target.String(), err)
 		}
 		entries = append(entries, entry{rule: rt.rule, idx: idx})
 	}
@@ -755,19 +732,22 @@ func (b *buildState) buildRoutedFanOut(name string, def *fanOutDef) ([]engine.Ou
 		var err error
 		defaultIdx, err = intern(def.defaultTo)
 		if err != nil {
-			return nil, nil, fmt.Errorf("router %q default %q: %w", name, def.defaultTo.String(), err)
+			return nil, fmt.Errorf("router %q default %q: %w", name, def.defaultTo.String(), err)
 		}
 	}
 
-	router := func(pkt *packet.Packet) int {
-		for _, e := range entries {
-			if e.rule.Match(pkt) {
-				return e.idx
+	return engine.NewRouter(engine.RouterConfig{
+		Name:     name,
+		Branches: branches,
+		Route: func(pkt *packet.Packet) int {
+			for _, e := range entries {
+				if e.rule.Match(pkt) {
+					return e.idx
+				}
 			}
-		}
-		return defaultIdx
-	}
-	return branches, router, nil
+			return defaultIdx
+		},
+	})
 }
 
 type (

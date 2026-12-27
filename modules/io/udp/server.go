@@ -264,22 +264,15 @@ func (s *Server) Close() error {
 
 // WriteReply sends pkt.Payload to pkt.Dst using the server's bound UDP socket.
 func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("udp server %q reply: nil packet", s.name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if !pkt.Dst.IsValid() {
-		return fmt.Errorf("udp server %q reply: invalid destination address", s.name)
+	dst, err := netutil.PrepareReplyDst("udp server", s.name, ctx, pkt)
+	if err != nil {
+		return err
 	}
 	conn := s.conns[0]
 	if len(s.conns) > 1 {
 		idx := s.replyIdx.Add(1) % uint64(len(s.conns))
 		conn = s.conns[idx]
 	}
-	_, err := conn.WriteToUDPAddrPort(pkt.Payload, netutil.NormalizeAddrPort(pkt.Dst))
+	_, err = conn.WriteToUDPAddrPort(pkt.Payload, dst)
 	return err
 }

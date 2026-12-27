@@ -18,12 +18,10 @@ const (
 // All dynamic values are passed as positional parameters so no caller input is
 // ever interpolated into shell code.
 const (
-	// Args: $1=log $2=pid $3=removeCfg $4=pattern $5=polls $6=sleep; "$@"=cmd argv
+	// Args: $1=log $2=pid $3=pattern $4=polls $5=sleep; "$@"=cmd argv
 	daemonStartScript = `
-log=$1; pid=$2; rmcfg=$3; pat=$4; polls=$5; psleep=$6
-shift 6
-cleanup() { [ -n "$rmcfg" ] && rm -f -- "$rmcfg"; }
-trap cleanup EXIT
+log=$1; pid=$2; pat=$3; polls=$4; psleep=$5
+shift 5
 rm -f -- "$log" "$pid"
 "$@" </dev/null >"$log" 2>&1 &
 echo "$!" >"$pid"
@@ -71,7 +69,6 @@ type daemonConfig struct {
 	label        string
 	configPath   string
 	configBody   string
-	removeConfig bool
 	cmd          []string
 	logPath      string
 	pidPath      string
@@ -179,16 +176,11 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 }
 
 func buildDaemonStartArgs(cfg daemonConfig) []string {
-	rmcfg := ""
-	if cfg.removeConfig {
-		rmcfg = cfg.configPath
-	}
-	args := make([]string, 0, 9+len(cfg.cmd))
+	args := make([]string, 0, 8+len(cfg.cmd))
 	args = append(args,
 		"sh", "-c", daemonStartScript, "_",
 		cfg.logPath,
 		cfg.pidPath,
-		rmcfg,
 		cfg.readyPattern,
 		strconv.Itoa(cfg.maxPolls),
 		cfg.pollSleep,

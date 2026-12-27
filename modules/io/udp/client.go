@@ -108,12 +108,14 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 
 	if cfg.Bidirectional {
-		c.sessions = session.New[udpConn](session.Options{
+		c.sessions = session.New(session.Options[udpConn]{
 			Label:       "udp client",
 			Name:        cfg.Name,
 			Timeout:     cfg.SessionTimeout,
 			MaxSessions: cfg.MaxSessions,
 			ReplyBuffer: cfg.ReplyBufferSize,
+			OnClose:     func(u udpConn) { _ = u.conn.Close() },
+			ReadLoop:    c.readUpstreamLoop,
 		})
 	} else {
 		network := "udp"
@@ -162,25 +164,19 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.sessions.GetOrCreate(
-		clientAddr,
-		target,
-		func() (udpConn, error) {
-			network := "udp"
-			var expectedRemote netip.AddrPort
-			if !c.usePacketDst && target.IsValid() {
-				network = udpNetworkForAddr(target)
-				expectedRemote = target
-			}
-			conn, err := net.ListenUDP(network, nil)
-			if err != nil {
-				return udpConn{}, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
-			}
-			return udpConn{conn: conn, expectedRemote: expectedRemote}, nil
-		},
-		func(u udpConn) { _ = u.conn.Close() },
-		c.readUpstreamLoop,
-	)
+	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (udpConn, error) {
+		network := "udp"
+		var expectedRemote netip.AddrPort
+		if !c.usePacketDst && target.IsValid() {
+			network = udpNetworkForAddr(target)
+			expectedRemote = target
+		}
+		conn, err := net.ListenUDP(network, nil)
+		if err != nil {
+			return udpConn{}, fmt.Errorf("open upstream udp socket for %s: %w", clientAddr, err)
+		}
+		return udpConn{conn: conn, expectedRemote: expectedRemote}, nil
+	})
 	if err != nil {
 		return err
 	}

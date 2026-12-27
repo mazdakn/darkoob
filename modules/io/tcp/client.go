@@ -124,16 +124,22 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		readBuf:        cfg.ReadBufferSize,
 		flows:          cfg.Flows,
 		logger:         cfg.Logger,
-		sessions: session.New[*tcpConn](session.Options{
-			Label:          "tcp client",
-			Name:           cfg.Name,
-			Timeout:        cfg.SessionTimeout,
-			MaxSessions:    cfg.MaxSessions,
-			ReplyBuffer:    cfg.ReplyBufferSize,
-			DisableReplies: !cfg.Bidirectional,
-			MatchTarget:    cfg.Bidirectional,
-		}),
 	}
+	var readLoop func(*session.Session[*tcpConn])
+	if cfg.Bidirectional {
+		readLoop = c.readUpstreamLoop
+	}
+	c.sessions = session.New(session.Options[*tcpConn]{
+		Label:          "tcp client",
+		Name:           cfg.Name,
+		Timeout:        cfg.SessionTimeout,
+		MaxSessions:    cfg.MaxSessions,
+		ReplyBuffer:    cfg.ReplyBufferSize,
+		DisableReplies: !cfg.Bidirectional,
+		MatchTarget:    cfg.Bidirectional,
+		OnClose:        closeTCPConn,
+		ReadLoop:       readLoop,
+	})
 	return c, nil
 }
 
@@ -168,13 +174,9 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.sessions.GetOrCreate(
-		clientAddr,
-		target,
-		func() (*tcpConn, error) { return c.dialTCP(ctx, target) },
-		closeTCPConn,
-		c.readUpstreamLoop,
-	)
+	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*tcpConn, error) {
+		return c.dialTCP(ctx, target)
+	})
 	if err != nil {
 		return err
 	}
@@ -213,16 +215,10 @@ func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*tcpConn, 
 func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload []byte) error {
 	for attempt := range 2 {
 		dialed := false
-		sess, err := c.sessions.GetOrCreate(
-			target,
-			target,
-			func() (*tcpConn, error) {
-				dialed = true
-				return c.dialTCP(ctx, target)
-			},
-			closeTCPConn,
-			nil,
-		)
+		sess, err := c.sessions.GetOrCreate(target, target, func() (*tcpConn, error) {
+			dialed = true
+			return c.dialTCP(ctx, target)
+		})
 		if err != nil {
 			return err
 		}

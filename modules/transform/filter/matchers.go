@@ -169,11 +169,9 @@ func (s *ipSet) match(ip netip.Addr) bool {
 }
 
 // ipPortSet is an immutable set of exact ip:port endpoints.
-type ipPortSet struct {
-	valueSet[netip.AddrPort]
-}
+type ipPortSet valueSet[netip.AddrPort]
 
-func newIPPortSet(entries []string) (*ipPortSet, error) {
+func newIPPortSet(entries []string) (ipPortSet, error) {
 	s, err := parseValueSet(entries, func(raw string) (netip.AddrPort, error) {
 		ap, err := netip.ParseAddrPort(raw)
 		if err != nil {
@@ -181,17 +179,14 @@ func newIPPortSet(entries []string) (*ipPortSet, error) {
 		}
 		return netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()), nil
 	})
-	if err != nil || s == nil {
-		return nil, err
-	}
-	return &ipPortSet{valueSet: s}, nil
+	return ipPortSet(s), err
 }
 
-func (s *ipPortSet) match(ap netip.AddrPort) bool {
+func (s ipPortSet) match(ap netip.AddrPort) bool {
 	if !ap.IsValid() {
 		return false
 	}
-	return s.valueSet.match(netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()))
+	return valueSet[netip.AddrPort](s).match(netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()))
 }
 
 type metaEntry struct {

@@ -16,10 +16,6 @@ func (n *Node) StartDarkoob(ctx context.Context, name, starlarkCfg, readyPattern
 	if readyPattern == "" {
 		readyPattern = "darkoob started"
 	}
-	return n.startDarkoob(ctx, name, fmt.Sprintf("darkoob %q", name), starlarkCfg, readyPattern, false)
-}
-
-func (n *Node) startDarkoob(ctx context.Context, name, label, starlarkCfg, readyPattern string, removeConfig bool) (*Daemon, error) {
 	darkoobPath, err := n.ensureDarkoob(ctx)
 	if err != nil {
 		return nil, err
@@ -31,10 +27,9 @@ func (n *Node) startDarkoob(ctx context.Context, name, label, starlarkCfg, ready
 	pidPath := fmt.Sprintf("/tmp/darkoob-%s.pid", safeName)
 
 	return n.startDaemon(ctx, daemonConfig{
-		label:        label,
+		label:        fmt.Sprintf("darkoob %q", name),
 		configPath:   configPath,
 		configBody:   starlarkCfg,
-		removeConfig: removeConfig,
 		cmd:          []string{darkoobPath, "run", "-c", configPath},
 		logPath:      logPath,
 		pidPath:      pidPath,

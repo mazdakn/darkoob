@@ -1,13 +1,10 @@
 package lab
 
 import (
-	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"strconv"
-	"strings"
 )
 
 // WGKeyPair holds a WireGuard X25519 private and public key pair.
@@ -36,94 +33,4 @@ func GenerateWGKeyPair() (WGKeyPair, error) {
 		PrivateKey: base64.StdEncoding.EncodeToString(priv[:]),
 		PublicKey:  base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()),
 	}, nil
-}
-
-// WGPeerConfig describes a remote WireGuard peer configuration.
-type WGPeerConfig struct {
-	PublicKey           string
-	Endpoint            string   // e.g. "172.28.20.10:51820"
-	AllowedIPs          []string // e.g. []string{"10.100.0.2/32"}
-	PersistentKeepalive int      // optional seconds (0 to disable)
-}
-
-// WGInterfaceConfig describes a WireGuard tunnel configured inside a Node via darkoob (io.tun + io.wireguard).
-type WGInterfaceConfig struct {
-	Interface  string // defaults to "wg0" if empty
-	Address    string // CIDR, e.g. "10.100.0.1/24"
-	PrivateKey string
-	ListenPort int // optional UDP port, e.g. 51820
-	MTU        int // optional MTU (defaults to 1420)
-	Peers      []WGPeerConfig
-}
-
-// SetupWireGuard starts a darkoob pipeline (io.tun <-> io.wireguard) inside the Node,
-// assigns its overlay IP, and brings the TUN link up.
-func (n *Node) SetupWireGuard(ctx context.Context, cfg WGInterfaceConfig) error {
-	iface := cfg.Interface
-	if iface == "" {
-		iface = "wg0"
-	}
-
-	starlarkCfg, err := buildWireGuardStarlarkConfig(cfg, iface)
-	if err != nil {
-		return fmt.Errorf("build wireguard config for %s on %s: %w", iface, n.Name, err)
-	}
-
-	_, err = n.startDarkoob(ctx, iface, fmt.Sprintf("darkoob wireguard (%s)", iface), starlarkCfg, "wireguard tunnel active", true)
-	return err
-}
-
-func buildWireGuardStarlarkConfig(cfg WGInterfaceConfig, iface string) (string, error) {
-	if strings.TrimSpace(cfg.PrivateKey) == "" {
-		return "", fmt.Errorf("private key must not be empty")
-	}
-
-	mtu := cfg.MTU
-	if mtu <= 0 {
-		mtu = 1420
-	}
-
-	var b strings.Builder
-	addrArg := ""
-	if cfg.Address != "" {
-		addrArg = fmt.Sprintf(", address = %s", strconv.Quote(cfg.Address))
-	}
-	fmt.Fprintf(&b, "t = io.tun(\"tun\", iface = %s, mtu = %d%s, up = True)\n", strconv.Quote(iface), mtu, addrArg)
-	b.WriteString("wg = io.wireguard(\n")
-	b.WriteString("    \"wg\",\n")
-	fmt.Fprintf(&b, "    private_key = %s,\n", strconv.Quote(cfg.PrivateKey))
-	if cfg.ListenPort > 0 {
-		fmt.Fprintf(&b, "    listen_port = %d,\n", cfg.ListenPort)
-	}
-	fmt.Fprintf(&b, "    mtu = %d,\n", mtu)
-	fmt.Fprintf(&b, "    uapi = %s,\n", strconv.Quote(iface))
-	if len(cfg.Peers) > 0 {
-		b.WriteString("    peers = [\n")
-		for _, p := range cfg.Peers {
-			if strings.TrimSpace(p.PublicKey) == "" {
-				return "", fmt.Errorf("peer public key must not be empty")
-			}
-			var fields []string
-			fields = append(fields, fmt.Sprintf("public_key = %s", strconv.Quote(p.PublicKey)))
-			if p.Endpoint != "" {
-				fields = append(fields, fmt.Sprintf("endpoint = %s", strconv.Quote(p.Endpoint)))
-			}
-			if len(p.AllowedIPs) > 0 {
-				quoted := make([]string, len(p.AllowedIPs))
-				for i, cidr := range p.AllowedIPs {
-					quoted[i] = strconv.Quote(cidr)
-				}
-				fields = append(fields, fmt.Sprintf("allowed_ips = [%s]", strings.Join(quoted, ", ")))
-			}
-			if p.PersistentKeepalive > 0 {
-				fields = append(fields, fmt.Sprintf("persistent_keepalive = %d", p.PersistentKeepalive))
-			}
-			fmt.Fprintf(&b, "        peer(%s),\n", strings.Join(fields, ", "))
-		}
-		b.WriteString("    ],\n")
-	}
-	b.WriteString(")\n")
-	b.WriteString("chain(\"egress\", input = t, output = wg)\n")
-	b.WriteString("chain(\"ingress\", input = wg.reply, output = t.reply)\n")
-	return b.String(), nil
 }

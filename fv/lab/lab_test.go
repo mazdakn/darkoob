@@ -92,7 +92,6 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "d.log")
 	pidPath := filepath.Join(dir, "d.pid")
-	cfgPath := filepath.Join(dir, "secret.star")
 	pwnPath := filepath.Join(dir, "pwned")
 
 	// Pre-seed a stale log with the ready pattern to prove startDaemon clears it first,
@@ -100,15 +99,10 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("Engine Started\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	trickyArg := "Engine Started $(touch " + pwnPath + ") 'quoted'"
 	cfg := (daemonConfig{
 		label:        "test-daemon",
-		configPath:   cfgPath,
-		removeConfig: true,
 		cmd:          []string{"sh", "-c", `printf '%s\n' "$1"; exec sleep 30`, "_", trickyArg},
 		logPath:      logPath,
 		pidPath:      pidPath,
@@ -124,9 +118,6 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(pwnPath); !os.IsNotExist(err) {
 		t.Fatal("shell metacharacter in argv was executed")
-	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatal("removeConfig file should be removed after startup")
 	}
 
 	// Stop the running daemon gracefully.
@@ -145,14 +136,9 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 		t.Fatalf("daemon pid %d still alive after stop", pid)
 	}
 
-	// Timeout failure must remove private config AND terminate the spawned daemon.
-	if err := os.WriteFile(cfgPath, []byte("secret2"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Timeout failure must fail and terminate the spawned daemon.
 	failCfg := (daemonConfig{
 		label:        "timeout-daemon",
-		configPath:   cfgPath,
-		removeConfig: true,
 		cmd:          []string{"sleep", "30"},
 		logPath:      logPath,
 		pidPath:      pidPath,
@@ -163,8 +149,5 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 
 	if _, err := runArgs(buildDaemonStartArgs(failCfg)); err == nil {
 		t.Fatal("expected timeout error from daemonStartScript")
-	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatal("removeConfig file must be deleted even when startup fails")
 	}
 }

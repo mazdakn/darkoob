@@ -121,7 +121,7 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	limit := defaultFlowsLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 {
+		if err != nil || n <= 0 {
 			http.Error(w, "invalid limit parameter", http.StatusBadRequest)
 			return
 		}

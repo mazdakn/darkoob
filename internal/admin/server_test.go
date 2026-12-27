@@ -126,13 +126,15 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 		t.Fatalf("unexpected flows snapshot: %+v", snaps)
 	}
 
-	// Invalid limit returns 400.
-	resp, err = http.Get(base + "/debug/flows?limit=nope")
-	if err != nil {
-		t.Fatalf("GET /debug/flows bad limit: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("bad limit status = %d; want 400", resp.StatusCode)
+	// Invalid or non-positive limits return 400.
+	for _, q := range []string{"nope", "0", "-5"} {
+		resp, err = http.Get(base + "/debug/flows?limit=" + q)
+		if err != nil {
+			t.Fatalf("GET /debug/flows?limit=%s: %v", q, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("limit=%s status = %d; want 400", q, resp.StatusCode)
+		}
 	}
 }
