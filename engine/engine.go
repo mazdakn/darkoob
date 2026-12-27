@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -65,6 +66,7 @@ type Engine struct {
 	logger         *slog.Logger
 	defaultBufSize int
 	flows          *flow.Table
+	flowFullLog    util.LogThrottle
 
 	mu            sync.Mutex
 	chains        map[string]*Chain
@@ -530,7 +532,13 @@ func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Pack
 	}, byteCount, pkt.Payload)
 	if err != nil {
 		if !isCtxDone(err) {
-			e.handleError("flows", err)
+			if errors.Is(err, flow.ErrMaxFlows) {
+				if ok, suppressed := e.flowFullLog.Allow(); ok {
+					e.logger.Warn("flow table full; dropping packet", "stage", "flows", "suppressed", suppressed, "err", err)
+				}
+			} else {
+				e.handleError("flows", err)
+			}
 		}
 		return false
 	}

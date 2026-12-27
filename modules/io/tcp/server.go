@@ -23,6 +23,7 @@ import (
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/internal/session"
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -98,8 +99,9 @@ type Server struct {
 	idleTimeout time.Duration
 	logger      *slog.Logger
 
-	conns   *session.Table[*serverConn]
-	onceCls sync.Once
+	conns     *session.Table[*serverConn]
+	rejectLog util.LogThrottle
+	onceCls   sync.Once
 }
 
 var (
@@ -236,8 +238,10 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			s.logger.Warn("tcp server max connections reached; rejecting client",
-				"module", s.name, "client", remoteAP, "max_connections", s.maxConns)
+			if ok, suppressed := s.rejectLog.Allow(); ok {
+				s.logger.Warn("tcp server max connections reached; rejecting client",
+					"module", s.name, "client", remoteAP, "max_connections", s.maxConns, "suppressed", suppressed)
+			}
 			continue
 		}
 

@@ -3,6 +3,7 @@ package util_test
 import (
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/mazdakn/darkoob/internal/util"
 )
@@ -70,5 +71,21 @@ func TestParseLogLevel(t *testing.T) {
 	}
 	if _, err := util.ParseLogLevel("verbose"); err == nil {
 		t.Fatal("expected error for invalid log level")
+	}
+}
+
+func TestLogThrottle(t *testing.T) {
+	th := util.NewLogThrottle(25 * time.Millisecond)
+	if ok, sup := th.Allow(); !ok || sup != 0 {
+		t.Fatalf("first Allow = (%v, %d); want (true, 0)", ok, sup)
+	}
+	for range 5 {
+		if ok, sup := th.Allow(); ok || sup != 0 {
+			t.Fatalf("throttled Allow = (%v, %d); want (false, 0)", ok, sup)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	if ok, sup := th.Allow(); !ok || sup != 5 {
+		t.Fatalf("post-interval Allow = (%v, %d); want (true, 5)", ok, sup)
 	}
 }
