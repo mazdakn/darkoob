@@ -1561,3 +1561,33 @@ chain("p", input = edge, output = up, reverse = {"input": []})
 		})
 	}
 }
+
+func TestLoadPCAPLinkTypeNull(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		expr string
+	}{
+		{"numeric_zero", "0"},
+		{"string_null", `"null"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outPath := filepath.Join(dir, tc.name+".pcap")
+			script := fmt.Sprintf(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+out = io.pcap("cap", path = %q, link_type = %s)
+chain("c", input = srv, output = out)
+`, outPath, tc.expr)
+			res, err := config.Load(tc.name+".star", script, config.LoadConfig{})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			defer func() { _ = res.Close() }()
+
+			w := res.IO["cap"].(*pcap.Writer)
+			if w.LinkType() != pcap.LinkTypeNull {
+				t.Fatalf("LinkType() = %d; want %d", w.LinkType(), pcap.LinkTypeNull)
+			}
+		})
+	}
+}

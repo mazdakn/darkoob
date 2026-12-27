@@ -53,32 +53,36 @@ const (
 	LinkTypeRaw             = netutil.LinkTypeRaw
 )
 
-// ParseLinkType parses a libpcap link type name ("raw", "ethernet") or numeric
-// LINKTYPE/DLT identifier.
+// ParseLinkType parses a libpcap link type name ("raw", "ethernet", "null")
+// or numeric LINKTYPE/DLT identifier.
 func ParseLinkType(s string) (uint32, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "raw":
 		return LinkTypeRaw, nil
 	case "ethernet", "eth":
 		return LinkTypeEthernet, nil
+	case "null", "loopback":
+		return LinkTypeNull, nil
 	default:
 		n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 32)
 		if err != nil {
-			return 0, fmt.Errorf("unknown pcap link type %q (supported: raw, ethernet, or numeric DLT)", s)
+			return 0, fmt.Errorf("unknown pcap link type %q (supported: raw, ethernet, null, or numeric DLT)", s)
 		}
 		return uint32(n), nil
 	}
 }
 
 // Config configures a libpcap Writer. Zero values apply safe defaults.
+// Set HasLinkType to true when explicitly selecting LinkTypeNull (0).
 type Config struct {
-	Name       string
-	Path       string
-	Writer     io.Writer
-	SnapLen    uint32
-	LinkType   uint32
-	Sync       bool
-	MaxPackets int
+	Name        string
+	Path        string
+	Writer      io.Writer
+	SnapLen     uint32
+	LinkType    uint32
+	HasLinkType bool
+	Sync        bool
+	MaxPackets  int
 }
 
 func validatePCAPConfig(label, defaultName, name, path string, hasCustom bool, customKind, customField string, maxPackets int) error {
@@ -156,7 +160,7 @@ func New(cfg Config) (*Writer, error) {
 	if cfg.SnapLen == 0 {
 		cfg.SnapLen = defaultSnapLen
 	}
-	if cfg.LinkType == 0 {
+	if !cfg.HasLinkType && cfg.LinkType == 0 {
 		cfg.LinkType = LinkTypeRaw
 	}
 

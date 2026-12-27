@@ -345,7 +345,15 @@ func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args s
 		"name", &cfg.Name,
 		"path", &cfg.Path,
 		"snaplen?", optBounded(&cfg.SnapLen, 1, math.MaxUint32),
-		"link_type?", optParse(&cfg.LinkType, unpackPCAPLinkType),
+		"link_type?", optUnpacker(func(v starlark.Value) error {
+			lt, err := unpackPCAPLinkType(v)
+			if err != nil {
+				return err
+			}
+			cfg.LinkType = lt
+			cfg.HasLinkType = true
+			return nil
+		}),
 		"sync?", &cfg.Sync,
 		"max_packets?", optNonNegInt(&cfg.MaxPackets),
 	); err != nil {

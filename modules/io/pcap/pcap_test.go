@@ -76,8 +76,11 @@ func TestParseLinkType(t *testing.T) {
 		{"RAW", LinkTypeRaw, false},
 		{"ethernet", LinkTypeEthernet, false},
 		{"eth", LinkTypeEthernet, false},
+		{"null", LinkTypeNull, false},
+		{"loopback", LinkTypeNull, false},
 		{"101", LinkTypeRaw, false},
 		{"1", LinkTypeEthernet, false},
+		{"0", LinkTypeNull, false},
 		{"unknown", 0, true},
 		{"-1", 0, true},
 	}
@@ -375,6 +378,51 @@ func TestWriterFilePermissionsLinkTypeMismatchAndRawPayloadGuard(t *testing.T) {
 	cancel()
 	if err := w.Write(cctx, nonIP); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestWriterExplicitLinkTypeNull(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := New(Config{
+		Writer:      &buf,
+		LinkType:    LinkTypeNull,
+		HasLinkType: true,
+	})
+	if err != nil {
+		t.Fatalf("New(LinkTypeNull): %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	if w.LinkType() != LinkTypeNull {
+		t.Fatalf("LinkType() = %d; want %d", w.LinkType(), LinkTypeNull)
+	}
+
+	rawIP, err := netutil.SynthesizeRawUDP(
+		netip.MustParseAddrPort("127.0.0.1:1000"),
+		netip.MustParseAddrPort("127.0.0.1:2000"),
+		[]byte("loop"),
+	)
+	if err != nil {
+		t.Fatalf("SynthesizeRawUDP: %v", err)
+	}
+	nullFrame := make([]byte, 4+len(rawIP))
+	binary.LittleEndian.PutUint32(nullFrame[0:4], 2) // AF_INET
+	copy(nullFrame[4:], rawIP)
+
+	pkt := &packet.Packet{
+		Capture: &packet.CaptureMeta{
+			Raw:         nullFrame,
+			LinkType:    LinkTypeNull,
+			HasLinkType: true,
+		},
+	}
+	if err := w.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write LinkTypeNull frame: %v", err)
+	}
+
+	_, lt, recs := parsePcapStream(t, buf.Bytes())
+	if lt != LinkTypeNull || len(recs) != 1 || !bytes.Equal(recs[0].data, nullFrame) {
+		t.Fatalf("parsed LinkTypeNull stream: lt=%d recs=%d", lt, len(recs))
 	}
 }
 
