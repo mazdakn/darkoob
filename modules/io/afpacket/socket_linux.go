@@ -5,6 +5,7 @@ package afpacket
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"syscall"
@@ -23,6 +24,38 @@ var (
 	ethPIP   = htons(unix.ETH_P_IP)
 	ethPIPv6 = htons(unix.ETH_P_IPV6)
 )
+
+const (
+	// Linux cBPF ancillary load offset for ntohs(skb->protocol):
+	// SKF_AD_OFF (-0x1000) + SKF_AD_PROTOCOL (0).
+	bpfAncillaryProtocol uint32 = 0xfffff000
+)
+
+// ipOnlyBPFFilter drops non-IP L2 frames (such as ARP or LLDP) in the kernel
+// before they wake userspace. Using SKF_AD_PROTOCOL works on AF_PACKET
+// SOCK_DGRAM sockets across Ethernet, loopback, TUN, and "any" captures, and
+// returning MaxUint32 avoids truncating packets before MSG_TRUNC reports
+// origLen.
+var ipOnlyBPFFilter = []unix.SockFilter{
+	// A = ntohs(skb->protocol)
+	{Code: unix.BPF_LD | unix.BPF_H | unix.BPF_ABS, K: bpfAncillaryProtocol},
+	// if A == ETH_P_IP -> accept
+	{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, Jf: 0, K: unix.ETH_P_IP},
+	// if A == ETH_P_IPV6 -> accept, else drop
+	{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 0, Jf: 1, K: unix.ETH_P_IPV6},
+	// accept full packet
+	{Code: unix.BPF_RET | unix.BPF_K, K: math.MaxUint32},
+	// drop
+	{Code: unix.BPF_RET | unix.BPF_K, K: 0},
+}
+
+func attachIPFilter(fd int) error {
+	fprog := unix.SockFprog{
+		Len:    uint16(len(ipOnlyBPFFilter)),
+		Filter: &ipOnlyBPFFilter[0],
+	}
+	return unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &fprog)
+}
 
 func htons(v uint16) uint16 {
 	var b [2]byte
@@ -44,27 +77,25 @@ func openSocket(iface string) (packetSource, error) {
 		ifIndex = netIface.Index
 	}
 
-	protoAll := htons(unix.ETH_P_ALL)
-	openProto := int(protoAll)
-	if ifIndex > 0 {
-		// Open with protocol 0 before binding to a specific interface so frames
-		// from other interfaces are not queued prior to unix.Bind.
-		openProto = 0
-	}
-	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, openProto)
+	// Open with protocol 0 so no frames are queued before the kernel BPF
+	// filter is attached and the socket is bound to the target interface.
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open AF_PACKET SOCK_DGRAM: %w", err)
 	}
 
-	if ifIndex > 0 {
-		addr := unix.SockaddrLinklayer{
-			Protocol: protoAll,
-			Ifindex:  ifIndex,
-		}
-		if err := unix.Bind(fd, &addr); err != nil {
-			_ = unix.Close(fd)
-			return nil, fmt.Errorf("bind interface %q (ifindex %d): %w", iface, ifIndex, err)
-		}
+	if err := attachIPFilter(fd); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("attach IP BPF filter: %w", err)
+	}
+
+	addr := unix.SockaddrLinklayer{
+		Protocol: htons(unix.ETH_P_ALL),
+		Ifindex:  ifIndex,
+	}
+	if err := unix.Bind(fd, &addr); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("bind interface %q (ifindex %d): %w", iface, ifIndex, err)
 	}
 
 	file := os.NewFile(uintptr(fd), "afpacket-dgram")
