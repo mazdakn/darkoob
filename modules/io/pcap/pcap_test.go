@@ -426,6 +426,49 @@ func TestWriterExplicitLinkTypeNull(t *testing.T) {
 	}
 }
 
+func TestWriterRejectsSymlinkAndTightensPermissions(t *testing.T) {
+	dir := t.TempDir()
+
+	// Symlink target must never be overwritten.
+	target := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(target, []byte("precious"), 0o600); err != nil {
+		t.Fatalf("WriteFile target: %v", err)
+	}
+	link := filepath.Join(dir, "capture.pcap")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if _, err := New(Config{Path: link}); err == nil {
+		t.Fatal("expected pcap.New to reject symlink output path")
+	}
+	gotTarget, err := os.ReadFile(target)
+	if err != nil || string(gotTarget) != "precious" {
+		t.Fatalf("symlink target modified: got (%q, %v)", gotTarget, err)
+	}
+
+	// Pre-existing regular file with overly permissive mode must be tightened to 0600.
+	pre := filepath.Join(dir, "preexisting.pcap")
+	if err := os.WriteFile(pre, []byte("old"), 0o644); err != nil {
+		t.Fatalf("WriteFile preexisting: %v", err)
+	}
+	if err := os.Chmod(pre, 0o644); err != nil {
+		t.Fatalf("Chmod preexisting: %v", err)
+	}
+	w, err := New(Config{Path: pre})
+	if err != nil {
+		t.Fatalf("New preexisting: %v", err)
+	}
+	_ = w.Close()
+
+	info, err := os.Stat(pre)
+	if err != nil {
+		t.Fatalf("Stat preexisting: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("preexisting file mode = %#o; want 0600", perm)
+	}
+}
+
 func BenchmarkWriterRawCapture(b *testing.B) {
 	w, err := New(Config{Writer: io.Discard, LinkType: LinkTypeRaw})
 	if err != nil {

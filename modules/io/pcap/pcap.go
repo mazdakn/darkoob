@@ -171,7 +171,7 @@ func New(cfg Config) (*Writer, error) {
 	if cfg.Writer != nil {
 		dst = cfg.Writer
 	} else {
-		f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f, err := openOutputFile(cfg.Path)
 		if err != nil {
 			return nil, fmt.Errorf("pcap %q: create %q: %w", cfg.Name, cfg.Path, err)
 		}
