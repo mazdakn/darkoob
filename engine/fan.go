@@ -177,47 +177,7 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt.EOF {
 		return f.WriteControl(ctx, pkt)
 	}
-
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-
-	run := f.active.Load()
-	if run == nil {
-		f.errors.Add(1)
-		return fmt.Errorf("fan-out %q: not started", f.name)
-	}
-
-	f.packetsIn.Add(1)
-
-	// Clone for each branch except the last so parallel goroutines never share
-	// mutable Payload slices or Meta maps while avoiding an extra allocation on
-	// the final branch.
-	last := len(run.chans) - 1
-	for i, ch := range run.chans {
-		if f.backpressure == BackpressureDropNewest {
-			select {
-			case <-run.stopCh:
-				f.dropped.Add(uint64(len(run.chans) - i))
-				return context.Canceled
-			default:
-			}
-			if len(ch) == cap(ch) {
-				f.dropped.Add(1)
-				continue
-			}
-		}
-		outPkt := pkt
-		if i < last {
-			outPkt = pkt.Clone()
-		}
-		if err := f.enqueue(ctx, ch, run.stopCh, outPkt); err != nil {
-			if rem := last - i; rem > 0 {
-				f.dropped.Add(uint64(rem))
-			}
-			return err
-		}
-	}
-	return nil
+	return f.dispatch(ctx, pkt, false)
 }
 
 // WriteControl enqueues a transport control packet (such as pkt.EOF) onto each
@@ -227,58 +187,93 @@ func (f *FanOut) WriteControl(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("fan-out %q: nil packet", f.name)
 	}
+	return f.dispatch(ctx, pkt, true)
+}
 
+func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool) error {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
 	run := f.active.Load()
 	if run == nil {
+		if !control {
+			f.errors.Add(1)
+		}
 		return fmt.Errorf("fan-out %q: not started", f.name)
 	}
 
-	lastControl := -1
-	for i, b := range f.branches {
-		if _, ok := b.(ControlOutput); ok {
-			lastControl = i
+	last := len(run.chans) - 1
+	if control {
+		last = -1
+		for i, b := range f.branches {
+			if _, ok := b.(ControlOutput); ok {
+				last = i
+			}
 		}
-	}
-	if lastControl < 0 {
-		return nil
+		if last < 0 {
+			return nil
+		}
+	} else {
+		f.packetsIn.Add(1)
 	}
 
-	for i := 0; i <= lastControl; i++ {
-		if _, ok := f.branches[i].(ControlOutput); !ok {
-			continue
+	// Clone for each branch except the last so parallel goroutines never share
+	// mutable Payload slices or Meta maps while avoiding an extra allocation on
+	// the final branch.
+	for i := 0; i <= last; i++ {
+		if control {
+			if _, ok := f.branches[i].(ControlOutput); !ok {
+				continue
+			}
 		}
 		ch := run.chans[i]
 		if f.backpressure == BackpressureDropNewest {
 			select {
 			case <-run.stopCh:
+				if !control {
+					f.dropped.Add(uint64(len(run.chans) - i))
+				}
 				return context.Canceled
 			default:
 			}
 			if len(ch) == cap(ch) {
+				if !control {
+					f.dropped.Add(1)
+				}
 				continue
 			}
 		}
 		outPkt := pkt
-		if i < lastControl {
+		if i < last {
 			outPkt = pkt.Clone()
 		}
-		if err := f.enqueueControl(ctx, ch, run.stopCh, outPkt); err != nil {
+		if err := f.enqueue(ctx, ch, run.stopCh, outPkt, !control); err != nil {
+			if !control && last-i > 0 {
+				f.dropped.Add(uint64(last - i))
+			}
 			return err
 		}
 	}
 	return nil
 }
 
-func (f *FanOut) enqueueControl(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet) error {
+func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet, trackStats bool) error {
+	drop := func() {
+		if trackStats {
+			f.dropped.Add(1)
+		}
+	}
 	if f.backpressure == BackpressureDropNewest {
 		select {
 		case <-stopCh:
+			drop()
 			return context.Canceled
 		case ch <- pkt:
+			if trackStats {
+				f.dispatched.Add(1)
+			}
 		default:
+			drop()
 		}
 		return nil
 	}
@@ -289,59 +284,25 @@ func (f *FanOut) enqueueControl(ctx context.Context, ch chan *packet.Packet, sto
 	}
 	select {
 	case <-stopCh:
+		drop()
 		return context.Canceled
 	case <-ctxDone:
+		drop()
 		return ctx.Err()
 	default:
 	}
 
 	select {
 	case ch <- pkt:
-		return nil
-	case <-stopCh:
-		return context.Canceled
-	case <-ctxDone:
-		return ctx.Err()
-	}
-}
-
-func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet) error {
-	if f.backpressure == BackpressureDropNewest {
-		select {
-		case <-stopCh:
-			f.dropped.Add(1)
-			return context.Canceled
-		case ch <- pkt:
+		if trackStats {
 			f.dispatched.Add(1)
-		default:
-			f.dropped.Add(1)
 		}
 		return nil
-	}
-
-	var ctxDone <-chan struct{}
-	if ctx != nil {
-		ctxDone = ctx.Done()
-	}
-	select {
 	case <-stopCh:
-		f.dropped.Add(1)
+		drop()
 		return context.Canceled
 	case <-ctxDone:
-		f.dropped.Add(1)
-		return ctx.Err()
-	default:
-	}
-
-	select {
-	case ch <- pkt:
-		f.dispatched.Add(1)
-		return nil
-	case <-stopCh:
-		f.dropped.Add(1)
-		return context.Canceled
-	case <-ctxDone:
-		f.dropped.Add(1)
+		drop()
 		return ctx.Err()
 	}
 }
