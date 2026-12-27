@@ -299,8 +299,22 @@ func isTransientReadErr(err error) bool {
 		errors.Is(err, syscall.ENETUNREACH)
 }
 
+var udpReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultReadBufferSize)
+		return &b
+	},
+}
+
 func (c *Client) readUpstreamLoop(sess *session.Session[*udpConn]) {
-	buf := make([]byte, c.readBuf)
+	var buf []byte
+	if c.readBuf == defaultReadBufferSize {
+		bp := udpReadBufPool.Get().(*[]byte)
+		defer udpReadBufPool.Put(bp)
+		buf = *bp
+	} else {
+		buf = make([]byte, c.readBuf)
+	}
 	for {
 		n, remoteAddr, err := sess.Value.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {

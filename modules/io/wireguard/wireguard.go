@@ -356,7 +356,7 @@ func (r replyInput) Run(ctx context.Context, emit engine.EmitFunc) error {
 		case <-r.tunnel.vtun.closed:
 			return nil
 		case raw := <-r.tunnel.vtun.inbound:
-			pkt, ok := netutil.DecodeRawIP(raw, uint32(len(raw)), r.tunnel.name, time.Now())
+			pkt, ok := netutil.DecodeRawIPOwned(raw, uint32(len(raw)), r.tunnel.name, time.Now())
 			if !ok {
 				continue
 			}

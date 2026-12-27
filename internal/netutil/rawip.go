@@ -335,13 +335,23 @@ func decodeL4(l3 decodedL3, l4 []byte) decodedL4 {
 // preserving raw bytes and capture metadata in Packet.Capture.
 // Non-IP or malformed packets return (nil, false).
 func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
-	return DecodeRawIPFrame(raw, 0, LinkTypeRaw, origLen, iface, ts)
+	return decodeRawIPFrame(raw, 0, LinkTypeRaw, origLen, iface, ts, true)
+}
+
+// DecodeRawIPOwned is like DecodeRawIP but takes ownership of raw without
+// copying it. Callers must not mutate raw after calling DecodeRawIPOwned.
+func DecodeRawIPOwned(raw []byte, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
+	return decodeRawIPFrame(raw, 0, LinkTypeRaw, origLen, iface, ts, false)
 }
 
 // DecodeRawIPFrame parses an IPv4 or IPv6 packet starting at raw[l3Offset:]
 // while preserving the full link-layer frame in Packet.Capture.Raw with a
 // single copy and sub-slicing Packet.Payload from that same buffer.
 func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
+	return decodeRawIPFrame(raw, l3Offset, linkType, origLen, iface, ts, true)
+}
+
+func decodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface string, ts time.Time, cloneRaw bool) (*packet.Packet, bool) {
 	if l3Offset < 0 || l3Offset >= len(raw) {
 		return nil, false
 	}
@@ -367,18 +377,21 @@ func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface 
 		origLen = uint32(len(raw))
 	}
 
-	// Copy the wire bytes once and sub-slice Payload from it with a capped
-	// capacity so append(pkt.Payload, ...) cannot overwrite raw bytes.
-	rawCopy := bytes.Clone(raw)
+	// Preserve wire bytes (copying when raw is borrowed) and sub-slice Payload
+	// with a capped capacity so append(pkt.Payload, ...) cannot overwrite raw.
+	rawBuf := raw
+	if cloneRaw {
+		rawBuf = bytes.Clone(raw)
+	}
 	var payload []byte
 	if l4.payStart < l4.payEnd {
 		start := l3Offset + l4.payStart
 		end := l3Offset + l4.payEnd
-		payload = rawCopy[start:end:end]
+		payload = rawBuf[start:end:end]
 	}
 
 	capture := packet.CaptureMeta{
-		Raw:         rawCopy,
+		Raw:         rawBuf,
 		Timestamp:   ts,
 		LinkType:    linkType,
 		HasLinkType: true,

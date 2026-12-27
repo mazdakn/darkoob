@@ -258,6 +258,13 @@ const (
 	streamErr
 )
 
+var tcpReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultReadBufferSize)
+		return &b
+	},
+}
+
 func readTCPStream(
 	tc *tcpConn,
 	touch func(),
@@ -266,7 +273,14 @@ func readTCPStream(
 	onChunk func(*packet.Packet) bool,
 	onErr func(error),
 ) streamOutcome {
-	buf := make([]byte, bufSize)
+	var buf []byte
+	if bufSize == defaultReadBufferSize {
+		bp := tcpReadBufPool.Get().(*[]byte)
+		defer tcpReadBufPool.Put(bp)
+		buf = *bp
+	} else {
+		buf = make([]byte, bufSize)
+	}
 	for {
 		n, err := tc.conn.Read(buf)
 		if n > 0 {
