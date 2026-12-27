@@ -119,7 +119,7 @@ Commands:
 - `darkoob run` — run a pipeline from a Starlark configuration script (`-c/--config` or positional path, `--var`, `--metrics-addr`; supports `SIGHUP` config reload)
 - `darkoob validate` — statically validate a Starlark configuration script without opening sockets or files (`-c/--config` or positional path, `--var`)
 - `darkoob graph` — render a Starlark pipeline topology as a Mermaid (`--format mermaid`) or Graphviz DOT (`--format dot`) diagram
-- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `modules/io/wireguard` tunnel (`--socket`)
+- `darkoob wg status [iface]` — query WireGuard UAPI status for a running `modules/io/wireguard` tunnel (`--socket`; redacts `private_key` and `preshared_key` by default, pass `--show-keys` to display raw keys)
 - `darkoob wg genkey` — generate a base64-encoded WireGuard X25519 private/public key pair
 - `darkoob version` — print the build version
 

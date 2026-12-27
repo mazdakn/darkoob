@@ -113,6 +113,75 @@ func TestWGGenkey(t *testing.T) {
 	}
 }
 
+func TestWGStatusRedactsKeysByDefault(t *testing.T) {
+	const (
+		privHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		pskHex  = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+		pubHex  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	rawUAPI := "private_key=" + privHex + "\nlisten_port=51820\npublic_key=" + pubHex + "\npreshared_key=" + pskHex + "\nerrno=0\n\n"
+
+	redacted := redactUAPIStatus(rawUAPI)
+	if strings.Contains(redacted, privHex) || strings.Contains(redacted, pskHex) {
+		t.Fatalf("redactUAPIStatus leaked secret keys: %q", redacted)
+	}
+	if !strings.Contains(redacted, "private_key=[REDACTED]\n") ||
+		!strings.Contains(redacted, "preshared_key=[REDACTED]\n") ||
+		!strings.Contains(redacted, "public_key="+pubHex+"\n") ||
+		!strings.Contains(redacted, "listen_port=51820\n") {
+		t.Fatalf("unexpected redacted output: %q", redacted)
+	}
+
+	sockPath := filepath.Join(t.TempDir(), "wg0.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Skipf("unix socket listen unavailable: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 64)
+				_, _ = conn.Read(buf)
+				_, _ = io.WriteString(conn, rawUAPI)
+			}(c)
+		}
+	}()
+
+	// Default invocation must redact private_key and preshared_key.
+	var defaultOut bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&defaultOut)
+	cmd.SetArgs([]string{"wg", "status", "--socket", sockPath})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("wg status default: %v", err)
+	}
+	if strings.Contains(defaultOut.String(), privHex) || strings.Contains(defaultOut.String(), pskHex) {
+		t.Fatalf("wg status leaked keys by default: %q", defaultOut.String())
+	}
+	if !strings.Contains(defaultOut.String(), "private_key=[REDACTED]") || !strings.Contains(defaultOut.String(), "preshared_key=[REDACTED]") {
+		t.Fatalf("expected redacted placeholders, got: %q", defaultOut.String())
+	}
+
+	// Explicit --show-keys prints raw secret keys.
+	var rawOut bytes.Buffer
+	cmdRaw := newRootCmd()
+	cmdRaw.SetOut(&rawOut)
+	cmdRaw.SetArgs([]string{"wg", "status", "--socket", sockPath, "--show-keys"})
+	if err := cmdRaw.Execute(); err != nil {
+		t.Fatalf("wg status --show-keys: %v", err)
+	}
+	if !strings.Contains(rawOut.String(), "private_key="+privHex) || !strings.Contains(rawOut.String(), "preshared_key="+pskHex) {
+		t.Fatalf("expected raw keys with --show-keys, got: %q", rawOut.String())
+	}
+}
+
 func TestCLIArgValidationConsistency(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "p.star")
