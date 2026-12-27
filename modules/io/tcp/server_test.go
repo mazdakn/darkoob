@@ -3,6 +3,7 @@ package tcp_test
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"testing"
 	"time"
@@ -229,10 +230,12 @@ func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
 		}
 	}()
 
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv, err := tcp.NewServer(tcp.ServerConfig{
 		Name:        "edge",
 		ListenAddr:  "127.0.0.1:0",
 		IdleTimeout: 30 * time.Second,
+		Logger:      quiet,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -242,6 +245,7 @@ func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
 		RemoteAddr:     ln.Addr().String(),
 		Bidirectional:  true,
 		SessionTimeout: 30 * time.Second,
+		Logger:         quiet,
 	})
 	if err != nil {
 		_ = srv.Close()
@@ -251,7 +255,7 @@ func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
 	fwd, _ := engine.NewChain(engine.ChainConfig{Name: "forward", Output: cli})
 	rev, _ := engine.NewChain(engine.ChainConfig{Name: "reverse", Output: srv.ReplyOutput()})
 
-	eng := engine.New(engine.Config{})
+	eng := engine.New(engine.Config{Logger: quiet})
 	_ = eng.AddChain(fwd)
 	_ = eng.AddChain(rev)
 	_ = eng.Bind("forward", srv)

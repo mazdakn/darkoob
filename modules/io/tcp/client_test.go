@@ -788,12 +788,15 @@ func TestBidirectionalClientWriteErrorEmitsReplyEOF(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 
-	// Accept once and immediately reset the connection with SO_LINGER=0.
+	// Accept once, wait for the first byte so the client session is established,
+	// and immediately reset the connection with SO_LINGER=0.
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		var one [1]byte
+		_, _ = c.Read(one[:])
 		if tc, ok := c.(*net.TCPConn); ok {
 			_ = tc.SetLinger(0)
 		}
@@ -825,8 +828,10 @@ func TestBidirectionalClientWriteErrorEmitsReplyEOF(t *testing.T) {
 	}()
 
 	clientSrc := netip.MustParseAddrPort("10.0.0.1:44444")
-	// First write dials the upstream (which immediately resets it).
-	_ = cli.Write(ctx, &packet.Packet{Src: clientSrc, Proto: proto.TCP, Payload: []byte("a")})
+	// First write dials the upstream and sends the trigger byte before reset.
+	if err := cli.Write(ctx, &packet.Packet{Src: clientSrc, Proto: proto.TCP, Payload: []byte("a")}); err != nil {
+		t.Fatalf("initial Write: %v", err)
+	}
 	// Retry writes briefly to exercise either read-side or write-side reset detection.
 	for range 5 {
 		if err := cli.Write(ctx, &packet.Packet{Src: clientSrc, Proto: proto.TCP, Payload: []byte("b")}); err != nil {

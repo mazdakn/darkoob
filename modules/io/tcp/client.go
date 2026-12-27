@@ -51,13 +51,13 @@ func (c ClientConfig) Validate() error {
 const (
 	tcpReadClosed uint32 = 1 << iota
 	tcpWriteClosed
-	tcpEOFEmitted
 )
 
 type tcpConn struct {
 	conn    *net.TCPConn
 	writeMu sync.Mutex
 	closed  atomic.Uint32
+	eofOnce sync.Once
 }
 
 func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
@@ -86,11 +86,6 @@ func (tc *tcpConn) closeWrite() (bothClosed bool, err error) {
 // reports whether both read and write halves are now closed.
 func (tc *tcpConn) markReadClosed() bool {
 	return tc.closed.Or(tcpReadClosed)&tcpWriteClosed != 0
-}
-
-// markEOFEmitted atomically claims one-time EOF emission for the connection.
-func (tc *tcpConn) markEOFEmitted() bool {
-	return tc.closed.Or(tcpEOFEmitted)&tcpEOFEmitted == 0
 }
 
 func closeTCPConn(tc *tcpConn) {
@@ -331,14 +326,13 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) emitReplyEOF(sess *session.Session[*tcpConn]) {
-	if !sess.Value.markEOFEmitted() {
-		return
-	}
-	c.sessions.EmitReply(sess, &packet.Packet{
-		Src:   sess.Target,
-		Dst:   sess.Key,
-		Proto: proto.TCP,
-		EOF:   true,
+	sess.Value.eofOnce.Do(func() {
+		c.sessions.EmitReply(sess, &packet.Packet{
+			Src:   sess.Target,
+			Dst:   sess.Key,
+			Proto: proto.TCP,
+			EOF:   true,
+		})
 	})
 }
 
