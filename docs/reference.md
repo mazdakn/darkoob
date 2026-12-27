@@ -274,7 +274,7 @@ All criteria on a `rule(...)` (and `route(...)`) are ANDed; multiple values in a
 
 ### `modules/transform/inspect`
 
-Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Operates per packet/chunk without TCP stream reassembly, so protocols whose opening handshake/header is split across multiple TCP segments may not be classified on the first chunk. Example: [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
+Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Operates as a passive per-packet/chunk DPI classifier without TCP stream reassembly or protocol termination—splitting a TLS ClientHello/HTTP request across TCP segments or sending >64 headers / >8 KiB before `Host` (or port suffixes / duplicate `Host` headers) can evade classification, so use it for routing and observability rather than as a strict adversarial L7 firewall. Example: [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -300,7 +300,7 @@ Swaps `pkt.Src` ↔ `pkt.Dst` and `pkt.IngressIface` ↔ `pkt.EgressIface` in pl
 
 ### `starlark` (`transform.starlark`)
 
-Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (and its `*flow.Flow` when tracked). Example: [`samples/flow_hooks_rewrite.star`](../samples/flow_hooks_rewrite.star).
+Runs a pre-compiled, sandboxed Starlark function against each `*packet.Packet` (and its `*flow.Flow` when tracked). Execution step budgets, `load()` path confinement (`os.Root`), disabled `while`/recursion, and capped byte builtins bound CPU and I/O, but `go.starlark.net` does not cap heap allocations on repetition expressions (e.g. `"a" * N`), so Starlark scripts should be operator-authored rather than untrusted multi-tenant code. Example: [`samples/flow_hooks_rewrite.star`](../samples/flow_hooks_rewrite.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
