@@ -399,6 +399,16 @@ func TestRuleByteCounter(t *testing.T) {
 	if got := rule.ByteCount(); got != 148 {
 		t.Errorf("rule.ByteCount() = %d; want 148", got)
 	}
+
+	// Packets with unset Size fall back to len(Payload).
+	pktNoSize := makePkt(proto.UDP, "10.10.10.1:55555", "1.1.1.1:53")
+	pktNoSize.Payload = []byte("hello")
+	if !rule.Match(pktNoSize) {
+		t.Error("expected match for pktNoSize")
+	}
+	if got := rule.ByteCount(); got != 153 {
+		t.Errorf("rule.ByteCount() = %d; want 153", got)
+	}
 }
 
 func TestRuleAccessors(t *testing.T) {

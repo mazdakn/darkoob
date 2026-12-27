@@ -335,9 +335,13 @@ func (r *Rule) match(pkt *packet.Packet) bool {
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
 		return false
 	}
-	// All conditions passed - increment packet and byte counters
+	// All conditions passed - increment packet and byte counters.
+	byteCount := uint64(pkt.Size)
+	if byteCount == 0 {
+		byteCount = uint64(len(pkt.Payload))
+	}
 	r.packetCount.Add(1)
-	r.byteCount.Add(uint64(pkt.Size))
+	r.byteCount.Add(byteCount)
 	return true
 }
 
