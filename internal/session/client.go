@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/mazdakn/darkoob/internal/netutil"
@@ -113,4 +114,34 @@ func ClientStatus(msg string, remoteAddr netip.AddrPort, bidirectional bool) (st
 		slog.String("remote", remote),
 		slog.Bool("bidirectional", bidirectional),
 	}
+}
+
+// BufferPool pools fixed-size byte slices for session read loops, falling back
+// to a direct allocation when a caller requests a non-default size.
+type BufferPool struct {
+	size int
+	pool sync.Pool
+}
+
+// NewBufferPool constructs a BufferPool for slices of size bytes.
+func NewBufferPool(size int) *BufferPool {
+	return &BufferPool{
+		size: size,
+		pool: sync.Pool{
+			New: func() any {
+				b := make([]byte, size)
+				return &b
+			},
+		},
+	}
+}
+
+// Get returns a byte slice of length size and a release function that returns
+// it to the pool when it matches the pool's fixed size.
+func (p *BufferPool) Get(size int) (buf []byte, release func()) {
+	if size != p.size {
+		return make([]byte, size), func() {}
+	}
+	bp := p.pool.Get().(*[]byte)
+	return *bp, func() { p.pool.Put(bp) }
 }
