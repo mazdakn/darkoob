@@ -17,6 +17,11 @@ type Packet struct {
 
 	Proto proto.Proto
 
+	// Payload holds the packet's L4 payload bytes (or raw frame bytes for
+	// non-IP captures). For decoded L3 packets, Payload may sub-slice
+	// Capture.Raw; treat its backing array as read-only and use SetPayload or
+	// SetPayloadOwned when modifying payload contents so stale raw capture
+	// bytes are invalidated.
 	Payload []byte
 	// Size is the packet's full on-the-wire size, including headers. Unlike
 	// len(Payload), it reflects the true packet size even when Payload holds

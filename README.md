@@ -7,7 +7,7 @@
 - **Input I/O** (`engine.Input`): produces `*packet.Packet` values (`modules/io/udp` server, `modules/io/tcp` server, `modules/io/afpacket`, `modules/io/tun`, `modules/io/wireguard`, `modules/io/pcap` reader, `modules/io/udp` & `modules/io/tcp` client reply ports).
 - **Transformers** (`engine.Transformer`): inspects, filters, or mutates packets synchronously inside a `Chain` (`modules/transform/filter`, `modules/transform/inspect`, `modules/transform/echo`, `starlark`).
 - **Output I/O** (`engine.Output`): consumes packets at the end of a `Chain` or `FanOut` branch (`modules/io/udp` client, `modules/io/tcp` client, `modules/io/udp` & `modules/io/tcp` server reply ports, `modules/io/pcap`, `modules/io/tun` reply port, `modules/io/wireguard`).
-- **Chain** (`engine.Chain`): evaluates transformers strictly sequentially in a single goroutine and forwards surviving packets to a terminal `Output`.
+- **Chain** (`engine.Chain`): evaluates transformers strictly sequentially on the caller's goroutine and forwards surviving packets to a terminal `Output` (multi-goroutine inputs such as `io.tcp_server` or multi-worker `io.udp_server` invoke it concurrently unless `fan_in` is enabled).
 - **FanOut / Router / FanIn** (`engine.FanOut`, `engine.Router`, `engine.Engine.Bind`): broadcasts cloned packets across goroutines/channels (`FanOut`), synchronously routes packets to a single branch (`Router`), or multiplexes multiple inputs into a chain (`Bind`).
 - **Engine** (`engine.Engine`): encapsulates chains, input bindings, goroutine supervision, graceful shutdown, and atomic statistics.
 

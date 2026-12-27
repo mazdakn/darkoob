@@ -34,11 +34,11 @@ Global engine and observability settings.
 | --- | --- | --- | --- |
 | `default_buffer_size` | `int` | `256` | Default channel buffer size for `fanout` / `fan_in` |
 | `log_level` | `string` | `"info"` | `debug`, `info`, `warn`, or `error` |
-| `metrics_addr` | `string` | `""` | HTTP listen address serving `/metrics`, `/debug/flows`, and `/healthz` |
+| `metrics_addr` | `string` | `""` | HTTP listen address serving `/metrics`, `/debug/flows`, and `/healthz` (unauthenticated; bind to loopback such as `127.0.0.1:9100` when flow metadata is sensitive) |
 
 ### `flows(...)`
 
-Enables and configures the pipeline's dual-tuple flow/session table (all keyword arguments).
+Enables and configures the pipeline's dual-tuple flow/session table (all keyword arguments). Repeated `flows(...)` calls merge into the active flow configuration (preserving omitted arguments); `flows(enabled = False)` disables flow tracking.
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -57,7 +57,7 @@ Each hook entry accepts either an inline code string or a dict `{"code": ..., "f
 
 ### `chain(name, ...)`
 
-Evaluates transforms strictly sequentially on a single goroutine and writes surviving packets to `output`. Chains are themselves valid `output` endpoints (for composition or `fanout` branches).
+Evaluates transforms strictly sequentially on the input's goroutine and writes surviving packets to `output`. Multi-goroutine inputs (`io.tcp_server`, multi-worker `io.udp_server`) invoke the chain concurrently unless `fan_in = True` (all built-in transforms are safe for concurrent use). Chains are themselves valid `output` endpoints (for composition or `fanout` branches).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -112,7 +112,7 @@ Bidirectional I/O modules expose their reply endpoint via `.reply` (`edge.reply`
 ### `modules/io/udp`
 
 - **`io.udp_server(name, ...)`** — `Input` with output port `.reply` (`edge.reply`). Supports multi-worker `SO_REUSEPORT` on Unix.
-- **`io.udp_client(name, ...)`** — `Output`; with `bidirectional = True`, tracks per-client upstream sockets, drops spoofed sources (unless `use_packet_dst = True`), binds flow reply tuples, and exposes input port `.reply` (`up.reply`).
+- **`io.udp_client(name, ...)`** — `Output`; with `bidirectional = True`, tracks per-client upstream sockets, drops spoofed sources (unless `use_packet_dst = True`), binds flow reply tuples, exposes `darkoob_udp_client_sessions_active`, and provides input port `.reply` (`up.reply`).
 
 Example: [`samples/udp_proxy_tap.star`](../samples/udp_proxy_tap.star).
 
@@ -140,8 +140,8 @@ Example: [`samples/udp_proxy_tap.star`](../samples/udp_proxy_tap.star).
 
 ### `modules/io/tcp`
 
-- **`io.tcp_server(name, ...)`** — `Input` emitting stream chunks as packets, with output port `.reply` writing back over each client's TCP connection.
-- **`io.tcp_client(name, ...)`** — `Output`; with `bidirectional = True`, maintains per-client upstream TCP connections, binds flow reply tuples, and exposes input port `.reply`.
+- **`io.tcp_server(name, ...)`** — `Input` emitting TCP stream chunks as packets (without L7 stream reassembly), propagating EOF/half-closes, exposing `darkoob_tcp_server_connections_active`, and providing output port `.reply` writing back over each client's TCP connection.
+- **`io.tcp_client(name, ...)`** — `Output`; with `bidirectional = True`, maintains per-client upstream TCP connections, propagates EOF/half-closes, binds flow reply tuples, exposes `darkoob_tcp_client_sessions_active`, and provides input port `.reply`.
 
 Example: [`samples/tcp_proxy_filter.star`](../samples/tcp_proxy_filter.star).
 
@@ -194,7 +194,7 @@ Linux-only L3 TUN `Input` with output port `.reply` requiring `CAP_NET_ADMIN` an
 
 ### `modules/io/wireguard`
 
-Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` and an in-memory virtual TUN, with input port `.reply` for decrypted inbound packets (requires no kernel WireGuard, `/dev/net/tun`, or `CAP_NET_ADMIN`). Keys accept 32-byte base64 or 64-char hex. Example: [`samples/wireguard_firewall.star`](../samples/wireguard_firewall.star).
+Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` and an in-memory virtual TUN, with input port `.reply` for decrypted inbound packets and `darkoob_wireguard_dropped_replies_total` metrics (requires no kernel WireGuard, `/dev/net/tun`, or `CAP_NET_ADMIN`). Keys accept 32-byte base64 or 64-char hex. Example: [`samples/wireguard_firewall.star`](../samples/wireguard_firewall.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -211,7 +211,7 @@ Pure-Go (`CGO_ENABLED=0`) userspace WireGuard `Output` backed by `wireguard-go` 
 
 ### `modules/io/pcap`
 
-Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `Packet.Capture.Raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"`. `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`samples/pcap_replay_filter.star`](../samples/pcap_replay_filter.star).
+Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Input`) with no `libpcap` or CGO. `io.pcap` writes `Packet.Capture.Raw` verbatim when present and synthesizes Raw IPv4/IPv6 + UDP frames when tapping L4 UDP packets under `link_type = "raw"` (TCP and ICMP packets without intact raw IP bytes are not synthesized). `io.pcap_reader` decodes Raw IP, Ethernet (+ 802.1Q VLAN), Linux SLL, and BSD loopback captures and exits cleanly at EOF. Example: [`samples/pcap_replay_filter.star`](../samples/pcap_replay_filter.star).
 
 **`io.pcap`**
 
@@ -220,7 +220,7 @@ Pure-Go `.pcap` writer (`io.pcap`, `Output`) and reader (`io.pcap_reader`, `Inpu
 | `name` | `string` (required) | — | Module name |
 | `path` | `string` (required) | — | Output `.pcap` file path |
 | `snaplen` | `int` | `65535` | Maximum bytes recorded per packet |
-| `link_type` | `string` or `int` | `"raw"` (`101`) | `"raw"` (`101`), `"ethernet"`/`"eth"` (`1`), or DLT number |
+| `link_type` | `string` or `int` | `"raw"` (`101`) | `"raw"` (`101`), `"ethernet"`/`"eth"` (`1`), `"null"`/`"loopback"` (`0`), or DLT number |
 | `sync` | `bool` | `False` | Fsync header and every written record |
 | `max_packets` | `int` | `0` | Cap total recorded packets (`0` = unlimited) |
 
@@ -274,7 +274,7 @@ All criteria on a `rule(...)` (and `route(...)`) are ANDed; multiple values in a
 
 ### `modules/transform/inspect`
 
-Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Example: [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
+Pure-Go L7 traffic inspector tagging `pkt.Meta` (and optionally `pkt.Flow`) and exposing `darkoob_inspect_packets_total{inspect,proto}`. Operates per packet/chunk without TCP stream reassembly, so protocols whose opening handshake/header is split across multiple TCP segments may not be classified on the first chunk. Example: [`samples/tls_sni_router.star`](../samples/tls_sni_router.star).
 
 | Argument | Type | Default | Description |
 | --- | --- | --- | --- |

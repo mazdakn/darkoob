@@ -2,7 +2,7 @@
 // module for darkoob. Captured IPv4/IPv6 packets are decoded into darkoob
 // Packets so existing transformers (such as modules/transform/filter) work out
 // of the box, while preserving raw wire bytes and capture metadata in
-// Packet.Meta for downstream sinks like modules/io/pcap.
+// Packet.Capture for downstream sinks like modules/io/pcap.
 package afpacket
 
 import (
