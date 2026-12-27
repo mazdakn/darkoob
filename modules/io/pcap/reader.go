@@ -51,6 +51,10 @@ func (c ReaderConfig) Validate() error {
 	return validatePCAPConfig("pcap reader", "pcap-reader", c.Name, c.Path, c.Reader != nil, "reader", "Reader", c.MaxPackets)
 }
 
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
 // Reader is a pure-Go libpcap (.pcap) engine.Input that decodes classic
 // microsecond and nanosecond .pcap streams (little- or big-endian) into
 // darkoob Packets for offline replay and pipeline testing.
@@ -66,6 +70,7 @@ type Reader struct {
 	logger     *slog.Logger
 
 	r         *bufio.Reader
+	deadliner readDeadliner
 	ownedFile *os.File
 	closeOnce sync.Once
 }
@@ -125,6 +130,8 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 	snapLen := order.Uint32(hdr[16:20])
 	linkType := order.Uint32(hdr[20:24])
 
+	dl, _ := src.(readDeadliner)
+
 	ok = true
 	return &Reader{
 		name:       cfg.Name,
@@ -137,6 +144,7 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 		realtime:   cfg.Realtime,
 		logger:     cfg.Logger,
 		r:          br,
+		deadliner:  dl,
 		ownedFile:  ownedFile,
 	}, nil
 }
@@ -183,6 +191,14 @@ func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 		return fmt.Errorf("pcap reader %q: emit function must not be nil", r.name)
 	}
 
+	if r.deadliner != nil {
+		stopWake := netutil.WakeOnCancel(ctx,
+			func() { _ = r.deadliner.SetReadDeadline(time.Time{}) },
+			func() { _ = r.deadliner.SetReadDeadline(time.Now()) },
+		)
+		defer stopWake()
+	}
+
 	var (
 		recHdr  [packetHeaderSize]byte
 		buf     []byte
@@ -196,7 +212,7 @@ func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 			return nil
 		}
 
-		if _, err := io.ReadFull(r.r, recHdr[:]); err != nil {
+		if err := r.readFull(ctx, recHdr[:]); err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
@@ -217,7 +233,7 @@ func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 		} else {
 			buf = buf[:inclLen]
 		}
-		if _, err := io.ReadFull(r.r, buf); err != nil {
+		if err := r.readFull(ctx, buf); err != nil {
 			if ctx.Err() != nil || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
@@ -361,8 +377,40 @@ func (r *Reader) Close() error {
 	var closeErr error
 	r.closeOnce.Do(func() {
 		if r.ownedFile != nil {
+			_ = r.ownedFile.SetReadDeadline(time.Now())
 			closeErr = r.ownedFile.Close()
 		}
 	})
 	return closeErr
+}
+
+func (r *Reader) readFull(ctx context.Context, dst []byte) error {
+	off := 0
+	for off < len(dst) {
+		n, err := r.r.Read(dst[off:])
+		off += n
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isReadTimeout(err) && r.deadliner != nil {
+			_ = r.deadliner.SetReadDeadline(time.Time{})
+			continue
+		}
+		if errors.Is(err, io.EOF) && off > 0 {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
+}
+
+func isReadTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }

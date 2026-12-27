@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -264,5 +265,65 @@ func TestReaderMaxPacketsRealtimeAndErrors(t *testing.T) {
 	// Nil emit returns an error.
 	if err := rCap.Run(context.Background(), nil); err == nil {
 		t.Fatal("expected error for nil emit")
+	}
+}
+
+func TestReaderUnblocksBlockingStreamOnCancel(t *testing.T) {
+	rawIP, err := netutil.SynthesizeRawUDP(
+		netip.MustParseAddrPort("10.0.0.1:1000"),
+		netip.MustParseAddrPort("10.0.0.2:2000"),
+		[]byte("streamed"),
+	)
+	if err != nil {
+		t.Fatalf("SynthesizeRawUDP: %v", err)
+	}
+	streamBytes := buildCustomPcap(t, binary.LittleEndian, pcapMagicMicrosec, LinkTypeRaw,
+		[][]byte{rawIP}, []time.Time{time.Unix(1700000000, 0)}, false)
+
+	// net.Pipe blocks reads indefinitely without EOF and supports SetReadDeadline.
+	rdConn, wrConn := net.Pipe()
+	defer func() { _ = rdConn.Close() }()
+	defer func() { _ = wrConn.Close() }()
+
+	go func() {
+		_, _ = wrConn.Write(streamBytes)
+	}()
+
+	r, err := NewReader(ReaderConfig{Name: "pipe-reader", Reader: rdConn})
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotPkt := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			gotPkt <- string(pkt.Payload)
+			return nil
+		})
+	}()
+
+	select {
+	case payload := <-gotPkt:
+		if payload != "streamed" {
+			t.Fatalf("payload = %q; want streamed", payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for streamed packet")
+	}
+
+	// Reader is now blocked waiting for the next packet header; canceling ctx
+	// must wake SetReadDeadline and return cleanly without closing wrConn.
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Reader.Run returned error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reader.Run hung after ctx cancellation on blocking stream")
 	}
 }
