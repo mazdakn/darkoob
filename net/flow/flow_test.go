@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -262,11 +263,19 @@ func TestTableMaxFlowsAndTimeouts(t *testing.T) {
 		t.Fatalf("track f2: %v", err)
 	}
 	// Third flow hits maxFlows.
-	if _, _, _, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:1003", "10.0.0.2:53"), 10, nil); err == nil {
-		t.Fatal("expected max flows error")
+	if _, _, _, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:1003", "10.0.0.2:53"), 10, nil); !errors.Is(err, flow.ErrMaxFlows) {
+		t.Fatalf("expected ErrMaxFlows, got %v", err)
 	}
 	if tbl.Stats().Rejected != 1 {
 		t.Fatalf("Rejected = %d; want 1", tbl.Stats().Rejected)
+	}
+
+	// Fast-path rejection when full must not allocate.
+	fullTup := mustTuple(proto.UDP, "10.0.0.1:1004", "10.0.0.2:53")
+	if allocs := testing.AllocsPerRun(50, func() {
+		_, _, _, _ = tbl.Track(ctx, fullTup, 10, nil)
+	}); allocs != 0 {
+		t.Fatalf("full-table Track allocs = %v; want 0", allocs)
 	}
 
 	// Marking f1 as Closing gives it the shorter closing timeout.

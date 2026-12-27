@@ -366,9 +366,13 @@ func (f *Flow) Meta() map[string]any {
 
 func (f *Flow) updateLastSeen(now time.Time) {
 	off := int64(now.Sub(f.createdAt))
+	var step int64
+	if f.owner != nil {
+		step = f.owner.lastSeenStep
+	}
 	for {
 		cur := f.lastSeenOff.Load()
-		if off <= cur {
+		if off <= cur || (step > 0 && off-cur < step) {
 			return
 		}
 		if f.lastSeenOff.CompareAndSwap(cur, off) {

@@ -3,6 +3,7 @@ package flow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"io"
@@ -29,8 +30,9 @@ const (
 	defaultICMPTimeout    = 30 * time.Second
 	defaultClosingTimeout = 15 * time.Second
 
-	minReapInterval = 50 * time.Millisecond
-	maxReapInterval = 10 * time.Second
+	minReapInterval     = 50 * time.Millisecond
+	maxReapInterval     = 10 * time.Second
+	maxLastSeenCoalesce = time.Millisecond
 )
 
 // CreateEvent carries attributes of the first packet of a prospective flow
@@ -178,10 +180,16 @@ func (t *Table) tupleShard(tup Tuple) uint64 {
 	return maphash.Comparable(t.hashSeed, tup) & (flowShardCount - 1)
 }
 
+// ErrMaxFlows is returned by Table.Track when the active flow table is at
+// MaxFlows capacity.
+var ErrMaxFlows = errors.New("max flows limit reached")
+
 // Table is a concurrent, sharded dual-tuple flow/session table.
 type Table struct {
-	cfg      TableConfig
-	hashSeed maphash.Seed
+	cfg          TableConfig
+	hashSeed     maphash.Seed
+	lastSeenStep int64
+	maxFlowsErr  error
 
 	shards [flowShardCount]flowShard
 
@@ -226,8 +234,8 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	minTO := min(cfg.DefaultTimeout, cfg.UDPTimeout, cfg.TCPTimeout, cfg.ICMPTimeout, cfg.ClosingTimeout)
 	if cfg.ReapInterval == 0 {
-		minTO := min(cfg.DefaultTimeout, cfg.UDPTimeout, cfg.TCPTimeout, cfg.ICMPTimeout, cfg.ClosingTimeout)
 		cfg.ReapInterval = min(max(minTO/2, minReapInterval), maxReapInterval)
 	}
 	cfg.OnCreate = slices.Clone(cfg.OnCreate)
@@ -235,9 +243,11 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	cfg.OnExpire = slices.Clone(cfg.OnExpire)
 
 	tbl := &Table{
-		cfg:      cfg,
-		hashSeed: maphash.MakeSeed(),
-		creating: make(map[Tuple]*pendingFlow),
+		cfg:          cfg,
+		hashSeed:     maphash.MakeSeed(),
+		lastSeenStep: int64(min(minTO/4, maxLastSeenCoalesce)),
+		maxFlowsErr:  fmt.Errorf("flow table %q: %w (%d)", cfg.Name, ErrMaxFlows, cfg.MaxFlows),
+		creating:     make(map[Tuple]*pendingFlow),
 	}
 	for i := range tbl.shards {
 		tbl.shards[i].entries = make(map[Tuple]tupleEntry)
@@ -333,7 +343,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 func (t *Table) rejectIfFull() error {
 	if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
 		t.rejected.Add(1)
-		return fmt.Errorf("flow table %q: max flows limit (%d) reached", t.cfg.Name, t.cfg.MaxFlows)
+		return t.maxFlowsErr
 	}
 	return nil
 }
@@ -348,7 +358,7 @@ func (t *Table) tryReserveFlow() error {
 		cur := t.active.Load()
 		if cur >= maxF {
 			t.rejected.Add(1)
-			return fmt.Errorf("flow table %q: max flows limit (%d) reached", t.cfg.Name, t.cfg.MaxFlows)
+			return t.maxFlowsErr
 		}
 		if t.active.CompareAndSwap(cur, cur+1) {
 			return nil
@@ -376,6 +386,9 @@ func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes in
 
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
+		if err := t.rejectIfFull(); err != nil {
+			return nil, DirForward, false, err
+		}
 		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
 	}
 
@@ -534,7 +547,7 @@ func (t *Table) Remove(ctx context.Context, f *Flow) {
 	if t == nil || f == nil {
 		return
 	}
-	t.expireFlow(ctx, f, time.Now())
+	t.expireFlowIfIdle(ctx, f, time.Now(), false)
 }
 
 func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
@@ -683,10 +696,6 @@ func (t *Table) Close() error {
 		t.expireFlowsBatch(context.Background(), t.collectFlows(nil), time.Now(), false)
 	})
 	return nil
-}
-
-func (t *Table) expireFlow(ctx context.Context, f *Flow, now time.Time) {
-	t.expireFlowIfIdle(ctx, f, now, false)
 }
 
 func (t *Table) claimFlowClose(f *Flow, now time.Time, checkIdle bool) (State, bool) {
