@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -174,14 +175,14 @@ type flowShard struct {
 	_       [64]byte // prevent false sharing between adjacent shard mutexes
 }
 
-func tupleShard(t Tuple) uint64 {
-	var h uint64 = 14695981039346656037
+func (t *Table) tupleShard(tup Tuple) uint64 {
+	h := uint64(14695981039346656037) ^ t.hashSeed
 	mix := func(v uint64) {
 		h ^= v
 		h *= 1099511628211
 	}
-	mix(uint64(t.Proto) | uint64(t.Src.Port())<<8 | uint64(t.Dst.Port())<<24)
-	if s := t.Src.Addr(); s.Is4() {
+	mix(uint64(tup.Proto) | uint64(tup.Src.Port())<<8 | uint64(tup.Dst.Port())<<24)
+	if s := tup.Src.Addr(); s.Is4() {
 		b := s.As4()
 		mix(uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24)
 	} else {
@@ -189,7 +190,7 @@ func tupleShard(t Tuple) uint64 {
 		mix(binary.LittleEndian.Uint64(b[0:8]))
 		mix(binary.LittleEndian.Uint64(b[8:16]))
 	}
-	if d := t.Dst.Addr(); d.Is4() {
+	if d := tup.Dst.Addr(); d.Is4() {
 		b := d.As4()
 		mix(uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24)
 	} else {
@@ -202,7 +203,8 @@ func tupleShard(t Tuple) uint64 {
 
 // Table is a concurrent, sharded dual-tuple flow/session table.
 type Table struct {
-	cfg TableConfig
+	cfg      TableConfig
+	hashSeed uint64
 
 	shards [flowShardCount]flowShard
 
@@ -257,6 +259,7 @@ func NewTable(cfg TableConfig) (*Table, error) {
 
 	tbl := &Table{
 		cfg:      cfg,
+		hashSeed: rand.Uint64(),
 		creating: make(map[Tuple]*pendingFlow),
 	}
 	for i := range tbl.shards {
@@ -291,7 +294,7 @@ func (t *Table) timeoutForState(f *Flow, st State) time.Duration {
 }
 
 func (t *Table) lookupShard(norm Tuple) (tupleEntry, bool) {
-	sh := &t.shards[tupleShard(norm)]
+	sh := &t.shards[t.tupleShard(norm)]
 	sh.mu.RLock()
 	entry, ok := sh.entries[norm]
 	sh.mu.RUnlock()
@@ -476,12 +479,12 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 }
 
 func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
-	idx1 := tupleShard(norm)
+	idx1 := t.tupleShard(norm)
 	reply := norm.Reverse()
 	hasReply := reply != norm
 	idx2 := idx1
 	if hasReply {
-		idx2 = tupleShard(reply)
+		idx2 = t.tupleShard(reply)
 	}
 
 	if idx1 == idx2 {
@@ -532,7 +535,7 @@ func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
 		return
 	}
 	norm := reply.Normalize()
-	sh := &t.shards[tupleShard(norm)]
+	sh := &t.shards[t.tupleShard(norm)]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 
@@ -771,7 +774,7 @@ func (t *Table) expireFlowsBatch(ctx context.Context, flows []*Flow, now time.Ti
 		}
 		reaped++
 		for _, tup := range f.allTuples() {
-			idx := tupleShard(tup)
+			idx := t.tupleShard(tup)
 			byShard[idx] = append(byShard[idx], tupleDelete{tup: tup, flow: f})
 		}
 		if hasHooks {
@@ -795,7 +798,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 
 	var byShard [flowShardCount][]tupleDelete
 	for _, tup := range f.allTuples() {
-		idx := tupleShard(tup)
+		idx := t.tupleShard(tup)
 		byShard[idx] = append(byShard[idx], tupleDelete{tup: tup, flow: f})
 	}
 	t.deleteTuplesByShard(&byShard)

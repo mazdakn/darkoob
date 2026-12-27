@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"runtime"
@@ -91,13 +92,14 @@ type Table[T any] struct {
 	reaperStarted bool
 
 	replyShards []chan *packet.Packet
+	hashSeed    uint64
 	done        chan struct{}
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
 }
 
-func addrPortHash(ap netip.AddrPort) uint64 {
-	var h uint64 = 14695981039346656037
+func addrPortHash(seed uint64, ap netip.AddrPort) uint64 {
+	h := uint64(14695981039346656037) ^ seed
 	if a := ap.Addr(); a.Is4() {
 		b := a.As4()
 		h ^= uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24
@@ -147,6 +149,7 @@ func New[T any](opts Options[T]) *Table[T] {
 		readLoop:       opts.ReadLoop,
 		sessions:       make(map[netip.AddrPort]*Session[T]),
 		replyShards:    replyShards,
+		hashSeed:       rand.Uint64(),
 		done:           make(chan struct{}),
 	}
 }
@@ -172,7 +175,7 @@ func (t *Table[T]) Add(key, target netip.AddrPort, val T) (*Session[T], error) {
 func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
 	var shard uint8
 	if n := len(t.replyShards); n > 1 {
-		shard = uint8(addrPortHash(key) % uint64(n))
+		shard = uint8(addrPortHash(t.hashSeed, key) % uint64(n))
 	}
 	sess := &Session[T]{
 		Key:        key,
