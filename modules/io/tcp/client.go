@@ -51,6 +51,7 @@ func (c ClientConfig) Validate() error {
 const (
 	tcpReadClosed uint32 = 1 << iota
 	tcpWriteClosed
+	tcpEOFEmitted
 )
 
 type tcpConn struct {
@@ -85,6 +86,11 @@ func (tc *tcpConn) closeWrite() (bothClosed bool, err error) {
 // reports whether both read and write halves are now closed.
 func (tc *tcpConn) markReadClosed() bool {
 	return tc.closed.Or(tcpReadClosed)&tcpWriteClosed != 0
+}
+
+// markEOFEmitted atomically claims one-time EOF emission for the connection.
+func (tc *tcpConn) markEOFEmitted() bool {
+	return tc.closed.Or(tcpEOFEmitted)&tcpEOFEmitted == 0
 }
 
 func closeTCPConn(tc *tcpConn) {
@@ -234,6 +240,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	if err := sess.Value.write(pkt.Payload, c.sessionTimeout); err != nil {
+		c.emitReplyEOF(sess)
 		c.sessions.Remove(sess)
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
 	}
@@ -323,6 +330,18 @@ func (c *Client) Close() error {
 	return c.sessions.Close()
 }
 
+func (c *Client) emitReplyEOF(sess *session.Session[*tcpConn]) {
+	if !sess.Value.markEOFEmitted() {
+		return
+	}
+	c.sessions.EmitReply(sess, &packet.Packet{
+		Src:   sess.Target,
+		Dst:   sess.Key,
+		Proto: proto.TCP,
+		EOF:   true,
+	})
+}
+
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 	outcome := readTCPStream(
 		sess,
@@ -343,12 +362,7 @@ func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 	)
 	switch outcome {
 	case streamEOF:
-		c.sessions.EmitReply(sess, &packet.Packet{
-			Src:   sess.Target,
-			Dst:   sess.Key,
-			Proto: proto.TCP,
-			EOF:   true,
-		})
+		c.emitReplyEOF(sess)
 		if sess.Value.markReadClosed() {
 			c.sessions.Remove(sess)
 		}
@@ -357,12 +371,7 @@ func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 		case <-sess.Closed():
 		case <-c.sessions.Done():
 		default:
-			c.sessions.EmitReply(sess, &packet.Packet{
-				Src:   sess.Target,
-				Dst:   sess.Key,
-				Proto: proto.TCP,
-				EOF:   true,
-			})
+			c.emitReplyEOF(sess)
 		}
 		c.sessions.Remove(sess)
 	default:

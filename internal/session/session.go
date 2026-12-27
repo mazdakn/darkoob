@@ -23,6 +23,8 @@ const (
 	defaultReplyBufferSize = 256
 	DefaultSessionTimeout  = 60 * time.Second
 	DefaultMaxSessions     = 512
+	minReapInterval        = 20 * time.Millisecond
+	maxReapInterval        = 10 * time.Second
 )
 
 // Options configures a session Table.
@@ -341,7 +343,7 @@ func (t *Table[T]) ensureCapacityLocked() ([]*Session[T], error) {
 }
 
 func (t *Table[T]) reapIdle() {
-	interval := max(t.timeout/2, 20*time.Millisecond)
+	interval := min(max(t.timeout/2, minReapInterval), maxReapInterval)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/mazdakn/darkoob/internal/session"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestTableMatchTargetReplacesAndClosesOldSession(t *testing.T) {
@@ -172,5 +174,142 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 	})
 	if err != nil || s3Again != s3 {
 		t.Fatalf("expected reuse of s3, got (%v, %v)", s3Again, err)
+	}
+}
+
+func TestTableKeepOnReadExitReapIdleAndClose(t *testing.T) {
+	readDone := make(chan struct{})
+	tbl := session.New(session.Options[*atomic.Bool]{
+		Label:          "test",
+		Name:           "keep",
+		Timeout:        40 * time.Millisecond,
+		KeepOnReadExit: true,
+		OnClose:        func(b *atomic.Bool) { b.Store(true) },
+		ReadLoop:       func(*session.Session[*atomic.Bool]) { close(readDone) },
+	})
+	defer func() { _ = tbl.Close() }()
+
+	k := netip.MustParseAddrPort("10.0.0.1:2000")
+	closed := new(atomic.Bool)
+	sess, err := tbl.GetOrCreate(k, k, func() (*atomic.Bool, error) { return closed, nil })
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	<-readDone
+
+	// Session must remain active immediately after ReadLoop exits.
+	if got, ok := tbl.Get(k); !ok || got != sess || closed.Load() {
+		t.Fatalf("expected KeepOnReadExit session to remain active, got (%v, %v, closed=%v)", got, ok, closed.Load())
+	}
+
+	// Background reaper must evict and close the idle session automatically.
+	deadline := time.Now().Add(2 * time.Second)
+	for !closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !closed.Load() || tbl.Len() != 0 {
+		t.Fatalf("expected background reaper to close idle session, closed=%v len=%d", closed.Load(), tbl.Len())
+	}
+
+	// EmitReply on closed session returns false.
+	if tbl.EmitReply(sess, &packet.Packet{}) {
+		t.Fatal("expected EmitReply on closed session to return false")
+	}
+
+	// ReplyInput.Run exits cleanly when Table.Close is called.
+	ri := session.NewReplyInput("test", "keep", tbl, tbl, nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- ri.Run(context.Background(), func(context.Context, *packet.Packet) error { return nil })
+	}()
+	_ = tbl.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ReplyInput.Run returned error after Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReplyInput.Run to exit on Table.Close")
+	}
+}
+
+func TestClientHelpers(t *testing.T) {
+	// ResolveRemoteAddr.
+	if ap, err := session.ResolveRemoteAddr("tcp", ""); err != nil || ap.IsValid() {
+		t.Fatalf("ResolveRemoteAddr empty = (%v, %v)", ap, err)
+	}
+	if ap, err := session.ResolveRemoteAddr("tcp", "127.0.0.1:8080"); err != nil || ap.String() != "127.0.0.1:8080" {
+		t.Fatalf("ResolveRemoteAddr tcp = (%v, %v)", ap, err)
+	}
+	if ap, err := session.ResolveRemoteAddr("udp", "127.0.0.1:5353"); err != nil || ap.String() != "127.0.0.1:5353" {
+		t.Fatalf("ResolveRemoteAddr udp = (%v, %v)", ap, err)
+	}
+	for _, tc := range []struct{ net, addr string }{
+		{"sctp", "127.0.0.1:80"},
+		{"tcp", "127.0.0.1:0"},
+		{"udp", "127.0.0.1:0"},
+		{"tcp", "bad:addr:port"},
+	} {
+		if _, err := session.ResolveRemoteAddr(tc.net, tc.addr); err == nil {
+			t.Errorf("expected ResolveRemoteAddr(%q, %q) error", tc.net, tc.addr)
+		}
+	}
+
+	// ValidateClientConfig.
+	if err := session.ValidateClientConfig("c", "127.0.0.1:80", false, time.Second, 10, 1024, 64); err != nil {
+		t.Fatalf("ValidateClientConfig valid: %v", err)
+	}
+	for _, err := range []error{
+		session.ValidateClientConfig("c", "", false, 0, 0, 0, 0),
+		session.ValidateClientConfig("c", "invalid", false, 0, 0, 0, 0),
+		session.ValidateClientConfig("c", "127.0.0.1:80", false, -time.Second, 0, 0, 0),
+		session.ValidateClientConfig("c", "127.0.0.1:80", false, 0, -1, 0, 0),
+		session.ValidateClientConfig("c", "127.0.0.1:80", false, 0, 0, -1, 0),
+		session.ValidateClientConfig("c", "127.0.0.1:80", false, 0, 0, 0, -1),
+	} {
+		if err == nil {
+			t.Error("expected ValidateClientConfig error")
+		}
+	}
+
+	// PrepareClientWrite.
+	staticRemote := netip.MustParseAddrPort("10.0.0.2:9000")
+	pktDst := netip.MustParseAddrPort("10.0.0.3:8080")
+	if ap, err := session.PrepareClientWrite("c", "m", context.Background(), &packet.Packet{Dst: pktDst}, true, staticRemote); err != nil || ap != pktDst {
+		t.Fatalf("PrepareClientWrite UsePacketDst = (%v, %v)", ap, err)
+	}
+	if ap, err := session.PrepareClientWrite("c", "m", context.Background(), &packet.Packet{}, false, staticRemote); err != nil || ap != staticRemote {
+		t.Fatalf("PrepareClientWrite static = (%v, %v)", ap, err)
+	}
+	if _, err := session.PrepareClientWrite("c", "m", context.Background(), nil, false, staticRemote); err == nil {
+		t.Error("expected error for nil packet")
+	}
+	if _, err := session.PrepareClientWrite("c", "m", context.Background(), &packet.Packet{}, true, netip.AddrPort{}); err == nil {
+		t.Error("expected error for missing destination")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := session.PrepareClientWrite("c", "m", canceled, &packet.Packet{}, false, staticRemote); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// BindReplyFlow + ClientStatus.
+	ftbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("flow.NewTable: %v", err)
+	}
+	defer func() { _ = ftbl.Close() }()
+	clientAP := netip.MustParseAddrPort("10.0.0.1:40000")
+	f, _, _, _ := ftbl.Track(context.Background(), flow.Tuple{Proto: proto.UDP, Src: clientAP, Dst: staticRemote}, 10, nil)
+	session.BindReplyFlow(ftbl, &packet.Packet{Flow: f}, proto.UDP, pktDst, clientAP)
+	if got, dir, ok := ftbl.Lookup(flow.Tuple{Proto: proto.UDP, Src: pktDst, Dst: clientAP}); !ok || got != f || dir != flow.DirReverse {
+		t.Fatalf("BindReplyFlow lookup = (%v, %v, %v)", got, dir, ok)
+	}
+
+	if msg, attrs := session.ClientStatus("active", netip.AddrPort{}, true); msg != "active" || len(attrs) != 2 || attrs[0].Value.String() != "packet_dst" {
+		t.Fatalf("ClientStatus dynamic = (%q, %v)", msg, attrs)
+	}
+	if msg, attrs := session.ClientStatus("active", staticRemote, false); msg != "active" || attrs[0].Value.String() != staticRemote.String() {
+		t.Fatalf("ClientStatus static = (%q, %v)", msg, attrs)
 	}
 }

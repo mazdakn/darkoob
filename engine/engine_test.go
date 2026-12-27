@@ -305,6 +305,9 @@ func TestRouterDispatchAndDrop(t *testing.T) {
 	if rt.Stats().Dropped != 1 || rt.Stats().Dispatched != 3 || rt.Stats().PacketsIn != 4 {
 		t.Errorf("unexpected router stats: %+v", rt.Stats())
 	}
+	if rs, ok := eng.Stats().Routers["router"]; !ok || rs.Dropped != 1 || rs.Dispatched != 3 || rs.PacketsIn != 4 {
+		t.Errorf("Engine.Stats().Routers[router] = (%+v, %v); want in=4 dispatched=3 dropped=1", rs, ok)
+	}
 	if even.closed.Load() != 1 || odd.closed.Load() != 1 {
 		t.Errorf("expected router branch closers closed once: even=%d odd=%d", even.closed.Load(), odd.closed.Load())
 	}

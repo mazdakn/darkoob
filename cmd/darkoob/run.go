@@ -319,6 +319,16 @@ func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) err
 			"errors", fs.Errors,
 		)
 	}
+	for _, name := range slices.Sorted(maps.Keys(stats.Routers)) {
+		rs := stats.Routers[name]
+		logger.Info("router stats",
+			"router", name,
+			"in", rs.PacketsIn,
+			"dispatched", rs.Dispatched,
+			"dropped", rs.Dropped,
+			"errors", rs.Errors,
+		)
+	}
 	if stats.Flows != nil {
 		logger.Info("flow stats",
 			"active", stats.Flows.Active,

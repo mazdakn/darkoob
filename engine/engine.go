@@ -20,10 +20,11 @@ import (
 )
 
 // Stats aggregates point-in-time counters across the Engine's Chains, FanOuts,
-// and optional flow Table.
+// Routers, and optional flow Table.
 type Stats struct {
 	Chains  map[string]ChainStats
 	FanOuts map[string]FanOutStats
+	Routers map[string]RouterStats
 	Flows   *flow.Stats
 }
 
@@ -53,6 +54,7 @@ type runState struct {
 
 type graphInfo struct {
 	fanOutLayers [][]*FanOut
+	routers      []*Router
 	closers      []io.Closer
 	reporters    []MetricsReporter
 }
@@ -416,7 +418,8 @@ func (e *Engine) Close() error {
 	return e.closeModules(info.closers, false)
 }
 
-// Stats returns a snapshot of counters for every registered Chain and FanOut.
+// Stats returns a snapshot of counters for every registered Chain, FanOut, and
+// Router.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	chains := maps.Clone(e.chains)
@@ -426,6 +429,7 @@ func (e *Engine) Stats() Stats {
 	stats := Stats{
 		Chains:  make(map[string]ChainStats, len(chains)),
 		FanOuts: make(map[string]FanOutStats),
+		Routers: make(map[string]RouterStats, len(info.routers)),
 	}
 	for name, c := range chains {
 		stats.Chains[name] = c.Stats()
@@ -434,6 +438,9 @@ func (e *Engine) Stats() Stats {
 		for _, fo := range layer {
 			stats.FanOuts[fo.Name()] = fo.Stats()
 		}
+	}
+	for _, rt := range info.routers {
+		stats.Routers[rt.Name()] = rt.Stats()
 	}
 	if e.flows != nil {
 		fs := e.flows.Stats()
@@ -641,8 +648,13 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding) (*graphInfo
 
 	maxDepth := -1
 	for node, d := range nodeDepth {
-		if _, ok := node.(*FanOut); ok && d > maxDepth {
-			maxDepth = d
+		switch n := node.(type) {
+		case *FanOut:
+			if d > maxDepth {
+				maxDepth = d
+			}
+		case *Router:
+			info.routers = append(info.routers, n)
 		}
 	}
 	if maxDepth >= 0 {

@@ -780,3 +780,78 @@ func TestBidirectionalProxyEOFThroughFilterRouterAndFanOut(t *testing.T) {
 		t.Errorf("router stats = %+v; want in=1 dispatched=1", rt.Stats())
 	}
 }
+
+func TestBidirectionalClientWriteErrorEmitsReplyEOF(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	// Accept once and immediately reset the connection with SO_LINGER=0.
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = c.Close()
+	}()
+
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:          "up",
+		RemoteAddr:    ln.Addr().String(),
+		Bidirectional: true,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var eofCount int
+	eofCh := make(chan *packet.Packet, 4)
+	go func() {
+		_ = cli.ReplyInput().Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			if pkt.EOF {
+				eofCh <- pkt
+			}
+			return nil
+		})
+	}()
+
+	clientSrc := netip.MustParseAddrPort("10.0.0.1:44444")
+	// First write dials the upstream (which immediately resets it).
+	_ = cli.Write(ctx, &packet.Packet{Src: clientSrc, Proto: proto.TCP, Payload: []byte("a")})
+	// Retry writes briefly to exercise either read-side or write-side reset detection.
+	for range 5 {
+		if err := cli.Write(ctx, &packet.Packet{Src: clientSrc, Proto: proto.TCP, Payload: []byte("b")}); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	select {
+	case pkt := <-eofCh:
+		eofCount++
+		if pkt.Dst != clientSrc {
+			t.Fatalf("EOF Dst = %v; want %v", pkt.Dst, clientSrc)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for EOF after upstream reset")
+	}
+
+	// Ensure at most one EOF is emitted for the reset session.
+	select {
+	case extra := <-eofCh:
+		t.Fatalf("received duplicate EOF packet: %+v", extra)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if eofCount != 1 {
+		t.Fatalf("eofCount = %d; want 1", eofCount)
+	}
+}
