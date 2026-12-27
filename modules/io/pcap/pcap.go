@@ -121,6 +121,7 @@ type Writer struct {
 	mu        sync.Mutex
 	w         io.Writer
 	buf       *bufio.Writer
+	recHdr    [packetHeaderSize]byte
 	syncFile  syncer
 	ownedFile *os.File
 	closed    atomic.Bool
@@ -302,12 +303,6 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	if w.buf != nil {
-		var recHdr [packetHeaderSize]byte
-		binary.LittleEndian.PutUint32(recHdr[0:4], tsSec)
-		binary.LittleEndian.PutUint32(recHdr[4:8], tsUsec)
-		binary.LittleEndian.PutUint32(recHdr[8:12], uint32(inclLen))
-		binary.LittleEndian.PutUint32(recHdr[12:16], origLen)
-
 		w.mu.Lock()
 		defer w.mu.Unlock()
 
@@ -317,7 +312,11 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
 			return nil
 		}
-		if _, err := w.buf.Write(recHdr[:]); err != nil {
+		binary.LittleEndian.PutUint32(w.recHdr[0:4], tsSec)
+		binary.LittleEndian.PutUint32(w.recHdr[4:8], tsUsec)
+		binary.LittleEndian.PutUint32(w.recHdr[8:12], uint32(inclLen))
+		binary.LittleEndian.PutUint32(w.recHdr[12:16], origLen)
+		if _, err := w.buf.Write(w.recHdr[:]); err != nil {
 			return fmt.Errorf("pcap %q: write: %w", w.name, err)
 		}
 		if _, err := w.buf.Write(raw); err != nil {
