@@ -54,11 +54,6 @@ func (s *Session[T]) Touch() {
 	s.lastActive.Store(int64(time.Since(monoEpoch)))
 }
 
-// IdleFor returns the elapsed duration since the session was last touched.
-func (s *Session[T]) IdleFor() time.Duration {
-	return time.Since(monoEpoch) - time.Duration(s.lastActive.Load())
-}
-
 // Closed returns a channel that is closed when the session terminates.
 func (s *Session[T]) Closed() <-chan struct{} { return s.closed }
 

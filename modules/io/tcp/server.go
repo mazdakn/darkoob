@@ -215,14 +215,12 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 func readTCPStream(
 	sess *session.Session[*tcpConn],
 	bufSize int,
-	timeout time.Duration,
 	src, dst netip.AddrPort,
 	onChunk func(*packet.Packet) bool,
 	onErr func(error),
 ) (eof bool) {
 	buf := make([]byte, bufSize)
 	for {
-		_ = sess.Value.conn.SetReadDeadline(time.Now().Add(timeout))
 		n, err := sess.Value.conn.Read(buf)
 		if n > 0 {
 			sess.Touch()
@@ -244,13 +242,6 @@ func readTCPStream(
 			if errors.Is(err, net.ErrClosed) {
 				return false
 			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				if sess.IdleFor() < timeout {
-					continue
-				}
-				return false
-			}
 			if onErr != nil {
 				onErr(err)
 			}
@@ -267,7 +258,6 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 	eof := readTCPStream(
 		sess,
 		s.readBuf,
-		s.idleTimeout,
 		sess.Key,
 		s.localAddr,
 		func(pkt *packet.Packet) bool {

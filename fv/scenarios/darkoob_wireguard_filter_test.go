@@ -102,7 +102,8 @@ chain("egress",  input = t,        output = wg)
 chain("ingress", input = wg.reply, transforms = [flt], output = tap)
 `, keyB.PrivateKey, keyA.PublicKey, peerBPcapPath)
 
-	if _, err := peerB.StartDarkoob(ctx, "peer-b", peerBConfig, "wireguard tunnel active"); err != nil {
+	peerBProc, err := peerB.StartDarkoob(ctx, "peer-b", peerBConfig, "wireguard tunnel active")
+	if err != nil {
 		t.Fatalf("start darkoob pipeline on peer-b: %v", err)
 	}
 	if _, err := peerB.StartDarkoobEcho(ctx, "udp", "wg-echo", "10.100.0.2:8000", "wg:"); err != nil {
@@ -123,7 +124,11 @@ chain("ingress", input = wg.reply, transforms = [flt], output = tap)
 		t.Fatalf("expected ICMP ping to be dropped by inline filter, but it succeeded:\n%s", out)
 	}
 
-	// 3. Verify peer-b's tapped ingress pcap captured the allowed UDP packet and 0 ICMP packets.
+	// 3. Stop peer-b so the async fanout pcap writer flushes cleanly, then
+	// verify the tapped ingress pcap captured the allowed UDP packet and 0 ICMP packets.
+	if err := peerBProc.Stop(ctx); err != nil {
+		t.Fatalf("stop peer-b: %v", err)
+	}
 	pkts, err := peerB.ReadPCAPFile(ctx, peerBPcapPath)
 	if err != nil {
 		t.Fatalf("read peer-b ingress pcap: %v", err)

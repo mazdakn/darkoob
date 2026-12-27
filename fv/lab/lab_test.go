@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestCleanupAllActiveLabsRunsEveryLabCleanup(t *testing.T) {
@@ -66,23 +67,6 @@ func TestSanitizeName(t *testing.T) {
 	}
 }
 
-func TestDaemonConfigValidation(t *testing.T) {
-	if err := (daemonConfig{}).withDefaults().validate(); err == nil {
-		t.Fatal("expected error for empty cmd")
-	}
-	if err := (daemonConfig{cmd: []string{"true"}}).withDefaults().validate(); err == nil {
-		t.Fatal("expected error for missing logPath/pidPath")
-	}
-	if err := (daemonConfig{
-		cmd:        []string{"true"},
-		logPath:    "/tmp/a.log",
-		pidPath:    "/tmp/a.pid",
-		stopSignal: "BADSIG",
-	}).withDefaults().validate(); err == nil {
-		t.Fatal("expected error for invalid stop signal")
-	}
-}
-
 func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	runArgs := func(args []string) (string, error) {
 		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
@@ -101,19 +85,9 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	}
 
 	trickyArg := "Engine Started $(touch " + pwnPath + ") 'quoted'"
-	cfg := (daemonConfig{
-		label:        "test-daemon",
-		cmd:          []string{"sh", "-c", `printf '%s\n' "$1"; exec sleep 30`, "_", trickyArg},
-		logPath:      logPath,
-		pidPath:      pidPath,
-		readyPattern: "Engine Started",
-		stopSignal:   "TERM",
-		pollSleep:    "0.01",
-		maxPolls:     50,
-		stopPolls:    50,
-	}).withDefaults()
-
-	if out, err := runArgs(buildDaemonStartArgs(cfg)); err != nil {
+	startArgs := buildDaemonStartArgs(logPath, pidPath, "Engine Started", 50, "0.01",
+		[]string{"sh", "-c", `printf '%s\n' "$1"; exec sleep 30`, "_", trickyArg})
+	if out, err := runArgs(startArgs); err != nil {
 		t.Fatalf("daemonStartScript failed: %v (out=%q)", err, out)
 	}
 	if _, err := os.Stat(pwnPath); !os.IsNotExist(err) {
@@ -136,18 +110,22 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 		t.Fatalf("daemon pid %d still alive after stop", pid)
 	}
 
-	// Timeout failure must fail and terminate the spawned daemon.
-	failCfg := (daemonConfig{
-		label:        "timeout-daemon",
-		cmd:          []string{"sleep", "30"},
-		logPath:      logPath,
-		pidPath:      pidPath,
-		readyPattern: "never-printed",
-		pollSleep:    "0.01",
-		maxPolls:     3,
-	}).withDefaults()
+	// Early crash (zombie child) must fail fast instead of waiting for all polls.
+	crashStart := time.Now()
+	crashArgs := buildDaemonStartArgs(logPath, pidPath, "never-printed", 200, "0.05",
+		[]string{"sh", "-c", "echo boom; exit 1"})
+	if out, err := runArgs(crashArgs); err == nil {
+		t.Fatal("expected crash error from daemonStartScript")
+	} else if !strings.Contains(out, "boom") {
+		t.Fatalf("expected crash log output to include boom, got %q", out)
+	}
+	if elapsed := time.Since(crashStart); elapsed > 2*time.Second {
+		t.Fatalf("early crash detection took %v (zombie not detected)", elapsed)
+	}
 
-	if _, err := runArgs(buildDaemonStartArgs(failCfg)); err == nil {
+	// Timeout failure must fail and terminate the spawned daemon.
+	failArgs := buildDaemonStartArgs(logPath, pidPath, "never-printed", 3, "0.01", []string{"sleep", "30"})
+	if _, err := runArgs(failArgs); err == nil {
 		t.Fatal("expected timeout error from daemonStartScript")
 	}
 }

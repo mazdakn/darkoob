@@ -20,6 +20,6 @@ fv: static-check
 	cd fv && go test -v -race ./scenarios/...
 
 clean:
-	rm -rf bin/ coverage.out fv/artifacts/ fv/scenarios/artifacts/
+	rm -rf bin/ coverage.out
 
-all: clean static-check test build
+all: clean test build

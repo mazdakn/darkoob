@@ -251,7 +251,6 @@ func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 	readTCPStream(
 		sess,
 		c.readBuf,
-		c.sessionTimeout,
 		sess.Target,
 		sess.Key,
 		func(pkt *packet.Packet) bool {

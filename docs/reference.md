@@ -16,7 +16,7 @@ Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`,
   - [`transform.filter`](#modulestransformfilter)
   - [`transform.inspect`](#modulestransforminspect)
   - [`transform.echo`](#modulestransformecho)
-  - [`transform.starlark`](#transformstarlark)
+  - [`transform.starlark`](#starlark-transformstarlark)
 
 ---
 
@@ -64,7 +64,7 @@ Evaluates transforms strictly sequentially on a single goroutine and writes surv
 | `name` | `string` (required) | — | Unique chain identifier |
 | `input` | `endpoint` or `list` | — | Source `io.*` input(s) (multiple inputs enable fan-in) |
 | `transforms` | `transform` or `list` | `[]` | Ordered transforms applied synchronously |
-| `output` | `endpoint` | — | Terminal `io.*`, `fanout`, or `chain` output |
+| `output` | `endpoint` | — | Terminal `io.*`, `fanout`, `router`, or `chain` output |
 | `fan_in` | `bool` | `False` | Force a buffered fan-in goroutine boundary even for 1 input |
 | `buffer_size` | `int` | `engine.default_buffer_size` | Fan-in channel capacity |
 | `enabled` | `bool` | `True` | Disabled chains and unreachable modules are not instantiated |
@@ -72,7 +72,7 @@ Evaluates transforms strictly sequentially on a single goroutine and writes surv
 | `reverse` | `bool`, `transform`, `list`, or `dict` | `False` | Auto-wire a companion reverse chain (`<name>-reverse`) from downstream `.reply` input(s) back to `input.reply` (see below) |
 
 `reverse` accepts:
-- `True` — infer `.reply` input(s) from `output` (walking through `fanout` branches/routes/default and ignoring one-way taps like `io.pcap`) and wire them back to `input.reply` (auto-enabling fan-in when multiple reply inputs are collected).
+- `True` — infer `.reply` input(s) from `output` (walking through `fanout` branches, `router` routes/default, and chained `chain` outputs, ignoring one-way taps like `io.pcap`) and wire them back to `input.reply` (auto-enabling fan-in when multiple reply inputs are collected).
 - `transform` or `[transform, ...]` — same as `True`, applying the given transform(s) on the reverse path.
 - `dict` — full customization with optional keys `name`, `input`, `transforms`, `output`, `fan_in`, `buffer_size`, `enabled`, and `track_flows` (omitted `input`/`output` are inferred; `enabled`, `track_flows`, and `buffer_size` inherit from the forward chain).
 

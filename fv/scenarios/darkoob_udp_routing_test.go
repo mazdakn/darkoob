@@ -8,10 +8,10 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobUDPRoutedFanOut verifies darkoob's routed fanout (mode="route")
-// dispatching packets to distinct backend containers based on payload matching,
-// with a multi-input fan_in reverse chain merging replies back to the client.
-func TestDarkoobUDPRoutedFanOut(t *testing.T) {
+// TestDarkoobUDPRouting verifies darkoob's router dispatching packets to
+// distinct backend containers based on payload matching, with a multi-input
+// fan_in reverse chain merging replies back to the client.
+func TestDarkoobUDPRouting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

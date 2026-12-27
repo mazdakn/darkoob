@@ -33,7 +33,6 @@ const (
 	labelTestName    = "org.darkoob.fv.test"
 	labelNetworkName = "org.darkoob.fv.network"
 	labelNodeName    = "org.darkoob.fv.node"
-	labelRunID       = "org.darkoob.fv.run"
 
 	containerDarkoobPath = "/tmp/darkoob"
 )
@@ -78,7 +77,6 @@ type Node struct {
 
 var (
 	staleSweepOnce sync.Once
-	processRunID   = fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 
 	activeLabsMu   sync.Mutex
 	activeLabs     = make(map[*Lab]struct{})
@@ -242,7 +240,6 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 
 	labels := map[string]string{
 		labelManagedBy:   "true",
-		labelRunID:       processRunID,
 		labelNetworkName: name,
 	}
 	if l.t != nil {
@@ -292,7 +289,6 @@ func (l *Lab) CreateNode(ctx context.Context, name string, nets ...NetworkAttach
 
 	labels := map[string]string{
 		labelManagedBy: "true",
-		labelRunID:     processRunID,
 		labelNodeName:  name,
 	}
 	if l.t != nil {

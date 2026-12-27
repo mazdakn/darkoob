@@ -15,7 +15,7 @@ import (
 //   - io.tcp_server and bidirectional io.tcp_client
 //   - transform.inspect (HTTP Host extraction persisted to flow metadata)
 //   - transform.filter dropping flows matched by flow_meta
-//   - routed fanout dispatching by flow_meta with a fan_in reverse chain
+//   - router dispatching by flow_meta with a fan_in reverse chain
 //   - engine(metrics_addr = ...) serving /healthz, /metrics, and /debug/flows
 func TestDarkoobTCPInspectRoutingAndAdmin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

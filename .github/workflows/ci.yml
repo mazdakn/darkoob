@@ -47,11 +47,3 @@ jobs:
       - name: Run Docker FV scenarios
         working-directory: fv
         run: go test -v -race -timeout 10m ./scenarios/...
-
-      - name: Upload FV failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fv-artifacts
-          path: fv/scenarios/artifacts/
-          if-no-files-found: ignore

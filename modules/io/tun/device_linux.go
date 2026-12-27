@@ -129,7 +129,7 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 				flags |= unix.IFF_UP
 			} else {
 				// SIOCSIFADDR implicitly brings an interface UP on Linux; clear
-				// IFF_UP so WithUp(false) is respected.
+				// IFF_UP so Up: false is respected.
 				flags &^= unix.IFF_UP
 			}
 			ifr.SetUint16(flags)

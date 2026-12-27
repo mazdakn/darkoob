@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	defaultDaemonPollSleep = "0.02"
-	defaultDaemonMaxPolls  = 100
-	defaultDaemonStopPolls = 100
+	defaultDaemonStopSignal = "INT"
+	defaultDaemonPollSleep  = "0.02"
+	defaultDaemonMaxPolls   = 100
+	defaultDaemonStopPolls  = 100
 )
 
 // Static POSIX shell scripts invoked with `sh -c <script> _ <args...>`.
@@ -24,21 +25,29 @@ log=$1; pid=$2; pat=$3; polls=$4; psleep=$5
 shift 5
 rm -f -- "$log" "$pid"
 "$@" </dev/null >"$log" 2>&1 &
-echo "$!" >"$pid"
+p=$!
+echo "$p" >"$pid"
 if [ -n "$pat" ]; then
 	i=0
 	while [ "$i" -lt "$polls" ]; do
 		grep -Fq -- "$pat" "$log" >/dev/null 2>&1 && exit 0
-		if [ -f "$pid" ] && ! kill -0 "$(cat -- "$pid")" 2>/dev/null; then
+		alive=1
+		if ! kill -0 "$p" 2>/dev/null; then
+			alive=0
+		elif [ -r "/proc/$p/stat" ]; then
+			case "$(cat "/proc/$p/stat" 2>/dev/null)" in
+				*") Z "*) alive=0 ;;
+			esac
+		fi
+		if [ "$alive" -eq 0 ]; then
+			grep -Fq -- "$pat" "$log" >/dev/null 2>&1 && exit 0
 			[ -f "$log" ] && cat -- "$log" >&2
 			exit 1
 		fi
 		sleep "$psleep"
 		i=$((i + 1))
 	done
-	if [ -f "$pid" ]; then
-		kill -TERM "$(cat -- "$pid")" 2>/dev/null || true
-	fi
+	kill -TERM "$p" 2>/dev/null || true
 	[ -f "$log" ] && cat -- "$log" >&2
 	exit 1
 fi
@@ -63,65 +72,12 @@ exit 1
 `
 )
 
-// daemonConfig describes a background daemon launched inside a Node and polled
-// until ready.
-type daemonConfig struct {
-	label        string
-	configPath   string
-	configBody   string
-	cmd          []string
-	logPath      string
-	pidPath      string
-	readyPattern string
-	stopSignal   string
-	pollSleep    string
-	maxPolls     int
-	stopPolls    int
-}
-
-func (c daemonConfig) withDefaults() daemonConfig {
-	if c.label == "" && len(c.cmd) > 0 {
-		c.label = c.cmd[0]
-	}
-	if c.stopSignal == "" {
-		c.stopSignal = "TERM"
-	}
-	if c.pollSleep == "" {
-		c.pollSleep = defaultDaemonPollSleep
-	}
-	if c.maxPolls <= 0 {
-		c.maxPolls = defaultDaemonMaxPolls
-	}
-	if c.stopPolls <= 0 {
-		c.stopPolls = defaultDaemonStopPolls
-	}
-	return c
-}
-
-func (c daemonConfig) validate() error {
-	if len(c.cmd) == 0 {
-		return fmt.Errorf("daemon %q: command must not be empty", c.label)
-	}
-	if c.logPath == "" || c.pidPath == "" {
-		return fmt.Errorf("daemon %q: logPath and pidPath are required", c.label)
-	}
-	switch c.stopSignal {
-	case "INT", "TERM", "KILL":
-	default:
-		return fmt.Errorf("daemon %q: unsupported stop signal %q", c.label, c.stopSignal)
-	}
-	return nil
-}
-
 // Daemon represents a running background process inside a Node with idempotent
 // Stop and automatic Lab cleanup registration.
 type Daemon struct {
-	node      *Node
-	label     string
-	pidFile   string
-	signal    string
-	pollSleep string
-	stopPolls int
+	node    *Node
+	label   string
+	pidFile string
 
 	mu      sync.Mutex
 	stopped bool
@@ -138,36 +94,22 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if d.stopped {
 		return nil
 	}
-	if _, err := d.node.Exec(ctx, buildDaemonStopArgs(d.pidFile, d.signal, d.stopPolls, d.pollSleep)); err != nil {
+	if _, err := d.node.Exec(ctx, buildDaemonStopArgs(d.pidFile, defaultDaemonStopSignal, defaultDaemonStopPolls, defaultDaemonPollSleep)); err != nil {
 		return fmt.Errorf("stop %s on %s: %w", d.label, d.node.Name, err)
 	}
 	d.stopped = true
 	return nil
 }
 
-func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, error) {
-	cfg = cfg.withDefaults()
-	if err := cfg.validate(); err != nil {
-		return nil, err
-	}
-
-	if cfg.configPath != "" {
-		if err := n.Container.CopyToContainer(ctx, []byte(cfg.configBody), cfg.configPath, 0o600); err != nil {
-			return nil, fmt.Errorf("copy config %s for %s on %s: %w", cfg.configPath, cfg.label, n.Name, err)
-		}
-	}
-
-	if out, err := n.Exec(ctx, buildDaemonStartArgs(cfg)); err != nil {
-		return nil, fmt.Errorf("start %s on %s: %w (output: %s)", cfg.label, n.Name, err, out)
+func (n *Node) startDaemon(ctx context.Context, label, logPath, pidPath, readyPattern string, cmd ...string) (*Daemon, error) {
+	if _, err := n.Exec(ctx, buildDaemonStartArgs(logPath, pidPath, readyPattern, defaultDaemonMaxPolls, defaultDaemonPollSleep, cmd)); err != nil {
+		return nil, fmt.Errorf("start %s on %s: %w", label, n.Name, err)
 	}
 
 	d := &Daemon{
-		node:      n,
-		label:     cfg.label,
-		pidFile:   cfg.pidPath,
-		signal:    cfg.stopSignal,
-		pollSleep: cfg.pollSleep,
-		stopPolls: cfg.stopPolls,
+		node:    n,
+		label:   label,
+		pidFile: pidPath,
 	}
 	n.onCleanup(func(cleanupCtx context.Context) {
 		_ = d.Stop(cleanupCtx)
@@ -175,17 +117,17 @@ func (n *Node) startDaemon(ctx context.Context, cfg daemonConfig) (*Daemon, erro
 	return d, nil
 }
 
-func buildDaemonStartArgs(cfg daemonConfig) []string {
-	args := make([]string, 0, 8+len(cfg.cmd))
+func buildDaemonStartArgs(logPath, pidPath, readyPattern string, maxPolls int, pollSleep string, cmd []string) []string {
+	args := make([]string, 0, 8+len(cmd))
 	args = append(args,
 		"sh", "-c", daemonStartScript, "_",
-		cfg.logPath,
-		cfg.pidPath,
-		cfg.readyPattern,
-		strconv.Itoa(cfg.maxPolls),
-		cfg.pollSleep,
+		logPath,
+		pidPath,
+		readyPattern,
+		strconv.Itoa(maxPolls),
+		pollSleep,
 	)
-	return append(args, cfg.cmd...)
+	return append(args, cmd...)
 }
 
 func buildDaemonStopArgs(pidFile, sig string, maxPolls int, pollSleep string) []string {

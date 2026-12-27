@@ -1,4 +1,4 @@
-# Payload-routed UDP fan-out across two backends with a fan-in reverse chain.
+# Payload-routed UDP traffic across two backends with a fan-in reverse chain.
 #
 # Validate:
 #   darkoob validate samples/udp_router.star

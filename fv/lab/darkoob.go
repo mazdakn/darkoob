@@ -6,6 +6,19 @@ import (
 	"strconv"
 )
 
+func (n *Node) writeDarkoobConfig(ctx context.Context, name, starlarkCfg string) (darkoobPath, configPath, safeName string, err error) {
+	darkoobPath, err = n.ensureDarkoob(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	safeName = sanitizeName(name)
+	configPath = fmt.Sprintf("/tmp/darkoob-%s.star", safeName)
+	if err := n.Container.CopyToContainer(ctx, []byte(starlarkCfg), configPath, 0o600); err != nil {
+		return "", "", "", fmt.Errorf("copy config %s on %s: %w", configPath, n.Name, err)
+	}
+	return darkoobPath, configPath, safeName, nil
+}
+
 // StartDarkoob writes a Starlark pipeline config inside the Node, starts
 // `darkoob run`, and waits until readyPattern (defaults to "darkoob started")
 // appears in the process log.
@@ -16,26 +29,22 @@ func (n *Node) StartDarkoob(ctx context.Context, name, starlarkCfg, readyPattern
 	if readyPattern == "" {
 		readyPattern = "darkoob started"
 	}
-	darkoobPath, err := n.ensureDarkoob(ctx)
+	darkoobPath, configPath, safeName, err := n.writeDarkoobConfig(ctx, name, starlarkCfg)
 	if err != nil {
 		return nil, err
 	}
 
-	safeName := sanitizeName(name)
-	configPath := fmt.Sprintf("/tmp/darkoob-%s.star", safeName)
 	logPath := fmt.Sprintf("/tmp/darkoob-%s.log", safeName)
 	pidPath := fmt.Sprintf("/tmp/darkoob-%s.pid", safeName)
 
-	return n.startDaemon(ctx, daemonConfig{
-		label:        fmt.Sprintf("darkoob %q", name),
-		configPath:   configPath,
-		configBody:   starlarkCfg,
-		cmd:          []string{darkoobPath, "run", "-c", configPath},
-		logPath:      logPath,
-		pidPath:      pidPath,
-		readyPattern: readyPattern,
-		stopSignal:   "INT",
-	})
+	return n.startDaemon(
+		ctx,
+		fmt.Sprintf("darkoob %q", name),
+		logPath,
+		pidPath,
+		readyPattern,
+		darkoobPath, "run", "-c", configPath,
+	)
 }
 
 // RunDarkoob writes a Starlark pipeline config inside the Node and runs
@@ -44,13 +53,9 @@ func (n *Node) RunDarkoob(ctx context.Context, name, starlarkCfg string) (string
 	if name == "" {
 		name = "run"
 	}
-	darkoobPath, err := n.ensureDarkoob(ctx)
+	darkoobPath, configPath, _, err := n.writeDarkoobConfig(ctx, name, starlarkCfg)
 	if err != nil {
 		return "", err
-	}
-	configPath := fmt.Sprintf("/tmp/darkoob-%s.star", sanitizeName(name))
-	if err := n.Container.CopyToContainer(ctx, []byte(starlarkCfg), configPath, 0o600); err != nil {
-		return "", fmt.Errorf("copy config %s on %s: %w", configPath, n.Name, err)
 	}
 	return n.Exec(ctx, []string{darkoobPath, "run", "-c", configPath})
 }
