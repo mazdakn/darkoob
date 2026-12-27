@@ -160,3 +160,41 @@ func TestUnpackProtoAndCompileScriptValidation(t *testing.T) {
 		t.Fatalf("expected missing code/file error, got %v", err)
 	}
 }
+
+func TestFromGo(t *testing.T) {
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"nil", nil, "None"},
+		{"bool", true, "True"},
+		{"int", -7, "-7"},
+		{"int8", int8(-8), "-8"},
+		{"int16", int16(-16), "-16"},
+		{"int32", int32(-32), "-32"},
+		{"int64", int64(-64), "-64"},
+		{"uint", uint(7), "7"},
+		{"uint8", uint8(8), "8"},
+		{"uint16", uint16(16), "16"},
+		{"uint32", uint32(32), "32"},
+		{"uint64", uint64(64), "64"},
+		{"float32", float32(1.5), "1.5"},
+		{"float64", float64(2.25), "2.25"},
+		{"string", "hello", `"hello"`},
+		{"bytes", []byte("ab"), `"ab"`},
+		{"any_slice", []any{1, "x", nil}, `[1, "x", None]`},
+		{"string_slice", []string{"a", "b"}, `["a", "b"]`},
+		{"map", map[string]any{"b": 2, "a": []string{"x"}}, `{"a": ["x"], "b": 2}`},
+		{"fallback", proto.TCP, `"tcp"`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dkstar.FromGo(tc.in)
+			if got.String() != tc.want {
+				t.Fatalf("FromGo(%T(%v)) = %s; want %s", tc.in, tc.in, got.String(), tc.want)
+			}
+		})
+	}
+}

@@ -315,6 +315,142 @@ def transform(pkt):
 	}
 }
 
+func TestStarlarkTransformFieldMutationsBuiltinsAndHeaders(t *testing.T) {
+	tx, err := starlark.NewTransformer(starlark.Options{
+		Name: "full-fields",
+		Code: `
+def transform(pkt):
+    if not bool(pkt) or type(pkt) != "packet" or "packet(" not in str(pkt):
+        fail("unexpected packet proxy metadata")
+    if "src" not in dir(pkt) or "meta" not in dir(pkt):
+        fail("missing packet attrs in dir")
+    if pkt.meta["orig"] != "yes" or pkt.get_meta("missing", "def") != "def":
+        fail("meta lookup mismatch")
+
+    pkt.src = "10.1.2.3:4000"
+    pkt.src_ip = "10.1.2.4"
+    pkt.src_port = 4001
+    pkt.dst = "10.9.8.7:5000"
+    pkt.dst_ip = "10.9.8.8"
+    pkt.dst_port = 5001
+    pkt.proto = "tcp"
+    pkt.proto = 17
+    pkt.ingress_iface = "eth0"
+    pkt.egress_iface = "eth2"
+    pkt.name = "custom-pkt"
+    pkt.payload = hex_decode("6869") + bytes([byte_at("!", -1)])
+    pkt.size = 64
+
+    if pkt.ingress_iface != "eth0" or pkt.egress_iface != "eth2" or pkt.name != "custom-pkt" or pkt.size != 64:
+        fail("mutated scalar attrs did not persist")
+
+    # Exercise remaining ip/tcp/icmp header view attrs and Starlark value methods.
+    if pkt.ip != None:
+        _ = (str(pkt.ip), bool(pkt.ip), dir(pkt.ip), pkt.ip.flags, pkt.ip.frag_offset, pkt.ip.header_len, pkt.ip.flow_label)
+    if pkt.tcp != None:
+        _ = (str(pkt.tcp), bool(pkt.tcp), dir(pkt.tcp), pkt.tcp.flags, pkt.tcp.window, pkt.tcp.checksum, pkt.tcp.urgent, pkt.tcp.data_offset)
+        if not pkt.tcp.has_flag("none"):
+            fail("expected tcp flags==0 to match none")
+    if pkt.icmp != None:
+        _ = (str(pkt.icmp), bool(pkt.icmp), dir(pkt.icmp), pkt.icmp.checksum)
+
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		t.Fatalf("NewTransformer: %v", err)
+	}
+
+	pkt := &packet.Packet{
+		Proto:   proto.UDP,
+		Meta:    map[string]any{"orig": "yes"},
+		IP:      &packet.IPHeader{Version: 6, TTL: 64, HeaderLen: 40, FlowLabel: 7},
+		TCP:     &packet.TCPHeader{Window: 1024, Checksum: 0x1234, Urgent: 1, DataOffset: 20},
+		ICMP:    &packet.ICMPHeader{Type: 8, Code: 0, Checksum: 0x5678},
+		Payload: []byte("old"),
+	}
+
+	if _, act, err := tx.Process(context.Background(), pkt); err != nil || act != engine.Continue {
+		t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if pkt.Src.String() != "10.1.2.4:4001" || pkt.Dst.String() != "10.9.8.8:5001" || pkt.Proto != proto.UDP {
+		t.Fatalf("endpoints/proto = (%s -> %s, %v)", pkt.Src, pkt.Dst, pkt.Proto)
+	}
+	if string(pkt.Payload) != "hi!" || pkt.Size != 64 || pkt.Name != "custom-pkt" {
+		t.Fatalf("payload=%q size=%d name=%q", pkt.Payload, pkt.Size, pkt.Name)
+	}
+
+	// Clearing endpoints and payload with "" / None works cleanly.
+	clearTx, err := starlark.NewTransformer(starlark.Options{
+		Code: `
+def transform(pkt):
+    pkt.src = ""
+    pkt.dst_ip = ""
+    pkt.payload = None
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		t.Fatalf("NewTransformer clearTx: %v", err)
+	}
+	if _, _, err := clearTx.Process(context.Background(), pkt); err != nil {
+		t.Fatalf("clearTx Process: %v", err)
+	}
+	if pkt.Src.IsValid() || pkt.Dst.Addr().IsValid() || pkt.Payload != nil {
+		t.Fatalf("expected cleared fields, got src=%v dst=%v payload=%v", pkt.Src, pkt.Dst, pkt.Payload)
+	}
+
+	// Nil packet returns an error.
+	if _, act, err := tx.Process(context.Background(), nil); err == nil || act != engine.Drop {
+		t.Fatalf("Process(nil) = (%v, %v); want (Drop, error)", act, err)
+	}
+
+	// Invalid mutations and builtin errors fail cleanly.
+	errScripts := []struct {
+		name string
+		code string
+	}{
+		{"bad_src", `def transform(pkt): pkt.src = "not-an-addr"`},
+		{"bad_src_type", `def transform(pkt): pkt.src = 123`},
+		{"bad_src_ip", `def transform(pkt): pkt.src_ip = "not-an-ip"`},
+		{"bad_src_ip_type", `def transform(pkt): pkt.src_ip = 123`},
+		{"bad_dst_port", `def transform(pkt): pkt.dst_port = 70000`},
+		{"bad_proto", `def transform(pkt): pkt.proto = "bogus"`},
+		{"bad_payload_type", `def transform(pkt): pkt.payload = 123`},
+		{"bad_size", `def transform(pkt): pkt.size = -1`},
+		{"bad_name_type", `def transform(pkt): pkt.name = 123`},
+		{"empty_meta_key", `def transform(pkt): pkt.set_meta("", 1)`},
+		{"frozen_meta_dict", `def transform(pkt): pkt.meta["x"] = 1`},
+		{"unhashable_pkt", `def transform(pkt): _ = {pkt: 1}`},
+		{"unknown_pkt_attr", `def transform(pkt): _ = pkt.nope`},
+		{"bad_hex_decode", `def transform(pkt): _ = hex_decode("zz")`},
+		{"bad_byte_at_oob", `def transform(pkt): _ = byte_at("a", 5)`},
+		{"bad_bytes_range", `def transform(pkt): _ = bytes([256])`},
+		{"bad_bytes_type", `def transform(pkt): _ = bytes(["a"])`},
+		{"bad_ip_flag", `def transform(pkt): _ = pkt.ip.has_flag("bogus")`},
+		{"unknown_ip_attr", `def transform(pkt): _ = pkt.ip.nope`},
+		{"unknown_tcp_attr", `def transform(pkt): _ = pkt.tcp.nope`},
+		{"unknown_icmp_attr", `def transform(pkt): _ = pkt.icmp.nope`},
+	}
+	for _, tc := range errScripts {
+		t.Run(tc.name, func(t *testing.T) {
+			etx, err := starlark.NewTransformer(starlark.Options{Code: tc.code})
+			if err != nil {
+				t.Fatalf("compile %s: %v", tc.name, err)
+			}
+			p := &packet.Packet{
+				IP:   &packet.IPHeader{Version: 4},
+				TCP:  &packet.TCPHeader{},
+				ICMP: &packet.ICMPHeader{},
+				Meta: map[string]any{"k": "v"},
+			}
+			if _, _, err := etx.Process(context.Background(), p); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func BenchmarkStarlarkTransformProcess(b *testing.B) {
 	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "bench",

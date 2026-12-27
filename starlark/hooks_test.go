@@ -113,3 +113,90 @@ def on_expire(ev):
 		t.Fatal("expected on_expire hook to run during Close")
 	}
 }
+
+func TestFlowHookProxyAttrsAndReadOnlyExpire(t *testing.T) {
+	onCreate, err := starlark.OnCreate(starlark.Options{
+		Code: `
+def on_create(ev):
+    if not bool(ev) or type(ev) != "flow_create" or "flow_create(" not in str(ev):
+        fail("unexpected create proxy")
+    if "payload" not in dir(ev) or ev.id <= 0 or ev.size != 5 or len(ev.meta) != 0:
+        fail("unexpected create attrs")
+    ev.set_meta("k", "v")
+    if ev.get_meta("k") != "v":
+        fail("create get_meta failed")
+    return ALLOW
+`,
+	})
+	if err != nil {
+		t.Fatalf("OnCreate: %v", err)
+	}
+	if _, err := onCreate(context.Background(), nil); err == nil {
+		t.Fatal("expected error for nil CreateEvent")
+	}
+
+	onEstablished, err := starlark.OnEstablished(starlark.Options{
+		Code: `
+def on_established(f):
+    if not bool(f) or type(f) != "flow" or "flow(" not in str(f):
+        fail("unexpected flow proxy")
+    if "set_meta" not in dir(f) or f.id <= 0 or f.fwd_bytes != 5 or f.rev_bytes != 6:
+        fail("unexpected flow attrs")
+    if f.meta["k"] != "v":
+        fail("missing meta in established hook")
+    f.del_meta("k")
+`,
+	})
+	if err != nil {
+		t.Fatalf("OnEstablished: %v", err)
+	}
+
+	onExpire, err := starlark.OnExpire(starlark.Options{
+		Code: `
+def on_expire(ev):
+    if "duration_ms" not in dir(ev) or "set_meta" in dir(ev):
+        fail("unexpected expire dir")
+    if ev.duration_ms < 0 or len(ev.meta) != 0:
+        fail("unexpected expire attrs")
+`,
+	})
+	if err != nil {
+		t.Fatalf("OnExpire: %v", err)
+	}
+
+	badExpireWrite, err := starlark.OnExpire(starlark.Options{
+		Code: `def on_expire(ev): ev.set_meta("x", 1)`,
+	})
+	if err != nil {
+		t.Fatalf("OnExpire badExpireWrite: %v", err)
+	}
+
+	tbl, err := flow.NewTable(flow.TableConfig{
+		OnCreate:      []flow.CreateHook{onCreate},
+		OnEstablished: []flow.EstablishedHook{onEstablished},
+		OnExpire:      []flow.ExpireHook{onExpire},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	ctx := context.Background()
+	fwd := flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:3000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:80"),
+	}
+	f, _, allowed, err := tbl.Track(ctx, fwd, 5, []byte("hello"))
+	if err != nil || !allowed {
+		t.Fatalf("Track fwd: (%v, %v)", allowed, err)
+	}
+	if _, _, _, err := tbl.Track(ctx, fwd.Reverse(), 6, []byte("world!")); err != nil {
+		t.Fatalf("Track rev: %v", err)
+	}
+	if err := badExpireWrite(ctx, flow.ExpireEvent{Flow: f, PrevState: flow.StateEstablished}); err == nil {
+		t.Fatal("expected error calling set_meta on read-only expire flow view")
+	}
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
