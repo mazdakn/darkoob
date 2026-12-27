@@ -137,4 +137,19 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 			t.Fatalf("limit=%s status = %d; want 400", q, resp.StatusCode)
 		}
 	}
+
+	// Oversized request headers are rejected with 431.
+	req, err := http.NewRequest(http.MethodGet, base+"/healthz", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("X-Pad", strings.Repeat("a", 80<<10))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("oversized header request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("oversized header status = %d; want 431", resp.StatusCode)
+	}
 }

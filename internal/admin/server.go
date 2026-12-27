@@ -28,6 +28,10 @@ const (
 	defaultFlowsLimit = 1000
 	maxFlowsLimit     = 100_000
 	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 10 * time.Second
+	writeTimeout      = 30 * time.Second
+	idleTimeout       = 60 * time.Second
+	maxHeaderBytes    = 1 << 16 // 64 KiB
 	shutdownTimeout   = 2 * time.Second
 )
 
@@ -75,6 +79,10 @@ func Start(addr string, eng *engine.Engine, logger *slog.Logger) (*Server, error
 	s.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	go func() {
