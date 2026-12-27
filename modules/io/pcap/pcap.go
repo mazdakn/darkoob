@@ -8,6 +8,7 @@
 package pcap
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -34,6 +35,7 @@ const (
 	packetHeaderSize         = 16
 	defaultSnapLen    uint32 = 65535
 	defaultScratchCap        = 4096
+	defaultWriteBuf          = 64 * 1024
 )
 
 type syncer interface {
@@ -118,6 +120,7 @@ type Writer struct {
 
 	mu        sync.Mutex
 	w         io.Writer
+	buf       *bufio.Writer
 	syncFile  syncer
 	ownedFile *os.File
 	closed    atomic.Bool
@@ -166,17 +169,26 @@ func New(cfg Config) (*Writer, error) {
 
 	var (
 		dst       io.Writer
+		buf       *bufio.Writer
 		ownedFile *os.File
+		syncFile  syncer
 	)
 	if cfg.Writer != nil {
 		dst = cfg.Writer
+		syncFile = resolveSyncer(dst)
 	} else {
 		f, err := openOutputFile(cfg.Path)
 		if err != nil {
 			return nil, fmt.Errorf("pcap %q: create %q: %w", cfg.Name, cfg.Path, err)
 		}
-		dst = f
 		ownedFile = f
+		syncFile = resolveSyncer(f)
+		if !cfg.Sync {
+			buf = bufio.NewWriterSize(f, defaultWriteBuf)
+			dst = buf
+		} else {
+			dst = f
+		}
 	}
 
 	ok := false
@@ -185,8 +197,6 @@ func New(cfg Config) (*Writer, error) {
 			_ = ownedFile.Close()
 		}
 	}()
-
-	syncFile := resolveSyncer(dst)
 
 	var hdr [globalHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:4], pcapMagicMicrosec)
@@ -214,6 +224,7 @@ func New(cfg Config) (*Writer, error) {
 		syncWrites: cfg.Sync,
 		maxPackets: uint64(cfg.MaxPackets),
 		w:          dst,
+		buf:        buf,
 		syncFile:   syncFile,
 		ownedFile:  ownedFile,
 	}, nil
@@ -290,6 +301,32 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		tsUsec = uint32(ts.Nanosecond() / 1000)
 	}
 
+	if w.buf != nil {
+		var recHdr [packetHeaderSize]byte
+		binary.LittleEndian.PutUint32(recHdr[0:4], tsSec)
+		binary.LittleEndian.PutUint32(recHdr[4:8], tsUsec)
+		binary.LittleEndian.PutUint32(recHdr[8:12], uint32(inclLen))
+		binary.LittleEndian.PutUint32(recHdr[12:16], origLen)
+
+		w.mu.Lock()
+		defer w.mu.Unlock()
+
+		if w.closed.Load() {
+			return fmt.Errorf("pcap %q: writer is closed", w.name)
+		}
+		if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
+			return nil
+		}
+		if _, err := w.buf.Write(recHdr[:]); err != nil {
+			return fmt.Errorf("pcap %q: write: %w", w.name, err)
+		}
+		if _, err := w.buf.Write(raw); err != nil {
+			return fmt.Errorf("pcap %q: write: %w", w.name, err)
+		}
+		w.packetsWritten.Add(1)
+		return nil
+	}
+
 	bp := scratchPool.Get().(*[]byte)
 	defer scratchPool.Put(bp)
 
@@ -330,6 +367,19 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 	return nil
 }
 
+// Flush flushes any buffered PCAP data to the underlying output file.
+func (w *Writer) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed.Load() {
+		return fmt.Errorf("pcap %q: writer is closed", w.name)
+	}
+	if w.buf != nil {
+		return w.buf.Flush()
+	}
+	return nil
+}
+
 // Close flushes and closes the underlying file (if opened via Path).
 // Safe to call multiple times.
 func (w *Writer) Close() error {
@@ -338,9 +388,14 @@ func (w *Writer) Close() error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.closed.Store(true)
+		if w.buf != nil {
+			if err := w.buf.Flush(); err != nil {
+				closeErr = err
+			}
+		}
 		if w.ownedFile != nil {
 			if w.syncFile != nil {
-				if err := w.syncFile.Sync(); err != nil {
+				if err := w.syncFile.Sync(); err != nil && closeErr == nil {
 					closeErr = err
 				}
 			}

@@ -495,3 +495,77 @@ func BenchmarkWriterRawCapture(b *testing.B) {
 		}
 	}
 }
+
+func TestWriterBufferedFileFlushAndClose(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "buffered.pcap")
+	w, err := New(Config{Path: outPath, LinkType: LinkTypeRaw})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	pkt := &packet.Packet{
+		Src:     netip.MustParseAddrPort("10.0.0.1:1000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:2000"),
+		Proto:   proto.UDP,
+		Payload: []byte("buffered-pkt"),
+	}
+	if err := w.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write 1: %v", err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile after Flush: %v", err)
+	}
+	if _, _, recs := parsePcapStream(t, data); len(recs) != 1 {
+		t.Fatalf("records after Flush = %d; want 1", len(recs))
+	}
+
+	if err := w.Write(context.Background(), pkt); err != nil {
+		t.Fatalf("Write 2: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := w.Flush(); err == nil {
+		t.Fatal("expected Flush on closed writer to fail")
+	}
+	data, err = os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile after Close: %v", err)
+	}
+	if _, _, recs := parsePcapStream(t, data); len(recs) != 2 {
+		t.Fatalf("records after Close = %d; want 2", len(recs))
+	}
+}
+
+func BenchmarkWriterFile(b *testing.B) {
+	outPath := filepath.Join(b.TempDir(), "bench.pcap")
+	w, err := New(Config{Path: outPath, LinkType: LinkTypeRaw})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	raw := make([]byte, 128)
+	raw[0] = 0x45
+	pkt := &packet.Packet{
+		Size: 128,
+		Capture: &packet.CaptureMeta{
+			Raw:         raw,
+			Timestamp:   time.Unix(1700000000, 0),
+			LinkType:    LinkTypeRaw,
+			HasLinkType: true,
+			OrigLen:     128,
+		},
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := w.Write(ctx, pkt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
