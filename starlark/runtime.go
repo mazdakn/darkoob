@@ -300,13 +300,16 @@ func builtinBytes(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "values", &items); err != nil {
 		return nil, err
 	}
-	if idx, ok := items.(starlark.Indexable); ok && idx.Len() > maxBuiltinBytes {
-		return nil, fmt.Errorf("bytes: length %d exceeds maximum %d bytes", idx.Len(), maxBuiltinBytes)
+	var out []byte
+	if idx, ok := items.(starlark.Indexable); ok {
+		if idx.Len() > maxBuiltinBytes {
+			return nil, fmt.Errorf("bytes: length %d exceeds maximum %d bytes", idx.Len(), maxBuiltinBytes)
+		}
+		out = make([]byte, 0, idx.Len())
 	}
 	iter := items.Iterate()
 	defer iter.Done()
 
-	var out []byte
 	var v starlark.Value
 	for i := 0; iter.Next(&v); i++ {
 		if i >= maxBuiltinBytes {
@@ -325,22 +328,19 @@ func builtinBytes(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 	return starlark.String(out), nil
 }
 
-type unhashableType string
-
-func (t unhashableType) Type() string          { return string(t) }
-func (t unhashableType) Freeze()               {}
-func (t unhashableType) Truth() starlark.Bool  { return starlark.True }
-func (t unhashableType) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: %s", t) }
-
 type metaStore interface {
 	GetMeta(key string) (any, bool)
 	SetMeta(key string, val any)
 	DelMeta(key string)
 }
 
+func isMetaFrozen(frozen, parentFrozen *bool) bool {
+	return (frozen != nil && *frozen) || (parentFrozen != nil && *parentFrozen)
+}
+
 // metaMethod constructs a get_meta, set_meta, or del_meta Starlark method for
 // a packet or flow proxy.
-func metaMethod(name, kind string, writable bool, isFrozen func() bool, store metaStore) (starlark.Value, error) {
+func metaMethod(name, kind string, writable bool, frozen, parentFrozen *bool, store metaStore) (starlark.Value, error) {
 	switch name {
 	case "get_meta":
 		return starlark.NewBuiltin(kind+".get_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -360,7 +360,7 @@ func metaMethod(name, kind string, writable bool, isFrozen func() bool, store me
 			return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 		}
 		return starlark.NewBuiltin(kind+".set_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if isFrozen != nil && isFrozen() {
+			if isMetaFrozen(frozen, parentFrozen) {
 				return nil, fmt.Errorf("cannot modify frozen %s", kind)
 			}
 			var key string
@@ -383,7 +383,7 @@ func metaMethod(name, kind string, writable bool, isFrozen func() bool, store me
 			return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no attribute %q", kind, name))
 		}
 		return starlark.NewBuiltin(kind+".del_meta", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if isFrozen != nil && isFrozen() {
+			if isMetaFrozen(frozen, parentFrozen) {
 				return nil, fmt.Errorf("cannot modify frozen %s", kind)
 			}
 			var key string

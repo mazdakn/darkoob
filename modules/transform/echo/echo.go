@@ -68,7 +68,7 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, e
 		buf := make([]byte, len(e.prefix)+len(pkt.Payload))
 		copy(buf, e.prefix)
 		copy(buf[len(e.prefix):], pkt.Payload)
-		pkt.SetPayload(buf)
+		pkt.SetPayloadOwned(buf)
 	}
 
 	return pkt, engine.Continue, nil

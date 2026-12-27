@@ -98,7 +98,7 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.pkt.Meta), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "packet", true, func() bool { return p.frozen }, p.pkt)
+		return metaMethod(name, "packet", true, &p.frozen, nil, p.pkt)
 	case "payload":
 		return starlark.String(p.pkt.Payload), nil
 	case "size":
@@ -113,27 +113,27 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 		if p.pkt.IP == nil {
 			return starlark.None, nil
 		}
-		return &ipHeaderView{unhashableType: "ip_header", hdr: p.pkt.IP}, nil
+		return ipHeaderView{hdr: p.pkt.IP}, nil
 	case "tcp":
 		if p.pkt.TCP == nil {
 			return starlark.None, nil
 		}
-		return &tcpHeaderView{unhashableType: "tcp_header", hdr: p.pkt.TCP}, nil
+		return tcpHeaderView{hdr: p.pkt.TCP}, nil
 	case "icmp":
 		if p.pkt.ICMP == nil {
 			return starlark.None, nil
 		}
-		return &icmpHeaderView{unhashableType: "icmp_header", hdr: p.pkt.ICMP}, nil
+		return icmpHeaderView{hdr: p.pkt.ICMP}, nil
 	case "flow":
 		if p.pkt.Flow == nil {
 			return starlark.None, nil
 		}
-		dir := p.pkt.Direction
 		return &flowView{
-			flow:      p.pkt.Flow,
-			direction: &dir,
-			writable:  true,
-			isFrozen:  func() bool { return p.frozen },
+			flow:         p.pkt.Flow,
+			direction:    p.pkt.Direction,
+			hasDirection: true,
+			writable:     true,
+			parentFrozen: &p.frozen,
 		}, nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("packet has no attribute %q", name))
@@ -176,7 +176,7 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 		if err != nil {
 			return err
 		}
-		p.pkt.SetPayload(raw)
+		p.pkt.SetPayloadOwned(raw)
 	case "size":
 		n, err := UnpackUint32("packet."+name, val)
 		if err != nil {

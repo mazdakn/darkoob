@@ -26,27 +26,30 @@ func hasFlagBuiltin[T ~uint8](name string, cur T, parse func(string) (T, error))
 }
 
 type ipHeaderView struct {
-	unhashableType
 	hdr *packet.IPHeader
 }
 
 var (
-	_ starlark.Value    = (*ipHeaderView)(nil)
-	_ starlark.HasAttrs = (*ipHeaderView)(nil)
+	_ starlark.Value    = ipHeaderView{}
+	_ starlark.HasAttrs = ipHeaderView{}
 )
 
-func (v *ipHeaderView) String() string {
+func (v ipHeaderView) String() string {
 	return fmt.Sprintf("ip_header(v=%d, ttl=%d)", v.hdr.Version, v.hdr.TTL)
 }
+func (ipHeaderView) Type() string          { return "ip_header" }
+func (ipHeaderView) Freeze()               {}
+func (ipHeaderView) Truth() starlark.Bool  { return starlark.True }
+func (ipHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ip_header") }
 
-func (v *ipHeaderView) AttrNames() []string {
+func (ipHeaderView) AttrNames() []string {
 	return []string{
 		"dscp", "ecn", "flags", "flags_str", "flow_label", "frag_offset",
 		"has_flag", "header_len", "id", "is_fragment", "ttl", "version",
 	}
 }
 
-func (v *ipHeaderView) Attr(name string) (starlark.Value, error) {
+func (v ipHeaderView) Attr(name string) (starlark.Value, error) {
 	h := v.hdr
 	switch name {
 	case "version":
@@ -79,27 +82,30 @@ func (v *ipHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type tcpHeaderView struct {
-	unhashableType
 	hdr *packet.TCPHeader
 }
 
 var (
-	_ starlark.Value    = (*tcpHeaderView)(nil)
-	_ starlark.HasAttrs = (*tcpHeaderView)(nil)
+	_ starlark.Value    = tcpHeaderView{}
+	_ starlark.HasAttrs = tcpHeaderView{}
 )
 
-func (v *tcpHeaderView) String() string {
+func (v tcpHeaderView) String() string {
 	return fmt.Sprintf("tcp_header(flags=%q, seq=%d, ack=%d)", v.hdr.Flags.String(), v.hdr.Seq, v.hdr.Ack)
 }
+func (tcpHeaderView) Type() string          { return "tcp_header" }
+func (tcpHeaderView) Freeze()               {}
+func (tcpHeaderView) Truth() starlark.Bool  { return starlark.True }
+func (tcpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: tcp_header") }
 
-func (v *tcpHeaderView) AttrNames() []string {
+func (tcpHeaderView) AttrNames() []string {
 	return []string{
 		"ack", "checksum", "data_offset", "flags", "flags_str",
 		"has_flag", "mss", "seq", "urgent", "window",
 	}
 }
 
-func (v *tcpHeaderView) Attr(name string) (starlark.Value, error) {
+func (v tcpHeaderView) Attr(name string) (starlark.Value, error) {
 	h := v.hdr
 	switch name {
 	case "seq":
@@ -128,24 +134,27 @@ func (v *tcpHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type icmpHeaderView struct {
-	unhashableType
 	hdr *packet.ICMPHeader
 }
 
 var (
-	_ starlark.Value    = (*icmpHeaderView)(nil)
-	_ starlark.HasAttrs = (*icmpHeaderView)(nil)
+	_ starlark.Value    = icmpHeaderView{}
+	_ starlark.HasAttrs = icmpHeaderView{}
 )
 
-func (v *icmpHeaderView) String() string {
+func (v icmpHeaderView) String() string {
 	return fmt.Sprintf("icmp_header(type=%d, code=%d)", v.hdr.Type, v.hdr.Code)
 }
+func (icmpHeaderView) Type() string          { return "icmp_header" }
+func (icmpHeaderView) Freeze()               {}
+func (icmpHeaderView) Truth() starlark.Bool  { return starlark.True }
+func (icmpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: icmp_header") }
 
-func (v *icmpHeaderView) AttrNames() []string {
+func (icmpHeaderView) AttrNames() []string {
 	return []string{"checksum", "code", "id", "seq", "type"}
 }
 
-func (v *icmpHeaderView) Attr(name string) (starlark.Value, error) {
+func (v icmpHeaderView) Attr(name string) (starlark.Value, error) {
 	h := v.hdr
 	switch name {
 	case "type":

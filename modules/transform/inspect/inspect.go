@@ -364,8 +364,24 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 		return "", "", "", false
 	}
 	switch string(b[:sp]) {
-	case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE":
-		method = string(b[:sp])
+	case "GET":
+		method = "GET"
+	case "POST":
+		method = "POST"
+	case "PUT":
+		method = "PUT"
+	case "DELETE":
+		method = "DELETE"
+	case "HEAD":
+		method = "HEAD"
+	case "OPTIONS":
+		method = "OPTIONS"
+	case "PATCH":
+		method = "PATCH"
+	case "CONNECT":
+		method = "CONNECT"
+	case "TRACE":
+		method = "TRACE"
 	default:
 		return "", "", "", false
 	}
@@ -394,7 +410,7 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 			break
 		}
 		if len(line) >= 5 && bytes.EqualFold(line[:5], []byte("host:")) {
-			host = strings.ToLower(strings.TrimSpace(string(line[5:])))
+			host = strings.ToLower(string(bytes.TrimSpace(line[5:])))
 			break
 		}
 	}
@@ -447,7 +463,7 @@ func ParseDNS(b []byte) (query, qtype string, isResponse, ok bool) {
 		return "", "", false, false
 	}
 
-	return strings.ToLower(name), dnsTypeName(qt), (flags & 0x8000) != 0, true
+	return name, dnsTypeName(qt), (flags & 0x8000) != 0, true
 }
 
 func decodeDNSName(msg []byte, start int) (string, int, bool) {
@@ -482,19 +498,21 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 		if length > 63 || off+1+length > len(msg) {
 			return "", 0, false
 		}
-		label := msg[off+1 : off+1+length]
-		for _, c := range label {
-			if c < 0x20 || c > 0x7e {
-				return "", 0, false
-			}
-		}
 		if b.Len() > 0 {
 			b.WriteByte('.')
 		}
 		if b.Len()+length > 253 {
 			return "", 0, false
 		}
-		b.Write(label)
+		for _, c := range msg[off+1 : off+1+length] {
+			if c < 0x20 || c > 0x7e {
+				return "", 0, false
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			b.WriteByte(c)
+		}
 		off += 1 + length
 	}
 	return "", 0, false

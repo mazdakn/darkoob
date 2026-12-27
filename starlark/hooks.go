@@ -67,12 +67,12 @@ func OnExpire(opts Options) (flow.ExpireHook, error) {
 	}
 
 	return func(ctx context.Context, ev flow.ExpireEvent) error {
-		state := ev.PrevState
-		durMs := ev.Duration.Milliseconds()
 		_, err := script.Call(ctx, &flowView{
-			flow:       ev.Flow,
-			state:      &state,
-			durationMs: &durMs,
+			flow:        ev.Flow,
+			state:       ev.PrevState,
+			hasState:    true,
+			durationMs:  ev.Duration.Milliseconds(),
+			hasDuration: true,
 		})
 		return err
 	}, nil
@@ -81,13 +81,16 @@ func OnExpire(opts Options) (flow.ExpireHook, error) {
 // flowView exposes a *flow.Flow to Starlark scripts (used by flow lifecycle
 // hooks and Transformer's pkt.flow).
 type flowView struct {
-	flow       *flow.Flow
-	direction  *flow.Direction
-	state      *flow.State
-	durationMs *int64
-	writable   bool
-	isFrozen   func() bool
-	frozen     bool
+	flow         *flow.Flow
+	direction    flow.Direction
+	state        flow.State
+	durationMs   int64
+	hasDirection bool
+	hasState     bool
+	hasDuration  bool
+	writable     bool
+	parentFrozen *bool
+	frozen       bool
 }
 
 var (
@@ -96,19 +99,15 @@ var (
 )
 
 func (p *flowView) effectiveState() flow.State {
-	if p.state != nil {
-		return *p.state
+	if p.hasState {
+		return p.state
 	}
 	return p.flow.State()
 }
 
-func (p *flowView) checkFrozen() bool {
-	return p.frozen || (p.isFrozen != nil && p.isFrozen())
-}
-
 func (p *flowView) String() string {
-	if p.direction != nil {
-		return fmt.Sprintf("flow(id=%d, state=%q, direction=%q)", p.flow.ID(), p.effectiveState(), *p.direction)
+	if p.hasDirection {
+		return fmt.Sprintf("flow(id=%d, state=%q, direction=%q)", p.flow.ID(), p.effectiveState(), p.direction)
 	}
 	return fmt.Sprintf("flow(id=%d, state=%q)", p.flow.ID(), p.effectiveState())
 }
@@ -123,10 +122,10 @@ func (p *flowView) AttrNames() []string {
 		"get_meta", "id", "meta", "proto", "rev_bytes", "rev_packets",
 		"src", "src_ip", "src_port", "state",
 	}
-	if p.direction != nil {
+	if p.hasDirection {
 		attrs = append(attrs, "direction")
 	}
-	if p.durationMs != nil {
+	if p.hasDuration {
 		attrs = append(attrs, "duration_ms")
 	}
 	if p.writable {
@@ -145,21 +144,21 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.flow.Meta()), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "flow", p.writable, p.checkFrozen, p.flow)
+		return metaMethod(name, "flow", p.writable, &p.frozen, p.parentFrozen, p.flow)
 	case "id":
 		return starlark.MakeUint64(uint64(p.flow.ID())), nil
 	case "state":
 		return starlark.String(p.effectiveState().String()), nil
 	case "direction":
-		if p.direction == nil {
+		if !p.hasDirection {
 			return nil, starlark.NoSuchAttrError("flow has no attribute \"direction\"")
 		}
 		return starlark.String(p.direction.String()), nil
 	case "duration_ms":
-		if p.durationMs == nil {
+		if !p.hasDuration {
 			return nil, starlark.NoSuchAttrError("flow has no attribute \"duration_ms\"")
 		}
-		return starlark.MakeInt64(*p.durationMs), nil
+		return starlark.MakeInt64(p.durationMs), nil
 	case "fwd_packets":
 		return starlark.MakeUint64(p.flow.FwdPackets()), nil
 	case "fwd_bytes":
@@ -208,7 +207,7 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.ev.Meta()), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "flow_create", true, func() bool { return p.frozen }, p.ev)
+		return metaMethod(name, "flow_create", true, &p.frozen, nil, p.ev)
 	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
 	case "payload":

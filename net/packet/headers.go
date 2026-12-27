@@ -27,13 +27,26 @@ func formatFlags[T ~uint8](v T, table []flagEntry[T]) string {
 	if v == 0 {
 		return ""
 	}
-	var parts []string
+	var first string
+	var b strings.Builder
 	for _, e := range table {
-		if v&e.bit != 0 {
-			parts = append(parts, e.name)
+		if v&e.bit == 0 {
+			continue
 		}
+		if first == "" {
+			first = e.name
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString(first)
+		}
+		b.WriteByte(',')
+		b.WriteString(e.name)
 	}
-	return strings.Join(parts, ",")
+	if b.Len() == 0 {
+		return first
+	}
+	return b.String()
 }
 
 func parseFlags[T ~uint8](kind, supported, s string, table []flagEntry[T]) (T, error) {

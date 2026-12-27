@@ -96,9 +96,19 @@ func (p *Packet) SetPayload(payload []byte) {
 	if p == nil {
 		return
 	}
+	p.SetPayloadOwned(bytes.Clone(payload))
+}
+
+// SetPayloadOwned replaces p.Payload with payload without copying, taking
+// ownership of the slice. It adjusts p.Size and invalidates cached raw capture
+// bytes identically to SetPayload.
+func (p *Packet) SetPayloadOwned(payload []byte) {
+	if p == nil {
+		return
+	}
 	p.InvalidateCaptureRaw()
 	oldLen := len(p.Payload)
-	p.Payload = bytes.Clone(payload)
+	p.Payload = payload
 	newLen := len(p.Payload)
 	adjusted := max(int64(p.Size)+int64(newLen-oldLen), int64(newLen))
 	p.Size = uint32(min(adjusted, math.MaxUint32))

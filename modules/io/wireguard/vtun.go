@@ -61,6 +61,15 @@ func (v *virtualTUN) Write(bufs [][]byte, offset int) (int, error) {
 		if offset >= len(data) {
 			continue
 		}
+		if len(v.inbound) == cap(v.inbound) {
+			select {
+			case <-v.closed:
+				return i, os.ErrClosed
+			default:
+				v.droppedReplies.Add(1)
+				continue
+			}
+		}
 		msg := bytes.Clone(data[offset:])
 		select {
 		case <-v.closed:

@@ -182,6 +182,18 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	// the final branch.
 	last := len(run.chans) - 1
 	for i, ch := range run.chans {
+		if f.backpressure == BackpressureDropNewest {
+			select {
+			case <-run.stopCh:
+				f.dropped.Add(uint64(len(run.chans) - i))
+				return context.Canceled
+			default:
+			}
+			if len(ch) == cap(ch) {
+				f.dropped.Add(1)
+				continue
+			}
+		}
 		outPkt := pkt
 		if i < last {
 			outPkt = pkt.Clone()
