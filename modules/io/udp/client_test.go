@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,28 @@ func TestClientStatelessForward(t *testing.T) {
 	}
 	if string(buf[:n]) != "hello-udp" {
 		t.Errorf("received = %q; want hello-udp", buf[:n])
+	}
+
+	// Verify concurrent stateless writes across the socket pool succeed cleanly.
+	const numWorkers = 8
+	var wg sync.WaitGroup
+	for range numWorkers {
+		wg.Go(func() {
+			if err := client.Write(context.Background(), pkt); err != nil {
+				t.Errorf("concurrent stateless Write: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	for i := range numWorkers {
+		_ = sink.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, _, err := sink.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			t.Fatalf("sink read %d: %v", i, err)
+		}
+		if string(buf[:n]) != "hello-udp" {
+			t.Fatalf("received[%d] = %q; want hello-udp", i, buf[:n])
+		}
 	}
 }
 

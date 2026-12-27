@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,8 +26,9 @@ import (
 // DefaultMaxSessions is the default concurrent session cap applied by Starlark
 // io.udp_client configurations when max_sessions is omitted.
 const (
-	DefaultMaxSessions = session.DefaultMaxSessions
-	maxSessionTargets  = 64
+	DefaultMaxSessions  = session.DefaultMaxSessions
+	maxSessionTargets   = 64
+	maxStatelessSockets = 8
 )
 
 // ClientConfig configures a UDP Client. Zero values apply safe defaults
@@ -110,8 +113,9 @@ type Client struct {
 	flows         *flow.Table
 	logger        *slog.Logger
 
-	// Stateless mode socket.
-	conn *net.UDPConn
+	// Stateless mode socket pool.
+	conns   []*net.UDPConn
+	sendIdx atomic.Uint64
 
 	sessions  *session.Table[*udpConn]
 	closeOnce sync.Once
@@ -169,11 +173,19 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		if remoteAP.IsValid() && !cfg.UsePacketDst {
 			network = udpNetworkForAddr(remoteAP)
 		}
-		conn, err := net.ListenUDP(network, nil)
-		if err != nil {
-			return nil, fmt.Errorf("open udp client socket: %w", err)
+		n := min(max(runtime.GOMAXPROCS(0), 1), maxStatelessSockets)
+		conns := make([]*net.UDPConn, 0, n)
+		for range n {
+			conn, err := net.ListenUDP(network, nil)
+			if err != nil {
+				for _, prev := range conns {
+					_ = prev.Close()
+				}
+				return nil, fmt.Errorf("open udp client socket: %w", err)
+			}
+			conns = append(conns, conn)
 		}
-		c.conn = conn
+		c.conns = conns
 	}
 
 	return c, nil
@@ -219,7 +231,11 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	if !c.bidirectional {
-		_, err := c.conn.WriteToUDPAddrPort(pkt.Payload, target)
+		conn := c.conns[0]
+		if len(c.conns) > 1 {
+			conn = c.conns[c.sendIdx.Add(1)%uint64(len(c.conns))]
+		}
+		_, err := conn.WriteToUDPAddrPort(pkt.Payload, target)
 		return err
 	}
 
@@ -265,8 +281,10 @@ func (c *Client) ReplyInput() engine.Input {
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		if c.conn != nil {
-			closeErr = c.conn.Close()
+		for _, conn := range c.conns {
+			if err := conn.Close(); err != nil && closeErr == nil {
+				closeErr = err
+			}
 		}
 		if err := c.sessions.Close(); err != nil && closeErr == nil {
 			closeErr = err
