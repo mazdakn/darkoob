@@ -217,10 +217,17 @@ func (s *Script) Call(ctx context.Context, arg starlark.Value) (starlark.Value, 
 
 	var stopCancel func() bool
 	if ctx != nil && ctx.Done() != nil {
-		thread := &st.thread
-		stopCancel = context.AfterFunc(ctx, func() {
-			thread.Cancel("context canceled")
-		})
+		// Short step-budget calls complete in microseconds; avoid registering
+		// context.AfterFunc on every packet (which allocates and contends on
+		// the shared parent cancelCtx mutex across worker goroutines) unless
+		// the script has an elevated step budget or ctx carries a deadline.
+		_, hasDeadline := ctx.Deadline()
+		if s.maxSteps > DefaultMaxSteps || hasDeadline {
+			thread := &st.thread
+			stopCancel = context.AfterFunc(ctx, func() {
+				thread.Cancel("context canceled")
+			})
+		}
 	}
 
 	ret, err := starlark.Call(&st.thread, s.entryFn, st.args, nil)

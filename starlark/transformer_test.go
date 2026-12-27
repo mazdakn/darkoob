@@ -479,3 +479,36 @@ def transform(pkt):
 		}
 	}
 }
+
+func BenchmarkStarlarkTransformProcessCancelableParallel(b *testing.B) {
+	tx, err := starlark.NewTransformer(starlark.Options{
+		Name: "bench-parallel",
+		Code: `
+def transform(pkt):
+    if pkt.dst_port == 9999:
+        return DROP
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		b.Fatalf("NewTransformer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		pkt := &packet.Packet{
+			Proto:   proto.UDP,
+			Src:     netip.MustParseAddrPort("10.0.0.1:1234"),
+			Dst:     netip.MustParseAddrPort("10.0.0.2:80"),
+			Payload: []byte("hello"),
+		}
+		for pb.Next() {
+			if _, _, err := tx.Process(ctx, pkt); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+}
