@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -147,34 +146,8 @@ func resolveConfigPath(flagPath string, args []string) (string, error) {
 	return flagPath, nil
 }
 
-type configSnapshot struct {
-	absPath string
-	data    []byte
-	cfg     config.LoadConfig
-}
-
-func readConfigSnapshot(configPath string, baseCfg config.LoadConfig) (configSnapshot, error) {
-	data, err := dkstar.ReadScriptFile(configPath, dkstar.MaxScriptBytes)
-	if err != nil {
-		return configSnapshot{}, fmt.Errorf("read starlark config %q: %w", configPath, err)
-	}
-	absPath, err := filepath.Abs(configPath)
-	if err != nil {
-		return configSnapshot{}, fmt.Errorf("resolve path %q: %w", configPath, err)
-	}
-	cfg := baseCfg
-	if cfg.LoadDir == "" {
-		cfg.LoadDir = filepath.Dir(absPath)
-	}
-	return configSnapshot{
-		absPath: absPath,
-		data:    data,
-		cfg:     cfg,
-	}, nil
-}
-
-func loadPipeline(snap configSnapshot) (*config.Result, *admin.Server, error) {
-	res, err := config.Load(snap.absPath, snap.data, snap.cfg)
+func loadPipeline(snap config.ScriptSnapshot) (*config.Result, *admin.Server, error) {
+	res, err := config.Load(snap.Path, snap.Source, snap.Config)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -196,7 +169,7 @@ func runConfigFileWithReload(
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
 ) error {
-	curSnap, err := readConfigSnapshot(configPath, loadCfg)
+	curSnap, err := config.ReadFile(configPath, loadCfg)
 	if err != nil {
 		return err
 	}
@@ -236,7 +209,7 @@ func runLoadedPipeline(
 	adminSrv *admin.Server,
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
-) (configSnapshot, bool, error) {
+) (config.ScriptSnapshot, bool, error) {
 	defer func() { _ = res.Close() }()
 
 	var boundMetricsAddr string
@@ -276,14 +249,14 @@ func runLoadedPipeline(
 	for {
 		select {
 		case runErr := <-doneCh:
-			return configSnapshot{}, false, runErr
+			return config.ScriptSnapshot{}, false, runErr
 		case <-reloadCh:
-			snap, err := readConfigSnapshot(configPath, loadCfg)
+			snap, err := config.ReadFile(configPath, loadCfg)
 			if err != nil {
 				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
 				continue
 			}
-			if err := config.Validate(snap.absPath, snap.data, snap.cfg); err != nil {
+			if err := config.Validate(snap.Path, snap.Source, snap.Config); err != nil {
 				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
 				continue
 			}

@@ -70,15 +70,46 @@ func (r *Result) Close() error {
 	return r.Engine.Close()
 }
 
+// ScriptSnapshot holds a Starlark pipeline script loaded from disk along with
+// its resolved absolute path and LoadConfig (with LoadDir defaulted to the
+// script's directory).
+type ScriptSnapshot struct {
+	Path   string
+	Source []byte
+	Config LoadConfig
+}
+
+// ReadFile reads a Starlark pipeline script from disk (enforcing regular-file
+// and MaxScriptBytes checks) and defaults cfg.LoadDir to the script's
+// directory when empty.
+func ReadFile(path string, cfg LoadConfig) (ScriptSnapshot, error) {
+	data, err := dkstar.ReadScriptFile(path, dkstar.MaxScriptBytes)
+	if err != nil {
+		return ScriptSnapshot{}, fmt.Errorf("read starlark config %q: %w", path, err)
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return ScriptSnapshot{}, fmt.Errorf("resolve path %q: %w", path, err)
+	}
+	if cfg.LoadDir == "" {
+		cfg.LoadDir = filepath.Dir(absPath)
+	}
+	return ScriptSnapshot{
+		Path:   absPath,
+		Source: data,
+		Config: cfg,
+	}, nil
+}
+
 // LoadFile reads, evaluates, validates, and builds a Starlark pipeline script
 // from disk, enabling sandboxed load(...) and script file resolution relative
 // to the script's directory.
 func LoadFile(path string, cfg LoadConfig) (*Result, error) {
-	data, absPath, cfg, err := prepareFile(path, cfg)
+	snap, err := ReadFile(path, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return Load(absPath, data, cfg)
+	return Load(snap.Path, snap.Source, snap.Config)
 }
 
 // Load evaluates a Starlark pipeline script from src (string, []byte, or
@@ -95,11 +126,11 @@ func Load(filename string, src any, cfg LoadConfig) (*Result, error) {
 // ValidateFile reads, evaluates, and statically validates a Starlark pipeline
 // script from disk without opening sockets or creating files.
 func ValidateFile(path string, cfg LoadConfig) error {
-	data, absPath, cfg, err := prepareFile(path, cfg)
+	snap, err := ReadFile(path, cfg)
 	if err != nil {
 		return err
 	}
-	return Validate(absPath, data, cfg)
+	return Validate(snap.Path, snap.Source, snap.Config)
 }
 
 // Validate evaluates and statically validates a Starlark pipeline script
@@ -107,21 +138,6 @@ func ValidateFile(path string, cfg LoadConfig) error {
 func Validate(filename string, src any, cfg LoadConfig) error {
 	_, err := eval(filename, src, cfg)
 	return err
-}
-
-func prepareFile(path string, cfg LoadConfig) ([]byte, string, LoadConfig, error) {
-	data, err := dkstar.ReadScriptFile(path, dkstar.MaxScriptBytes)
-	if err != nil {
-		return nil, "", cfg, fmt.Errorf("read starlark config %q: %w", path, err)
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return nil, "", cfg, fmt.Errorf("resolve path %q: %w", path, err)
-	}
-	if cfg.LoadDir == "" {
-		cfg.LoadDir = filepath.Dir(absPath)
-	}
-	return data, absPath, cfg, nil
 }
 
 type loadCacheEntry struct {
@@ -145,6 +161,7 @@ type scriptEnv struct {
 	txNames    map[string]struct{}
 	ioDefs     map[string]*ioDef
 	fanOutDefs map[string]*fanOutDef
+	routerDefs map[string]*routerDef
 	chainDefs  map[string]*chainDef
 	reach      reachableSet
 	predecl    starlark.StringDict
@@ -169,12 +186,9 @@ type compiledRoute struct {
 
 type fanOutDef struct {
 	name         string
-	kind         endpointKind
 	bufSize      int
 	backpressure engine.Backpressure
 	branches     []*endpointHandle
-	routes       []compiledRoute
-	defaultTo    *endpointHandle
 }
 
 func (f *fanOutDef) forEachTarget(fn func(label string, target *endpointHandle) error) error {
@@ -183,13 +197,23 @@ func (f *fanOutDef) forEachTarget(fn func(label string, target *endpointHandle) 
 			return err
 		}
 	}
-	for i, rt := range f.routes {
+	return nil
+}
+
+type routerDef struct {
+	name      string
+	routes    []compiledRoute
+	defaultTo *endpointHandle
+}
+
+func (r *routerDef) forEachTarget(fn func(label string, target *endpointHandle) error) error {
+	for i, rt := range r.routes {
 		if err := fn(fmt.Sprintf("route[%d]", i), rt.target); err != nil {
 			return err
 		}
 	}
-	if f.defaultTo != nil {
-		return fn("default", f.defaultTo)
+	if r.defaultTo != nil {
+		return fn("default", r.defaultTo)
 	}
 	return nil
 }
@@ -221,6 +245,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 		txNames:    make(map[string]struct{}),
 		ioDefs:     make(map[string]*ioDef),
 		fanOutDefs: make(map[string]*fanOutDef),
+		routerDefs: make(map[string]*routerDef),
 		chainDefs:  make(map[string]*chainDef),
 	}
 	env.logLevelVar.Set(slog.Level(math.MaxInt))
@@ -304,8 +329,11 @@ func (e *scriptEnv) endpointKindOf(name string) (endpointKind, bool) {
 	if _, ok := e.ioDefs[name]; ok {
 		return kindIO, true
 	}
-	if fo, ok := e.fanOutDefs[name]; ok {
-		return fo.kind, true
+	if _, ok := e.fanOutDefs[name]; ok {
+		return kindFanOut, true
+	}
+	if _, ok := e.routerDefs[name]; ok {
+		return kindRouter, true
 	}
 	if _, ok := e.chainDefs[name]; ok {
 		return kindChain, true
@@ -373,6 +401,7 @@ func (e *scriptEnv) readSandboxedFile(relPath string) ([]byte, error) {
 type reachableSet struct {
 	io      map[string]bool
 	fanOuts map[string]bool
+	routers map[string]bool
 	chains  map[string]bool
 }
 
@@ -434,6 +463,7 @@ func (e *scriptEnv) validate() error {
 	reach := reachableSet{
 		io:      make(map[string]bool),
 		fanOuts: make(map[string]bool),
+		routers: make(map[string]bool),
 		chains:  make(map[string]bool),
 	}
 
@@ -478,11 +508,20 @@ func (e *scriptEnv) validate() error {
 		if visiting[ep.module] {
 			return fmt.Errorf("cycle detected in pipeline graph at %s %q", ep.kind, ep.module)
 		}
-		if reach.chains[ep.module] || reach.fanOuts[ep.module] {
+		if reach.chains[ep.module] || reach.fanOuts[ep.module] || reach.routers[ep.module] {
 			return nil
 		}
 		visiting[ep.module] = true
 		defer delete(visiting, ep.module)
+
+		checkTargets := func(kind endpointKind, forEach func(func(string, *endpointHandle) error) error) error {
+			return forEach(func(label string, target *endpointHandle) error {
+				if err := e.validateOutputEndpoint(target); err != nil {
+					return fmt.Errorf("%s %q %s %q: %w", kind, ep.module, label, target.String(), err)
+				}
+				return checkEndpoint(target)
+			})
+		}
 
 		switch ep.kind {
 		case kindChain:
@@ -497,18 +536,20 @@ func (e *scriptEnv) validate() error {
 				}
 				return checkEndpoint(ch.to)
 			}
-		case kindFanOut, kindRouter:
+		case kindFanOut:
 			fo := e.fanOutDefs[ep.module]
 			if fo == nil {
 				return nil
 			}
 			reach.fanOuts[ep.module] = true
-			return fo.forEachTarget(func(label string, target *endpointHandle) error {
-				if err := e.validateOutputEndpoint(target); err != nil {
-					return fmt.Errorf("%s %q %s %q: %w", fo.kind, ep.module, label, target.String(), err)
-				}
-				return checkEndpoint(target)
-			})
+			return checkTargets(kindFanOut, fo.forEachTarget)
+		case kindRouter:
+			rt := e.routerDefs[ep.module]
+			if rt == nil {
+				return nil
+			}
+			reach.routers[ep.module] = true
+			return checkTargets(kindRouter, rt.forEachTarget)
 		}
 		return nil
 	}
@@ -664,33 +705,24 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 		return existing, nil
 	}
 	def := b.env.fanOutDefs[name]
-
-	var (
-		out engine.Output
-		err error
-	)
-	if def.kind == kindFanOut {
-		bufSize := def.bufSize
-		if bufSize <= 0 && b.env.defaultBufSize > 0 {
-			bufSize = b.env.defaultBufSize
-		}
-		branches := make([]engine.Output, 0, len(def.branches))
-		for _, br := range def.branches {
-			bo, berr := b.resolveOutput(br)
-			if berr != nil {
-				return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), berr)
-			}
-			branches = append(branches, bo)
-		}
-		out, err = engine.NewFanOut(engine.FanOutConfig{
-			Name:         name,
-			Branches:     branches,
-			BufferSize:   bufSize,
-			Backpressure: def.backpressure,
-		})
-	} else {
-		out, err = b.buildRouter(name, def)
+	bufSize := def.bufSize
+	if bufSize <= 0 && b.env.defaultBufSize > 0 {
+		bufSize = b.env.defaultBufSize
 	}
+	branches := make([]engine.Output, 0, len(def.branches))
+	for _, br := range def.branches {
+		bo, err := b.resolveOutput(br)
+		if err != nil {
+			return nil, fmt.Errorf("fanout %q branch %q: %w", name, br.String(), err)
+		}
+		branches = append(branches, bo)
+	}
+	out, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:         name,
+		Branches:     branches,
+		BufferSize:   bufSize,
+		Backpressure: def.backpressure,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +730,11 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 	return out, nil
 }
 
-func (b *buildState) buildRouter(name string, def *fanOutDef) (engine.Output, error) {
+func (b *buildState) buildRouter(name string) (engine.Output, error) {
+	if existing, ok := b.foInsts[name]; ok {
+		return existing, nil
+	}
+	def := b.env.routerDefs[name]
 	var branches []engine.Output
 	branchIdx := make(map[string]int)
 
@@ -739,7 +775,7 @@ func (b *buildState) buildRouter(name string, def *fanOutDef) (engine.Output, er
 		}
 	}
 
-	return engine.NewRouter(engine.RouterConfig{
+	out, err := engine.NewRouter(engine.RouterConfig{
 		Name:     name,
 		Branches: branches,
 		Route: func(pkt *packet.Packet) int {
@@ -751,6 +787,11 @@ func (b *buildState) buildRouter(name string, def *fanOutDef) (engine.Output, er
 			return defaultIdx
 		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	b.foInsts[name] = out
+	return out, nil
 }
 
 type (
@@ -781,8 +822,10 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	switch ep.kind {
 	case kindChain:
 		return b.buildChain(ep.module)
-	case kindFanOut, kindRouter:
+	case kindFanOut:
 		return b.buildFanOut(ep.module)
+	case kindRouter:
+		return b.buildRouter(ep.module)
 	}
 	inst, ok := b.ioInsts[ep.module]
 	if !ok {

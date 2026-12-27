@@ -589,7 +589,7 @@ func builtinRoute(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 // --- Topology Builtins ---
 
 func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	def := fanOutDef{kind: kindFanOut}
+	var def fanOutDef
 	var backpressure string
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
@@ -618,7 +618,7 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 }
 
 func (e *scriptEnv) builtinRouter(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	def := fanOutDef{kind: kindRouter}
+	var def routerDef
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
 		"routes?", optOpaqueList(&def.routes, "route"),
@@ -632,7 +632,7 @@ func (e *scriptEnv) builtinRouter(_ *starlark.Thread, fn *starlark.Builtin, args
 	if err := e.registerEndpoint(def.name, kindRouter); err != nil {
 		return nil, err
 	}
-	e.fanOutDefs[def.name] = &def
+	e.routerDefs[def.name] = &def
 	return &endpointHandle{module: def.name, kind: kindRouter}, nil
 }
 
@@ -761,9 +761,16 @@ func (e *scriptEnv) collectReplyInputs(ep *endpointHandle) []*endpointHandle {
 			if def, ok := e.ioDefs[h.module]; ok && def.caps.hasReplyInput {
 				out = append(out, &endpointHandle{module: h.module, reply: true, kind: kindIO})
 			}
-		case kindFanOut, kindRouter:
+		case kindFanOut:
 			if fo, ok := e.fanOutDefs[h.module]; ok {
 				_ = fo.forEachTarget(func(_ string, target *endpointHandle) error {
+					visit(target)
+					return nil
+				})
+			}
+		case kindRouter:
+			if rt, ok := e.routerDefs[h.module]; ok {
+				_ = rt.forEachTarget(func(_ string, target *endpointHandle) error {
 					visit(target)
 					return nil
 				})

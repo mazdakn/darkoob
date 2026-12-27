@@ -11,11 +11,11 @@ import (
 // without opening sockets or files, and renders its reachable topology as a
 // Mermaid flowchart ("mermaid") or Graphviz DOT graph ("dot").
 func RenderGraphFile(path string, cfg LoadConfig, format string) (string, error) {
-	data, absPath, cfg, err := prepareFile(path, cfg)
+	snap, err := ReadFile(path, cfg)
 	if err != nil {
 		return "", err
 	}
-	return RenderGraph(absPath, data, cfg, format)
+	return RenderGraph(snap.Path, snap.Source, snap.Config, format)
 }
 
 // RenderGraph parses and validates a Starlark pipeline script and renders its
@@ -98,19 +98,24 @@ func (e *scriptEnv) renderGraph(format string) string {
 
 	for _, name := range slices.Sorted(maps.Keys(reach.fanOuts)) {
 		fo := e.fanOutDefs[name]
-		foID := endpointNode(&endpointHandle{module: name, kind: fo.kind})
+		foID := endpointNode(&endpointHandle{module: name, kind: kindFanOut})
 		for _, br := range fo.branches {
 			edges = append(edges, graphEdge{from: foID, to: endpointNode(br)})
 		}
-		for i, rt := range fo.routes {
-			lbl := rt.rule.Name()
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(reach.routers)) {
+		rt := e.routerDefs[name]
+		rtID := endpointNode(&endpointHandle{module: name, kind: kindRouter})
+		for i, r := range rt.routes {
+			lbl := r.rule.Name()
 			if lbl == "" {
 				lbl = fmt.Sprintf("route#%d", i)
 			}
-			edges = append(edges, graphEdge{from: foID, to: endpointNode(rt.target), label: lbl})
+			edges = append(edges, graphEdge{from: rtID, to: endpointNode(r.target), label: lbl})
 		}
-		if fo.defaultTo != nil {
-			edges = append(edges, graphEdge{from: foID, to: endpointNode(fo.defaultTo), label: "default"})
+		if rt.defaultTo != nil {
+			edges = append(edges, graphEdge{from: rtID, to: endpointNode(rt.defaultTo), label: "default"})
 		}
 	}
 
