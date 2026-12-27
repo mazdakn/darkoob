@@ -211,6 +211,9 @@ func compileFlowHooks[H any](
 
 func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	cfg := flow.TableConfig{MaxFlows: flow.DefaultMaxFlows}
+	if e.flowCfg != nil {
+		cfg = *e.flowCfg
+	}
 	enabled := true
 	if err := unpackKwargsOnly(fn, args, kwargs,
 		"max_flows?", optNonNegInt(&cfg.MaxFlows),

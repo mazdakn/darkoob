@@ -17,6 +17,7 @@ import (
 	"github.com/mazdakn/darkoob/modules/io/tcp"
 	"github.com/mazdakn/darkoob/modules/io/udp"
 	"github.com/mazdakn/darkoob/modules/io/wireguard"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/starlark/config"
@@ -1589,5 +1590,73 @@ chain("c", input = srv, output = out)
 				t.Fatalf("LinkType() = %d; want %d", w.LinkType(), pcap.LinkTypeNull)
 			}
 		})
+	}
+}
+
+func TestFlowsCallsMerge(t *testing.T) {
+	script := `
+flows(
+    max_flows = 1,
+    on_create = """
+def on_create(ev):
+    ev.set_meta("tier", "gold")
+    return ALLOW
+""",
+)
+flows(udp_timeout = "50ms")
+
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	res, err := config.Load("flows_merge.star", script, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	if res.Flows == nil {
+		t.Fatal("expected non-nil flow table")
+	}
+
+	ctx := context.Background()
+	f1, _, allowed, err := res.Flows.Track(ctx, flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:1001"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}, 10, nil)
+	if err != nil || !allowed || f1 == nil {
+		t.Fatalf("Track f1 = (%v, %v, %v)", f1, allowed, err)
+	}
+	// First flows(...) call's on_create hook must be preserved.
+	if v, ok := f1.GetMeta("tier"); !ok || v != "gold" {
+		t.Fatalf("GetMeta(tier) = (%v, %v); want (gold, true)", v, ok)
+	}
+	// First flows(...) call's max_flows = 1 must be preserved.
+	if _, _, _, err := res.Flows.Track(ctx, flow.Tuple{
+		Proto: proto.UDP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:1002"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
+	}, 10, nil); err == nil {
+		t.Fatal("expected max_flows = 1 from first flows() call to be preserved")
+	}
+	// Second flows(...) call's udp_timeout = 50ms must take effect.
+	if reaped := res.Flows.ReapExpired(ctx, time.Now().Add(100*time.Millisecond)); reaped != 1 {
+		t.Fatalf("ReapExpired(+100ms) = %d; want 1 (udp_timeout=50ms)", reaped)
+	}
+
+	// flows(enabled = False) still disables flow tracking even after earlier calls.
+	disabledScript := `
+flows(max_flows = 10)
+flows(enabled = False)
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	res2, err := config.Load("flows_disable.star", disabledScript, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load disabled: %v", err)
+	}
+	defer func() { _ = res2.Close() }()
+	if res2.Flows != nil {
+		t.Fatal("expected nil flow table after flows(enabled = False)")
 	}
 }
