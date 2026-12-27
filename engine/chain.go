@@ -51,6 +51,7 @@ type Chain struct {
 
 var (
 	_ Output          = (*Chain)(nil)
+	_ ControlOutput   = (*Chain)(nil)
 	_ MetricsReporter = (*Chain)(nil)
 )
 
@@ -95,6 +96,9 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 		c.errors.Add(1)
 		return fmt.Errorf("chain %q: nil packet", c.name)
 	}
+	if pkt.EOF {
+		return c.WriteControl(ctx, pkt)
+	}
 
 	c.packetsIn.Add(1)
 
@@ -124,6 +128,38 @@ func (c *Chain) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	c.packetsOut.Add(1)
+	return nil
+}
+
+// WriteControl forwards a transport control packet (such as pkt.EOF) through
+// any ControlTransformers in the Chain and on to the terminal Output if it
+// implements ControlOutput, without incrementing data-plane packet counters.
+func (c *Chain) WriteControl(ctx context.Context, pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("chain %q: nil packet", c.name)
+	}
+
+	cur := pkt
+	for _, t := range c.transformers {
+		ct, ok := t.(ControlTransformer)
+		if !ok {
+			continue
+		}
+		next, action, err := ct.ProcessControl(ctx, cur)
+		if err != nil {
+			return fmt.Errorf("chain %q transformer %q: %w", c.name, t.Name(), err)
+		}
+		if action == Drop || next == nil {
+			return nil
+		}
+		cur = next
+	}
+
+	if co, ok := c.output.(ControlOutput); ok {
+		if err := co.WriteControl(ctx, cur); err != nil {
+			return fmt.Errorf("chain %q output %q: %w", c.name, c.output.Name(), err)
+		}
+	}
 	return nil
 }
 

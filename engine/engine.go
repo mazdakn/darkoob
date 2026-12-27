@@ -479,11 +479,32 @@ func (e *Engine) graphLocked(checkCycles bool) (*graphInfo, error) {
 }
 
 func (e *Engine) deliver(ctx context.Context, stage string, chain *Chain, pkt *packet.Packet) {
+	if pkt != nil && pkt.EOF {
+		e.attachFlowLookup(chain, pkt)
+		if writeErr := chain.WriteControl(ctx, pkt); writeErr != nil && !isCtxDone(writeErr) {
+			e.handleError(stage, writeErr)
+		}
+		return
+	}
 	if !e.trackPacket(ctx, chain, pkt) {
 		return
 	}
 	if writeErr := chain.Write(ctx, pkt); writeErr != nil && !isCtxDone(writeErr) {
 		e.handleError(stage, writeErr)
+	}
+}
+
+func (e *Engine) attachFlowLookup(chain *Chain, pkt *packet.Packet) {
+	if e.flows == nil || !chain.TracksFlows() || pkt.Flow != nil {
+		return
+	}
+	if f, dir, ok := e.flows.Lookup(flow.Tuple{
+		Proto: pkt.Proto,
+		Src:   pkt.Src,
+		Dst:   pkt.Dst,
+	}); ok {
+		pkt.Flow = f
+		pkt.Direction = dir
 	}
 }
 

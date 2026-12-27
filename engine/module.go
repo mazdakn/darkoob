@@ -79,6 +79,24 @@ type Output interface {
 	Write(ctx context.Context, pkt *packet.Packet) error
 }
 
+// ControlTransformer is an optional interface implemented by Transformers
+// (such as modules/transform/echo) that inspect or rewrite transport control
+// packets (e.g. pkt.EOF). Transformers that do not implement
+// ControlTransformer are bypassed for control packets so data-plane filters,
+// L7 inspectors, and payload rewriters do not misinterpret empty stream EOF
+// signals.
+type ControlTransformer interface {
+	ProcessControl(ctx context.Context, pkt *packet.Packet) (*packet.Packet, Action, error)
+}
+
+// ControlOutput is an optional interface implemented by Outputs that handle
+// transport control packets (such as pkt.EOF for TCP half-close propagation).
+// Chain, Router, and FanOut forward control packets only to downstream outputs
+// implementing ControlOutput; other outputs are skipped.
+type ControlOutput interface {
+	WriteControl(ctx context.Context, pkt *packet.Packet) error
+}
+
 // StatusReporter is an optional interface implemented by modules that expose
 // a startup status message and structured attributes for logging.
 type StatusReporter interface {

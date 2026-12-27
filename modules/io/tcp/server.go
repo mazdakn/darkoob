@@ -87,10 +87,10 @@ type Server struct {
 }
 
 var (
-	_ engine.Input          = (*Server)(nil)
-	_ engine.StatusReporter = (*Server)(nil)
-	_ io.Closer             = (*Server)(nil)
-	_ netutil.ReplyWriter   = (*Server)(nil)
+	_ engine.Input               = (*Server)(nil)
+	_ engine.StatusReporter      = (*Server)(nil)
+	_ io.Closer                  = (*Server)(nil)
+	_ netutil.ControlReplyWriter = (*Server)(nil)
 )
 
 // NewServer binds a TCP listener and returns a ready-to-run Server.
@@ -212,13 +212,21 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 	}
 }
 
+type streamOutcome uint8
+
+const (
+	streamClosed streamOutcome = iota
+	streamEOF
+	streamErr
+)
+
 func readTCPStream(
 	sess *session.Session[*tcpConn],
 	bufSize int,
 	src, dst netip.AddrPort,
 	onChunk func(*packet.Packet) bool,
 	onErr func(error),
-) (eof bool) {
+) streamOutcome {
 	buf := make([]byte, bufSize)
 	for {
 		n, err := sess.Value.conn.Read(buf)
@@ -232,20 +240,20 @@ func readTCPStream(
 				Size:    uint32(n),
 			}
 			if !onChunk(pkt) {
-				return false
+				return streamClosed
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return true
+				return streamEOF
 			}
 			if errors.Is(err, net.ErrClosed) {
-				return false
+				return streamClosed
 			}
 			if onErr != nil {
 				onErr(err)
 			}
-			return false
+			return streamErr
 		}
 	}
 }
@@ -255,7 +263,7 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 		s.conns.Remove(sess)
 		return
 	}
-	eof := readTCPStream(
+	outcome := readTCPStream(
 		sess,
 		s.readBuf,
 		sess.Key,
@@ -271,17 +279,49 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*tcpCon
 		},
 		nil,
 	)
-	if !eof {
-		// On io.EOF (client half-close), keep the connection open for
-		// reverse-chain replies until idle timeout or close.
+	switch outcome {
+	case streamEOF:
+		if sess.Value.markReadClosed() {
+			s.conns.Remove(sess)
+		}
+		s.emitEOF(ctx, sess, emit)
+	case streamErr:
+		wasClosed := false
+		select {
+		case <-sess.Closed():
+			wasClosed = true
+		default:
+		}
+		s.conns.Remove(sess)
+		if !wasClosed {
+			s.emitEOF(ctx, sess, emit)
+		}
+	default:
 		s.conns.Remove(sess)
 	}
 }
 
-// ReplyOutput returns a engine.Output that writes each packet's Payload back
-// over the connected client's TCP socket identified by pkt.Dst.
+func (s *Server) emitEOF(ctx context.Context, sess *session.Session[*tcpConn], emit engine.EmitFunc) {
+	if ctx.Err() != nil {
+		return
+	}
+	if emitErr := emit(ctx, &packet.Packet{
+		Src:   sess.Key,
+		Dst:   s.localAddr,
+		Proto: proto.TCP,
+		EOF:   true,
+	}); emitErr != nil && ctx.Err() == nil {
+		s.logger.Error("tcp server emit error", "module", s.name, "client", sess.Key, "err", emitErr)
+	}
+}
+
+// ReplyOutput returns an engine.Output (and engine.ControlOutput) that writes
+// each packet's Payload back over the connected client's TCP socket identified
+// by pkt.Dst, and propagates stream EOF half-closes.
 func (s *Server) ReplyOutput() engine.Output {
-	return netutil.ReplyOutput[*Server]{Parent: s}
+	return netutil.ControlReplyOutput[*Server]{
+		ReplyOutput: netutil.ReplyOutput[*Server]{Parent: s},
+	}
 }
 
 // Close closes the TCP listener and all active client connections. Safe to
@@ -298,6 +338,9 @@ func (s *Server) Close() error {
 // WriteReply writes pkt.Payload back over the connected client's TCP socket
 // identified by pkt.Dst.
 func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
+	if pkt != nil && pkt.EOF {
+		return s.WriteReplyControl(ctx, pkt)
+	}
 	dst, err := netutil.PrepareReplyDst("tcp server", s.name, ctx, pkt)
 	if err != nil {
 		return err
@@ -317,5 +360,32 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 		return fmt.Errorf("tcp server %q reply write to %s: %w", s.name, dst, err)
 	}
 	sess.Touch()
+	return nil
+}
+
+// WriteReplyControl handles reverse-chain transport control packets (such as
+// pkt.EOF) by half-closing the matching client TCP connection and removing
+// the session once both halves have closed.
+func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("tcp server %q reply: nil packet", s.name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if !pkt.EOF || !pkt.Dst.IsValid() || pkt.Dst.Port() == 0 {
+		return nil
+	}
+	dst := netutil.NormalizeAddrPort(pkt.Dst)
+	sess, ok := s.conns.Get(dst)
+	if !ok {
+		return nil
+	}
+	bothClosed, err := sess.Value.closeWrite()
+	if bothClosed || err != nil {
+		s.conns.Remove(sess)
+	}
 	return nil
 }

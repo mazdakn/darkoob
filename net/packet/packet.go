@@ -46,6 +46,13 @@ type Packet struct {
 	// Direction indicates whether this packet is travelling forward (initiator
 	// to responder) or reverse within Flow.
 	Direction flow.Direction
+
+	// EOF marks a stream-oriented end-of-stream (half-close / FIN) control
+	// signal emitted by stream inputs such as modules/io/tcp. Stream EOF
+	// packets carry no payload and propagate via engine.ControlTransformer and
+	// engine.ControlOutput without triggering data-plane transformers, filters,
+	// or packet counters.
+	EOF bool
 }
 
 // SetMeta stores a key/value entry on the packet, initializing Meta lazily.

@@ -30,9 +30,10 @@ func TestServerConfigValidation(t *testing.T) {
 
 func TestServerEchoAndHalfCloseReply(t *testing.T) {
 	srv, err := tcp.NewServer(tcp.ServerConfig{
-		Name:        "edge",
-		ListenAddr:  "127.0.0.1:0",
-		IdleTimeout: 2 * time.Second,
+		Name:           "edge",
+		ListenAddr:     "127.0.0.1:0",
+		MaxConnections: 1,
+		IdleTimeout:    30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -65,26 +66,29 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 		_ = eng.Stop(stopCtx)
 	}()
 
-	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
+	// Run two sequential connections against MaxConnections=1 and a 30s
+	// IdleTimeout to verify both EOF propagation (io.ReadAll completes
+	// immediately) and immediate session reclamation once both halves close.
+	for _, msg := range []string{"hello", "second"} {
+		conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("Dial(%s): %v", msg, err)
+		}
+		if _, err := conn.Write([]byte(msg)); err != nil {
+			_ = conn.Close()
+			t.Fatalf("Write(%s): %v", msg, err)
+		}
+		_ = conn.(*net.TCPConn).CloseWrite()
 
-	// Write then half-close (CloseWrite) — server must still deliver the reply.
-	if _, err := conn.Write([]byte("hello")); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	_ = conn.(*net.TCPConn).CloseWrite()
-
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 32)
-	n, err := io.ReadAtLeast(conn, buf, len("re:hello"))
-	if err != nil {
-		t.Fatalf("Read reply: %v", err)
-	}
-	if string(buf[:n]) != "re:hello" {
-		t.Fatalf("reply = %q; want re:hello", buf[:n])
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, err := io.ReadAll(conn)
+		_ = conn.Close()
+		if err != nil {
+			t.Fatalf("ReadAll(%s): %v", msg, err)
+		}
+		if string(got) != "re:"+msg {
+			t.Fatalf("reply(%s) = %q; want re:%s", msg, got, msg)
+		}
 	}
 }
 

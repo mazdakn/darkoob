@@ -34,6 +34,7 @@ type Options[T any] struct {
 	ReplyBuffer    int
 	DisableReplies bool
 	MatchTarget    bool
+	KeepOnReadExit bool
 	OnClose        func(T)
 	ReadLoop       func(*Session[T])
 }
@@ -69,13 +70,14 @@ func (s *Session[T]) close(onClose func(T)) {
 // Table manages bounded, idle-reaped bidirectional sessions keyed by client
 // address and buffers upstream reply packets for a ReplyInput consumer.
 type Table[T any] struct {
-	label       string
-	name        string
-	timeout     time.Duration
-	maxSessions int
-	matchTarget bool
-	onClose     func(T)
-	readLoop    func(*Session[T])
+	label          string
+	name           string
+	timeout        time.Duration
+	maxSessions    int
+	matchTarget    bool
+	keepOnReadExit bool
+	onClose        func(T)
+	readLoop       func(*Session[T])
 
 	mu            sync.Mutex
 	sessions      map[netip.AddrPort]*Session[T]
@@ -103,16 +105,17 @@ func New[T any](opts Options[T]) *Table[T] {
 		replies = make(chan *packet.Packet, replyBuf)
 	}
 	return &Table[T]{
-		label:       opts.Label,
-		name:        opts.Name,
-		timeout:     timeout,
-		maxSessions: opts.MaxSessions,
-		matchTarget: opts.MatchTarget,
-		onClose:     opts.OnClose,
-		readLoop:    opts.ReadLoop,
-		sessions:    make(map[netip.AddrPort]*Session[T]),
-		replies:     replies,
-		done:        make(chan struct{}),
+		label:          opts.Label,
+		name:           opts.Name,
+		timeout:        timeout,
+		maxSessions:    opts.MaxSessions,
+		matchTarget:    opts.MatchTarget,
+		keepOnReadExit: opts.KeepOnReadExit,
+		onClose:        opts.OnClose,
+		readLoop:       opts.ReadLoop,
+		sessions:       make(map[netip.AddrPort]*Session[T]),
+		replies:        replies,
+		done:           make(chan struct{}),
 	}
 }
 
@@ -179,7 +182,9 @@ func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop bool) (*S
 	t.ensureReaperLocked()
 	if runReadLoop && t.readLoop != nil {
 		t.wg.Go(func() {
-			defer t.Remove(sess)
+			if !t.keepOnReadExit {
+				defer t.Remove(sess)
+			}
 			t.readLoop(sess)
 		})
 	}

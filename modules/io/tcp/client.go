@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
@@ -47,9 +48,15 @@ func (c ClientConfig) Validate() error {
 	return nil
 }
 
+const (
+	tcpReadClosed uint32 = 1 << iota
+	tcpWriteClosed
+)
+
 type tcpConn struct {
 	conn    *net.TCPConn
 	writeMu sync.Mutex
+	closed  atomic.Uint32
 }
 
 func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
@@ -58,6 +65,26 @@ func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
 	_ = tc.conn.SetWriteDeadline(time.Now().Add(timeout))
 	_, err := tc.conn.Write(payload)
 	return err
+}
+
+// closeWrite sends a TCP FIN on the write half of the connection (at most
+// once) and reports whether both read and write halves are now closed.
+func (tc *tcpConn) closeWrite() (bothClosed bool, err error) {
+	tc.writeMu.Lock()
+	if tc.closed.Load()&tcpWriteClosed != 0 {
+		tc.writeMu.Unlock()
+		return tc.closed.Load()&tcpReadClosed != 0, nil
+	}
+	err = tc.conn.CloseWrite()
+	old := tc.closed.Or(tcpWriteClosed)
+	tc.writeMu.Unlock()
+	return old&tcpReadClosed != 0, err
+}
+
+// markReadClosed records that the peer closed its write half (io.EOF) and
+// reports whether both read and write halves are now closed.
+func (tc *tcpConn) markReadClosed() bool {
+	return tc.closed.Or(tcpReadClosed)&tcpWriteClosed != 0
 }
 
 func closeTCPConn(tc *tcpConn) {
@@ -84,6 +111,7 @@ type Client struct {
 
 var (
 	_ engine.Output         = (*Client)(nil)
+	_ engine.ControlOutput  = (*Client)(nil)
 	_ engine.StatusReporter = (*Client)(nil)
 	_ io.Closer             = (*Client)(nil)
 )
@@ -137,6 +165,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		ReplyBuffer:    cfg.ReplyBufferSize,
 		DisableReplies: !cfg.Bidirectional,
 		MatchTarget:    cfg.Bidirectional,
+		KeepOnReadExit: cfg.Bidirectional,
 		OnClose:        closeTCPConn,
 		ReadLoop:       readLoop,
 	})
@@ -160,6 +189,9 @@ func (c *Client) Status() (string, []slog.Attr) {
 
 // Write sends pkt.Payload to the resolved upstream TCP address.
 func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
+	if pkt != nil && pkt.EOF {
+		return c.WriteControl(ctx, pkt)
+	}
 	target, err := session.PrepareClientWrite("tcp client", c.name, ctx, pkt, c.usePacketDst, c.remoteAddr)
 	if err != nil {
 		return err
@@ -191,6 +223,33 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
 	}
 	sess.Touch()
+	return nil
+}
+
+// WriteControl handles transport control packets (such as pkt.EOF) by
+// half-closing the matching bidirectional upstream TCP session without dialing
+// a new connection.
+func (c *Client) WriteControl(ctx context.Context, pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("tcp client %q: nil packet", c.name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if !pkt.EOF || !c.bidirectional || !pkt.Src.IsValid() {
+		return nil
+	}
+	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
+	sess, ok := c.sessions.Get(clientAddr)
+	if !ok {
+		return nil
+	}
+	bothClosed, err := sess.Value.closeWrite()
+	if bothClosed || err != nil {
+		c.sessions.Remove(sess)
+	}
 	return nil
 }
 
@@ -250,7 +309,7 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
-	readTCPStream(
+	outcome := readTCPStream(
 		sess,
 		c.readBuf,
 		sess.Target,
@@ -267,4 +326,31 @@ func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {
 			}
 		},
 	)
+	switch outcome {
+	case streamEOF:
+		c.sessions.EmitReply(sess, &packet.Packet{
+			Src:   sess.Target,
+			Dst:   sess.Key,
+			Proto: proto.TCP,
+			EOF:   true,
+		})
+		if sess.Value.markReadClosed() {
+			c.sessions.Remove(sess)
+		}
+	case streamErr:
+		select {
+		case <-sess.Closed():
+		case <-c.sessions.Done():
+		default:
+			c.sessions.EmitReply(sess, &packet.Packet{
+				Src:   sess.Target,
+				Dst:   sess.Key,
+				Proto: proto.TCP,
+				EOF:   true,
+			})
+		}
+		c.sessions.Remove(sess)
+	default:
+		c.sessions.Remove(sess)
+	}
 }

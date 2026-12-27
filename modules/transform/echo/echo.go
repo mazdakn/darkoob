@@ -27,7 +27,10 @@ type Echo struct {
 	prefix []byte
 }
 
-var _ engine.Transformer = (*Echo)(nil)
+var (
+	_ engine.Transformer        = (*Echo)(nil)
+	_ engine.ControlTransformer = (*Echo)(nil)
+)
 
 // New creates an Echo transformer with the supplied configuration.
 func New(cfg Config) *Echo {
@@ -64,7 +67,7 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, e
 	}
 	pkt.InvalidateCaptureRaw()
 
-	if len(e.prefix) > 0 {
+	if !pkt.EOF && len(e.prefix) > 0 {
 		buf := make([]byte, len(e.prefix)+len(pkt.Payload))
 		copy(buf, e.prefix)
 		copy(buf[len(e.prefix):], pkt.Payload)
@@ -72,4 +75,10 @@ func (e *Echo) Process(_ context.Context, pkt *packet.Packet) (*packet.Packet, e
 	}
 
 	return pkt, engine.Continue, nil
+}
+
+// ProcessControl implements engine.ControlTransformer by swapping endpoints
+// on transport control packets (such as TCP EOF) without prepending Prefix.
+func (e *Echo) ProcessControl(ctx context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
+	return e.Process(ctx, pkt)
 }

@@ -144,6 +144,32 @@ func TestEchoFlipsFlowDirection(t *testing.T) {
 	}
 }
 
+func TestEchoControlEOFSwapsWithoutPrefix(t *testing.T) {
+	e := echo.New(echo.Config{Prefix: []byte("re:")})
+	pkt := &packet.Packet{
+		Proto:        proto.TCP,
+		Src:          netip.MustParseAddrPort("10.0.0.1:4000"),
+		Dst:          netip.MustParseAddrPort("10.0.0.2:9000"),
+		IngressIface: "eth0",
+		EgressIface:  "eth1",
+		EOF:          true,
+	}
+
+	out, act, err := e.ProcessControl(context.Background(), pkt)
+	if err != nil || act != engine.Continue {
+		t.Fatalf("ProcessControl = (%v, %v); want (Continue, nil)", act, err)
+	}
+	if !out.EOF || len(out.Payload) != 0 || out.Size != 0 {
+		t.Fatalf("expected EOF preserved with empty payload, got EOF=%v payload=%q size=%d", out.EOF, out.Payload, out.Size)
+	}
+	if out.Src.String() != "10.0.0.2:9000" || out.Dst.String() != "10.0.0.1:4000" {
+		t.Fatalf("endpoints = (%s -> %s); want 10.0.0.2:9000 -> 10.0.0.1:4000", out.Src, out.Dst)
+	}
+	if out.IngressIface != "eth1" || out.EgressIface != "eth0" {
+		t.Fatalf("ifaces = (%q, %q); want (eth1, eth0)", out.IngressIface, out.EgressIface)
+	}
+}
+
 func TestEchoNilPacket(t *testing.T) {
 	e := echo.New(echo.Config{})
 	if _, act, err := e.Process(context.Background(), nil); err == nil || act != engine.Drop {

@@ -3,6 +3,7 @@ package config_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -1202,12 +1203,11 @@ chain("reverse", input = [api.reply, web.reply], fan_in = True, output = edge.re
 		req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\n\r\n", host)
 		_, _ = c.Write([]byte(req))
 		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 64)
-		n, err := c.Read(buf)
+		got, err := io.ReadAll(c)
 		if err != nil {
-			t.Fatalf("Read(%s): %v", host, err)
+			t.Fatalf("ReadAll(%s): %v", host, err)
 		}
-		return string(buf[:n])
+		return string(got)
 	}
 
 	if got := probe("api.local"); got != "API_BACKEND" {

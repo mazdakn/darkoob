@@ -957,6 +957,123 @@ func TestEngineNonComparableLeafOutputDoesNotPanic(t *testing.T) {
 	}
 }
 
+type controlCaptureOutput struct {
+	name     string
+	mu       sync.Mutex
+	data     []*packet.Packet
+	controls []*packet.Packet
+}
+
+func (c *controlCaptureOutput) Name() string { return c.name }
+func (c *controlCaptureOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	c.mu.Lock()
+	c.data = append(c.data, pkt)
+	c.mu.Unlock()
+	return nil
+}
+func (c *controlCaptureOutput) WriteControl(_ context.Context, pkt *packet.Packet) error {
+	c.mu.Lock()
+	c.controls = append(c.controls, pkt)
+	c.mu.Unlock()
+	return nil
+}
+
+func TestControlEOFPropagationAndCounters(t *testing.T) {
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+
+	var txCalls atomic.Int32
+	dataOnlyTx := &funcTransformer{
+		name: "data-only",
+		fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
+			txCalls.Add(1)
+			return pkt, engine.Continue, nil
+		},
+	}
+
+	ctrlA := &controlCaptureOutput{name: "ctrl-a"}
+	ctrlB := &controlCaptureOutput{name: "ctrl-b"}
+	nonCtrl := &captureOutput{name: "non-ctrl"}
+
+	rt, _ := engine.NewRouter(engine.RouterConfig{
+		Name:     "r",
+		Branches: []engine.Output{ctrlA, ctrlB, nonCtrl},
+		Route:    func(*packet.Packet) int { return 0 },
+	})
+	fo, _ := engine.NewFanOut(engine.FanOutConfig{
+		Name:     "fo",
+		Branches: []engine.Output{rt, nonCtrl},
+	})
+	ch, _ := engine.NewChain(engine.ChainConfig{
+		Name:         "main",
+		Transformers: []engine.Transformer{dataOnlyTx},
+		Output:       fo,
+	})
+
+	dataPkt := &packet.Packet{
+		Proto:   proto.TCP,
+		Src:     netip.MustParseAddrPort("10.0.0.1:4000"),
+		Dst:     netip.MustParseAddrPort("10.0.0.2:80"),
+		Payload: []byte("hi"),
+		Size:    2,
+	}
+	eofKnown := &packet.Packet{
+		Proto: proto.TCP,
+		Src:   dataPkt.Src,
+		Dst:   dataPkt.Dst,
+		EOF:   true,
+	}
+	eofUnknown := &packet.Packet{
+		Proto: proto.TCP,
+		Src:   netip.MustParseAddrPort("10.0.0.9:5000"),
+		Dst:   dataPkt.Dst,
+		EOF:   true,
+	}
+
+	eng := engine.New(engine.Config{Flows: tbl})
+	_ = eng.AddChain(ch)
+	_ = eng.Bind("main", &sliceInput{name: "in", pkts: []*packet.Packet{dataPkt, eofKnown, eofUnknown}})
+
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if txCalls.Load() != 1 {
+		t.Errorf("dataOnlyTx called %d times; want 1", txCalls.Load())
+	}
+	if len(nonCtrl.packets()) != 1 {
+		t.Errorf("nonCtrl received %d packets; want 1", len(nonCtrl.packets()))
+	}
+	if len(ctrlA.data) != 1 || len(ctrlA.controls) != 2 {
+		t.Errorf("ctrlA data=%d controls=%d; want 1, 2", len(ctrlA.data), len(ctrlA.controls))
+	}
+	if len(ctrlB.data) != 0 || len(ctrlB.controls) != 2 {
+		t.Errorf("ctrlB data=%d controls=%d; want 0, 2", len(ctrlB.data), len(ctrlB.controls))
+	}
+	if ctrlA.controls[0].Flow == nil {
+		t.Errorf("expected known EOF packet to attach existing Flow via Lookup")
+	}
+	if ctrlA.controls[1].Flow != nil {
+		t.Errorf("expected unknown EOF packet not to create a Flow")
+	}
+
+	stats := eng.Stats()
+	if stats.Flows.Created != 1 {
+		t.Errorf("flows Created = %d; want 1", stats.Flows.Created)
+	}
+	if stats.Chains["main"].PacketsIn != 1 || stats.Chains["main"].PacketsOut != 1 {
+		t.Errorf("chain stats = %+v; want in=1 out=1", stats.Chains["main"])
+	}
+	if stats.FanOuts["fo"].PacketsIn != 1 || stats.FanOuts["fo"].Dispatched != 2 {
+		t.Errorf("fanout stats = %+v; want in=1 dispatched=2", stats.FanOuts["fo"])
+	}
+	if rt.Stats().PacketsIn != 1 || rt.Stats().Dispatched != 1 {
+		t.Errorf("router stats = %+v; want in=1 dispatched=1", rt.Stats())
+	}
+}
+
 type discardOutput struct{}
 
 func (discardOutput) Name() string                                    { return "discard" }

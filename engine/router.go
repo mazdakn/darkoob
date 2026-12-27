@@ -44,6 +44,7 @@ type Router struct {
 
 var (
 	_ Output          = (*Router)(nil)
+	_ ControlOutput   = (*Router)(nil)
 	_ MetricsReporter = (*Router)(nil)
 )
 
@@ -71,6 +72,9 @@ func (r *Router) Write(ctx context.Context, pkt *packet.Packet) error {
 		r.errors.Add(1)
 		return fmt.Errorf("router %q: nil packet", r.name)
 	}
+	if pkt.EOF {
+		return r.WriteControl(ctx, pkt)
+	}
 	r.packetsIn.Add(1)
 	idx := r.route(pkt)
 	if idx < 0 || idx >= len(r.branches) {
@@ -86,6 +90,44 @@ func (r *Router) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 	r.dispatched.Add(1)
 	return nil
+}
+
+// WriteControl forwards a transport control packet (such as pkt.EOF) to every
+// downstream branch implementing ControlOutput so stream closes reach the
+// owning upstream regardless of how earlier data packets were routed.
+func (r *Router) WriteControl(ctx context.Context, pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("router %q: nil packet", r.name)
+	}
+	lastControl := -1
+	for i, b := range r.branches {
+		if _, ok := b.(ControlOutput); ok {
+			lastControl = i
+		}
+	}
+	if lastControl < 0 {
+		return nil
+	}
+	var firstErr error
+	for i := 0; i <= lastControl; i++ {
+		co, ok := r.branches[i].(ControlOutput)
+		if !ok {
+			continue
+		}
+		outPkt := pkt
+		if i < lastControl {
+			outPkt = pkt.Clone()
+		}
+		if err := co.WriteControl(ctx, outPkt); err != nil {
+			if isCtxDone(err) {
+				return fmt.Errorf("router %q branch %q: %w", r.name, r.branches[i].Name(), err)
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("router %q branch %q: %w", r.name, r.branches[i].Name(), err)
+			}
+		}
+	}
+	return firstErr
 }
 
 // Stats returns a point-in-time snapshot of the Router's counters.

@@ -66,6 +66,7 @@ type FanOut struct {
 
 var (
 	_ Output          = (*FanOut)(nil)
+	_ ControlOutput   = (*FanOut)(nil)
 	_ MetricsReporter = (*FanOut)(nil)
 )
 
@@ -125,7 +126,15 @@ func (f *FanOut) start(ctx context.Context, onErr func(stage string, err error))
 		b := branch
 		run.wg.Go(func() {
 			for pkt := range ch {
-				if err := b.Write(ctx, pkt); err != nil {
+				var err error
+				if pkt.EOF {
+					if co, ok := b.(ControlOutput); ok {
+						err = co.WriteControl(ctx, pkt)
+					}
+				} else {
+					err = b.Write(ctx, pkt)
+				}
+				if err != nil {
 					if isCtxDone(err) {
 						continue
 					}
@@ -164,6 +173,9 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		f.errors.Add(1)
 		return fmt.Errorf("fan-out %q: nil packet", f.name)
+	}
+	if pkt.EOF {
+		return f.WriteControl(ctx, pkt)
 	}
 
 	f.mu.RLock()
@@ -206,6 +218,79 @@ func (f *FanOut) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 	return nil
+}
+
+// WriteControl enqueues a transport control packet (such as pkt.EOF) onto each
+// branch that implements ControlOutput, preserving FIFO ordering behind prior
+// data packets without incrementing data-plane packet counters.
+func (f *FanOut) WriteControl(ctx context.Context, pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("fan-out %q: nil packet", f.name)
+	}
+
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	run := f.active.Load()
+	if run == nil {
+		return fmt.Errorf("fan-out %q: not started", f.name)
+	}
+
+	lastControl := -1
+	for i, b := range f.branches {
+		if _, ok := b.(ControlOutput); ok {
+			lastControl = i
+		}
+	}
+	if lastControl < 0 {
+		return nil
+	}
+
+	for i := 0; i <= lastControl; i++ {
+		if _, ok := f.branches[i].(ControlOutput); !ok {
+			continue
+		}
+		ch := run.chans[i]
+		if f.backpressure == BackpressureDropNewest {
+			select {
+			case <-run.stopCh:
+				return context.Canceled
+			default:
+			}
+			if len(ch) == cap(ch) {
+				continue
+			}
+		}
+		outPkt := pkt
+		if i < lastControl {
+			outPkt = pkt.Clone()
+		}
+		if err := f.enqueueControl(ctx, ch, run.stopCh, outPkt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *FanOut) enqueueControl(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet) error {
+	if f.backpressure == BackpressureDropNewest {
+		select {
+		case <-stopCh:
+			return context.Canceled
+		case ch <- pkt:
+		default:
+		}
+		return nil
+	}
+
+	select {
+	case ch <- pkt:
+		return nil
+	case <-stopCh:
+		return context.Canceled
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet) error {
