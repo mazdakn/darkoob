@@ -24,7 +24,7 @@ Complete reference for darkoob's sandboxed Starlark pipeline DSL (`darkoob run`,
 
 ### Variables: `var(name, default=...)` and `vars`
 
-Injected via `--var key=value` (CLI) or `config.LoadConfig.Vars` (Go). `var(name)` raises an error if unset and no default is provided. `vars` is a frozen dict of all supplied string variables.
+Injected via `--var key=value` / `--var-file path` (CLI) or `config.LoadConfig.Vars` (Go). Prefer `--var-file` (with `0600` permissions) for secrets such as WireGuard keys so they are not exposed in process arguments. `var(name)` raises an error if unset and no default is provided. `vars` is a frozen dict of all supplied string variables.
 
 ### `engine(...)`
 

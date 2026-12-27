@@ -22,6 +22,7 @@ import (
 type runConfig struct {
 	configPath  string
 	vars        []string
+	varFiles    []string
 	metricsAddr string
 }
 
@@ -43,7 +44,7 @@ func newRunCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars)
+	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
 	cmd.Flags().StringVar(&cfg.metricsAddr, "metrics-addr", "", "Optional HTTP listen address for /metrics, /debug/flows, and /healthz")
 	return cmd
 }
@@ -68,7 +69,7 @@ func newValidateCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars)
+	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
 	return cmd
 }
 
@@ -94,7 +95,7 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars)
+	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
 	cmd.Flags().StringVarP(&format, "format", "f", "mermaid", "Output diagram format (mermaid|dot)")
 	return cmd
 }
@@ -108,7 +109,7 @@ func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLeve
 	if err != nil {
 		return "", config.LoadConfig{}, err
 	}
-	vars, err := parseVars(cfg.vars)
+	vars, err := loadVars(cfg.varFiles, cfg.vars)
 	if err != nil {
 		return "", config.LoadConfig{}, err
 	}
@@ -126,10 +127,11 @@ func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLeve
 	return path, loadCfg, nil
 }
 
-func addConfigFlags(cmd *cobra.Command, configPath *string, vars *[]string) {
+func addConfigFlags(cmd *cobra.Command, configPath *string, vars, varFiles *[]string) {
 	f := cmd.Flags()
 	f.StringVarP(configPath, "config", "c", "", "Path to a Starlark pipeline configuration script")
 	f.StringArrayVar(vars, "var", nil, "Config script variable in key=value form (repeatable)")
+	f.StringArrayVar(varFiles, "var-file", nil, "Path to a file of key=value config variables (repeatable; safer than --var for secrets)")
 }
 
 func resolveConfigPath(flagPath string, args []string) (string, error) {
@@ -341,11 +343,32 @@ func runEngine(ctx context.Context, eng *engine.Engine, logger *slog.Logger) err
 	return runErr
 }
 
-func parseVars(entries []string) (map[string]string, error) {
-	if len(entries) == 0 {
+func loadVars(varFiles, entries []string) (map[string]string, error) {
+	if len(varFiles) == 0 && len(entries) == 0 {
 		return nil, nil
 	}
 	out := make(map[string]string, len(entries))
+	for _, path := range varFiles {
+		data, err := dkstar.ReadScriptFile(path, dkstar.MaxScriptBytes)
+		if err != nil {
+			return nil, fmt.Errorf("read --var-file %q: %w", path, err)
+		}
+		lineNum := 0
+		for rawLine := range strings.SplitSeq(string(data), "\n") {
+			lineNum++
+			line := strings.TrimSuffix(rawLine, "\r")
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			k = strings.TrimSpace(k)
+			if !ok || k == "" {
+				return nil, fmt.Errorf("--var-file %q line %d: expected key=value", path, lineNum)
+			}
+			out[k] = v
+		}
+	}
 	for _, entry := range entries {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok || k == "" {

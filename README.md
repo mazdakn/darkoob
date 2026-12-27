@@ -126,6 +126,7 @@ Commands:
 Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 - `-c, --config` — path to a Starlark pipeline configuration script (or pass as positional arg)
 - `--var` — config script variable in `key=value` form (repeatable)
+- `--var-file` — path to a `key=value` variables file (repeatable; overrides applied in order before `--var`, avoiding secret exposure in process arguments)
 - `--metrics-addr` (`run` only) — HTTP address serving Prometheus `/metrics`, JSON `/debug/flows`, and `/healthz` (also configurable via `engine(metrics_addr = "127.0.0.1:9100")`)
 - `-f, --format` (`graph` only) — diagram output format (`mermaid` or `dot`, default `mermaid`)
 - `--log-level` — `debug`, `info`, `warn`, or `error` (persistent flag)

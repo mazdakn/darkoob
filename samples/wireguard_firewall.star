@@ -1,15 +1,15 @@
 # Pure-Go userspace WireGuard tunnel (io.tun <-> io.wireguard) with an inline
 # firewall filter dropping decrypted ICMP while allowing UDP, plus a pcap tap.
 #
-# Generate real keys first with `darkoob wg genkey` and pass them via --var.
+# Generate real keys first with `darkoob wg genkey` and pass them via a 0600
+# --var-file (recommended for secrets) or --var.
 #
 # Validate:
 #   darkoob validate samples/wireguard_firewall.star
 #
 # Run (requires CAP_NET_ADMIN / root for TUN):
 #   darkoob run samples/wireguard_firewall.star \
-#     --var private_key=<LOCAL_PRIVKEY> \
-#     --var peer_public_key=<PEER_PUBKEY> \
+#     --var-file wg.vars \
 #     --var peer_endpoint=198.51.100.10:51820
 
 tun_dev = io.tun(

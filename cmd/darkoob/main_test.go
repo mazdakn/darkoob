@@ -453,3 +453,55 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 		t.Fatal("timed out waiting for shutdown")
 	}
 }
+
+func TestVarFileLoadingAndPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	vf1 := filepath.Join(dir, "base.vars")
+	vf2 := filepath.Join(dir, "override.vars")
+	badVF := filepath.Join(dir, "bad.vars")
+	cfgPath := filepath.Join(dir, "pipeline.star")
+
+	if err := os.WriteFile(vf1, []byte("# comment\n\nprivate_key=AQEB==\r\nlisten=127.0.0.1:0\nprefix=from-file1:\n"), 0o600); err != nil {
+		t.Fatalf("write vf1: %v", err)
+	}
+	if err := os.WriteFile(vf2, []byte("prefix=from-file2:\n"), 0o600); err != nil {
+		t.Fatalf("write vf2: %v", err)
+	}
+	if err := os.WriteFile(badVF, []byte("not-a-pair\n"), 0o600); err != nil {
+		t.Fatalf("write badVF: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`
+srv = io.udp_server("edge", listen = var("listen"))
+tx  = transform.echo("ec", prefix = var("prefix"))
+if var("private_key") != "AQEB==":
+    fail("unexpected private_key")
+chain("main", input = srv, transforms = [tx], output = srv.reply)
+`), 0o600); err != nil {
+		t.Fatalf("write cfgPath: %v", err)
+	}
+
+	got, err := loadVars([]string{vf1, vf2}, []string{"prefix=from-cli:"})
+	if err != nil {
+		t.Fatalf("loadVars: %v", err)
+	}
+	if got["private_key"] != "AQEB==" || got["listen"] != "127.0.0.1:0" || got["prefix"] != "from-cli:" {
+		t.Fatalf("unexpected merged vars: %+v", got)
+	}
+
+	// CLI validate works with --var-file.
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"validate", cfgPath, "--var-file", vf1, "--var-file", vf2})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("validate with --var-file: %v", err)
+	}
+
+	// Malformed line and non-regular file (directory) both error cleanly.
+	if _, err := loadVars([]string{badVF}, nil); err == nil {
+		t.Fatal("expected error for malformed --var-file line")
+	}
+	if _, err := loadVars([]string{dir}, nil); err == nil {
+		t.Fatal("expected error for directory --var-file")
+	}
+}
