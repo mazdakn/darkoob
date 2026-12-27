@@ -302,46 +302,22 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		tsUsec = uint32(ts.Nanosecond() / 1000)
 	}
 
-	if w.buf != nil {
-		w.mu.Lock()
-		defer w.mu.Unlock()
+	var dst []byte
+	if w.buf == nil {
+		bp := scratchPool.Get().(*[]byte)
+		defer scratchPool.Put(bp)
 
-		if w.closed.Load() {
-			return fmt.Errorf("pcap %q: writer is closed", w.name)
+		need := packetHeaderSize + inclLen
+		dst = (*bp)[:0]
+		if cap(dst) < need {
+			dst = make([]byte, need)
+			*bp = dst
+		} else {
+			dst = dst[:need]
 		}
-		if w.maxPackets > 0 && w.packetsWritten.Load() >= w.maxPackets {
-			return nil
-		}
-		binary.LittleEndian.PutUint32(w.recHdr[0:4], tsSec)
-		binary.LittleEndian.PutUint32(w.recHdr[4:8], tsUsec)
-		binary.LittleEndian.PutUint32(w.recHdr[8:12], uint32(inclLen))
-		binary.LittleEndian.PutUint32(w.recHdr[12:16], origLen)
-		if _, err := w.buf.Write(w.recHdr[:]); err != nil {
-			return fmt.Errorf("pcap %q: write: %w", w.name, err)
-		}
-		if _, err := w.buf.Write(raw); err != nil {
-			return fmt.Errorf("pcap %q: write: %w", w.name, err)
-		}
-		w.packetsWritten.Add(1)
-		return nil
+		encodeRecordHeader(dst, tsSec, tsUsec, uint32(inclLen), origLen)
+		copy(dst[packetHeaderSize:], raw)
 	}
-
-	bp := scratchPool.Get().(*[]byte)
-	defer scratchPool.Put(bp)
-
-	need := packetHeaderSize + inclLen
-	dst := (*bp)[:0]
-	if cap(dst) < need {
-		dst = make([]byte, need)
-		*bp = dst
-	} else {
-		dst = dst[:need]
-	}
-	binary.LittleEndian.PutUint32(dst[0:4], tsSec)
-	binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
-	binary.LittleEndian.PutUint32(dst[8:12], uint32(inclLen))
-	binary.LittleEndian.PutUint32(dst[12:16], origLen)
-	copy(dst[packetHeaderSize:], raw)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -353,17 +329,34 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	if _, err := w.w.Write(dst); err != nil {
-		return fmt.Errorf("pcap %q: write: %w", w.name, err)
-	}
-	if w.syncWrites && w.syncFile != nil {
-		if err := w.syncFile.Sync(); err != nil {
-			return fmt.Errorf("pcap %q: sync: %w", w.name, err)
+	if w.buf != nil {
+		encodeRecordHeader(w.recHdr[:], tsSec, tsUsec, uint32(inclLen), origLen)
+		if _, err := w.buf.Write(w.recHdr[:]); err != nil {
+			return fmt.Errorf("pcap %q: write: %w", w.name, err)
+		}
+		if _, err := w.buf.Write(raw); err != nil {
+			return fmt.Errorf("pcap %q: write: %w", w.name, err)
+		}
+	} else {
+		if _, err := w.w.Write(dst); err != nil {
+			return fmt.Errorf("pcap %q: write: %w", w.name, err)
+		}
+		if w.syncWrites && w.syncFile != nil {
+			if err := w.syncFile.Sync(); err != nil {
+				return fmt.Errorf("pcap %q: sync: %w", w.name, err)
+			}
 		}
 	}
 
 	w.packetsWritten.Add(1)
 	return nil
+}
+
+func encodeRecordHeader(dst []byte, tsSec, tsUsec, inclLen, origLen uint32) {
+	binary.LittleEndian.PutUint32(dst[0:4], tsSec)
+	binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
+	binary.LittleEndian.PutUint32(dst[8:12], inclLen)
+	binary.LittleEndian.PutUint32(dst[12:16], origLen)
 }
 
 // Flush flushes any buffered PCAP data to the underlying output file.
