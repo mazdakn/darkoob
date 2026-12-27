@@ -199,17 +199,12 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		rs.cancel()
 	case <-rs.done:
 	}
 
-	stopErr := e.Stop(context.Background())
-	if stopErr == nil {
-		<-rs.done
-	}
-	if rs.fatalErr != nil {
-		return rs.fatalErr
-	}
-	return stopErr
+	<-rs.done
+	return rs.fatalErr
 }
 
 // Start launches all FanOut workers, FanIn multiplexers, and Input goroutines
@@ -580,37 +575,39 @@ func inspectGraph(chains map[string]*Chain, bindings []inputBinding) (*graphInfo
 		if out == nil {
 			return
 		}
-		if reflect.TypeOf(out).Comparable() {
-			if visiting[out] {
-				if cycleErr == nil {
-					cycleErr = fmt.Errorf("cycle detected in engine graph at %q", out.Name())
-				}
-				return
-			}
-			visiting[out] = true
-			defer delete(visiting, out)
-		}
-
 		inspectModule(out)
 
+		switch out.(type) {
+		case *Chain, *FanOut, *Router:
+		default:
+			return
+		}
+
+		if visiting[out] {
+			if cycleErr == nil {
+				cycleErr = fmt.Errorf("cycle detected in engine graph at %q", out.Name())
+			}
+			return
+		}
 		if cur, ok := nodeDepth[out]; ok && depth <= cur {
 			return
 		}
 
+		visiting[out] = true
+		defer delete(visiting, out)
+		nodeDepth[out] = depth
+
 		switch v := out.(type) {
 		case *Chain:
-			nodeDepth[v] = depth
 			for _, t := range v.transformers {
 				inspectModule(t)
 			}
 			walk(v.output, depth)
 		case *FanOut:
-			nodeDepth[v] = depth
 			for _, b := range v.branches {
 				walk(b, depth+1)
 			}
 		case *Router:
-			nodeDepth[v] = depth
 			for _, b := range v.branches {
 				walk(b, depth)
 			}

@@ -212,6 +212,33 @@ func TestInspectAllProtocolsAndFlowTagging(t *testing.T) {
 	if _, _, ok := inspect.ParseTLSClientHello(shortHS); ok {
 		t.Fatal("expected ParseTLSClientHello to reject hsLen < 38")
 	}
+	// Reject TLS ClientHello with sidLen > 32 or invalid ClientVersion minor > 4.
+	badSID := buildClientHello("a.example", "")
+	badSID[5+4+34] = 33
+	if _, _, ok := inspect.ParseTLSClientHello(badSID[:5+4+35]); ok {
+		t.Fatal("expected ParseTLSClientHello to reject sidLen > 32")
+	}
+	badVer := buildClientHello("a.example", "")
+	badVer[5+4+1] = 0x09
+	if _, _, ok := inspect.ParseTLSClientHello(badVer); ok {
+		t.Fatal("expected ParseTLSClientHello to reject invalid ClientVersion minor")
+	}
+	// Accept valid TLS ClientHello truncated inside CipherSuites.
+	fullCH := buildClientHello("a.example", "")
+	if _, _, ok := inspect.ParseTLSClientHello(fullCH[:5+4+34+1+3]); !ok {
+		t.Fatal("expected ParseTLSClientHello to accept snaplen-truncated CipherSuites")
+	}
+	// Reject malformed HTTP/1.x versions and DNS compression pointers into the 12-byte header.
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte("GET / HTTP/1.999\r\n\r\n")); ok {
+		t.Fatal("expected ParseHTTPRequest to reject HTTP/1.999")
+	}
+	badDNSPtr := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0xc0, 0x02, 0x00, 0x01, 0x00, 0x01,
+	}
+	if _, _, _, ok := inspect.ParseDNS(badDNSPtr); ok {
+		t.Fatal("expected ParseDNS to reject header compression pointer (< 12)")
+	}
 	for _, raw := range [][]byte{nil, {}, {0x16, 0x03, 0x01, 0x00, 0x02, 0x01}, shortHS, []byte("random"), {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c}} {
 		p := &packet.Packet{Payload: raw}
 		if _, act, err := in.Process(ctx, p); err != nil || act != engine.Continue {

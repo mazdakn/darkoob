@@ -174,14 +174,13 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
+	session.BindReplyFlow(c.flows, pkt, proto.TCP, target, clientAddr)
 	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*tcpConn, error) {
 		return c.dialTCP(ctx, target)
 	})
 	if err != nil {
 		return err
 	}
-
-	session.BindReplyFlow(c.flows, pkt, proto.TCP, target, clientAddr)
 
 	if len(pkt.Payload) == 0 {
 		return nil
@@ -213,6 +212,9 @@ func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*tcpConn, 
 }
 
 func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
 	for attempt := range 2 {
 		dialed := false
 		sess, err := c.sessions.GetOrCreate(target, target, func() (*tcpConn, error) {

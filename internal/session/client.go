@@ -81,7 +81,7 @@ func PrepareClientWrite(label, name string, ctx context.Context, pkt *packet.Pac
 			return netip.AddrPort{}, err
 		}
 	}
-	if usePacketDst && pkt.Dst.IsValid() {
+	if usePacketDst && pkt.Dst.IsValid() && pkt.Dst.Port() != 0 {
 		return netutil.NormalizeAddrPort(pkt.Dst), nil
 	}
 	if remoteAddr.IsValid() {

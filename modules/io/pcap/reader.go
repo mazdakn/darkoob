@@ -243,8 +243,10 @@ func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 					}
 				}
 			}
-			prevTS = ts
-			hasPrev = true
+			if !hasPrev || ts.After(prevTS) {
+				prevTS = ts
+				hasPrev = true
+			}
 		}
 
 		pkt := r.decodeFrame(buf, origLen, ts)

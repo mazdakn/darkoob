@@ -920,6 +920,43 @@ func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
 	}
 }
 
+type unhashableOutput struct {
+	fn func(*packet.Packet)
+}
+
+func (unhashableOutput) Name() string { return "unhashable" }
+func (o unhashableOutput) Write(_ context.Context, pkt *packet.Packet) error {
+	if o.fn != nil {
+		o.fn(pkt)
+	}
+	return nil
+}
+
+func TestEngineNonComparableLeafOutputDoesNotPanic(t *testing.T) {
+	var seen atomic.Int32
+	out := unhashableOutput{fn: func(*packet.Packet) { seen.Add(1) }}
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "c", Output: out})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	eng := engine.New(engine.Config{})
+	if err := eng.AddChain(ch); err != nil {
+		t.Fatalf("AddChain: %v", err)
+	}
+	if err := eng.Bind("c", &sliceInput{name: "in", pkts: []*packet.Packet{makeUDP("hi")}}); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("seen = %d; want 1", seen.Load())
+	}
+}
+
 type discardOutput struct{}
 
 func (discardOutput) Name() string                                    { return "discard" }

@@ -277,7 +277,7 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	ts := extractTimestamp(pkt)
 	var tsSec, tsUsec uint32
-	if sec := ts.Unix(); sec > 0 {
+	if sec := ts.Unix(); sec >= 0 {
 		if uint64(sec) > math.MaxUint32 {
 			tsSec = math.MaxUint32
 		} else {

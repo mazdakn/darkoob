@@ -36,6 +36,9 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 	}
 
 	return func(ctx context.Context, ev *flow.CreateEvent) (bool, error) {
+		if ev == nil {
+			return false, fmt.Errorf("starlark %q: nil create event", script.Name())
+		}
 		ret, err := script.Call(ctx, &createEventProxy{ev: ev})
 		if err != nil {
 			return false, err

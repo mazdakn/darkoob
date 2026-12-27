@@ -1521,6 +1521,14 @@ chain("p", input = edge, output = up, reverse = {"bogus": 1})
 `,
 		},
 		{
+			name: "unknown_dict_key_none",
+			script: `
+edge = io.udp_server("edge", listen = "127.0.0.1:0")
+up   = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = True)
+chain("p", input = edge, output = up, reverse = {"bogus": None})
+`,
+		},
+		{
 			name: "invalid_reverse_type",
 			script: `
 edge = io.udp_server("edge", listen = "127.0.0.1:0")

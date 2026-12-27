@@ -275,28 +275,50 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 	if hsLen < 38 || len(hs) < 4+35 {
 		return "", "", false
 	}
+	truncated := len(hs) < 4+hsLen
 	body := hs[4:min(len(hs), 4+hsLen)]
 
 	// ClientVersion (2) + Random (32) = 34 bytes.
-	if len(body) < 35 || body[0] != 0x03 {
+	if body[0] != 0x03 || body[1] > 0x04 {
 		return "", "", false
 	}
 	body = body[34:]
 
-	// SessionID.
-	if _, ok := readVec8(&body); !ok || len(body) < 2 {
-		return "", "", true
+	// SessionID (RFC 5246/8446 caps length at 32 bytes).
+	sidLen, ok := readUint8(&body)
+	if !ok || sidLen > 32 {
+		return "", "", false
 	}
+	if len(body) < int(sidLen) {
+		return "", "", truncated
+	}
+	body = body[sidLen:]
 
 	// CipherSuites.
-	if cs, ok := readVec16(&body); !ok || len(cs) == 0 || len(cs)%2 != 0 {
+	if len(body) < 2 {
+		return "", "", truncated
+	}
+	csLen, _ := readUint16(&body)
+	if csLen == 0 || csLen%2 != 0 {
 		return "", "", false
 	}
+	if len(body) < int(csLen) {
+		return "", "", truncated
+	}
+	body = body[csLen:]
 
 	// CompressionMethods.
-	if comp, ok := readVec8(&body); !ok || len(comp) == 0 {
+	if len(body) < 1 {
+		return "", "", truncated
+	}
+	compLen, _ := readUint8(&body)
+	if compLen == 0 {
 		return "", "", false
 	}
+	if len(body) < int(compLen) {
+		return "", "", truncated
+	}
+	body = body[compLen:]
 
 	// Optional extensions block.
 	extTotal, ok := readUint16(&body)
@@ -392,7 +414,7 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 	}
 	reqLine = bytes.TrimSuffix(reqLine, []byte{'\r'})
 	target, version, found := bytes.Cut(reqLine[sp+1:], []byte{' '})
-	if !found || len(target) == 0 || !bytes.HasPrefix(version, []byte("HTTP/1.")) {
+	if !found || len(target) == 0 || len(version) != 8 || !bytes.HasPrefix(version, []byte("HTTP/1.")) || (version[7] != '0' && version[7] != '1') {
 		return "", "", "", false
 	}
 	path = string(target)
@@ -485,7 +507,7 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 				return "", 0, false
 			}
 			ptr := int(binary.BigEndian.Uint16(msg[off:off+2]) & 0x3fff)
-			if ptr >= len(msg) || ptr == off {
+			if ptr < 12 || ptr >= len(msg) || ptr == off {
 				return "", 0, false
 			}
 			if !jumped {

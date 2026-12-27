@@ -19,7 +19,7 @@ func PrepareReplyDst(label, name string, ctx context.Context, pkt *packet.Packet
 			return netip.AddrPort{}, err
 		}
 	}
-	if !pkt.Dst.IsValid() {
+	if !pkt.Dst.IsValid() || pkt.Dst.Port() == 0 {
 		return netip.AddrPort{}, fmt.Errorf("%s %q reply: invalid destination address", label, name)
 	}
 	return NormalizeAddrPort(pkt.Dst), nil

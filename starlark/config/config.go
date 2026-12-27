@@ -147,6 +147,7 @@ type scriptEnv struct {
 	fanOutDefs map[string]*fanOutDef
 	chainDefs  map[string]*chainDef
 	reach      reachableSet
+	predecl    starlark.StringDict
 }
 
 type ioCaps struct {
@@ -224,6 +225,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	}
 	env.logLevelVar.Set(slog.Level(math.MaxInt))
 	env.runtimeLogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &env.logLevelVar}))
+	env.predecl = env.predeclared()
 
 	if cfg.LoadDir != "" {
 		root, err := os.OpenRoot(cfg.LoadDir)
@@ -258,7 +260,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 	}
 	thread.SetMaxExecutionSteps(maxSteps)
 
-	if _, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, filename, src, env.predeclared()); err != nil {
+	if _, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, filename, src, env.predecl); err != nil {
 		return nil, fmt.Errorf("starlark %s: %w", filename, err)
 	}
 
@@ -340,11 +342,12 @@ func (e *scriptEnv) loadModule(thread *starlark.Thread, modName string) (starlar
 
 	data, err := e.readSandboxedFile(modName)
 	if err != nil {
+		err = fmt.Errorf("load(%q): %w", modName, err)
 		e.cache[key] = &loadCacheEntry{err: err}
-		return nil, fmt.Errorf("load(%q): %w", modName, err)
+		return nil, err
 	}
 
-	globals, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, modName, data, e.predeclared())
+	globals, err := starlark.ExecFileOptions(dkstar.FileOptions(), thread, modName, data, e.predecl)
 	e.cache[key] = &loadCacheEntry{globals: globals, err: err}
 	return globals, err
 }

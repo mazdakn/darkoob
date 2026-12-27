@@ -273,7 +273,7 @@ func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	cfg := udp.ClientConfig{MaxSessions: udp.DefaultMaxSessions, Logger: e.runtimeLogger}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
-		"remote?", &cfg.RemoteAddr,
+		"remote?", optString(&cfg.RemoteAddr),
 		"use_packet_dst?", &cfg.UsePacketDst,
 		"bidirectional?", &cfg.Bidirectional,
 		"session_timeout?", optDur(&cfg.SessionTimeout),
@@ -308,7 +308,7 @@ func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, a
 	cfg := tcp.ClientConfig{MaxSessions: tcp.DefaultMaxSessions, Logger: e.runtimeLogger}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
-		"remote?", &cfg.RemoteAddr,
+		"remote?", optString(&cfg.RemoteAddr),
 		"use_packet_dst?", &cfg.UsePacketDst,
 		"bidirectional?", &cfg.Bidirectional,
 		"dial_timeout?", optDur(&cfg.DialTimeout),
@@ -330,7 +330,7 @@ func (e *scriptEnv) builtinAFPacket(_ *starlark.Thread, fn *starlark.Builtin, ar
 	cfg := afpacket.Config{Logger: e.runtimeLogger}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
-		"iface?", &cfg.Interface,
+		"iface?", optString(&cfg.Interface),
 		"snaplen?", optPosInt(&cfg.SnapLen),
 		"max_packets?", optNonNegInt(&cfg.MaxPackets),
 	); err != nil {
@@ -382,9 +382,9 @@ func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args st
 	cfg := tun.Config{Logger: e.runtimeLogger}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
-		"iface?", &cfg.Interface,
+		"iface?", optString(&cfg.Interface),
 		"mtu?", optPosInt(&cfg.MTU),
-		"address?", &cfg.Address,
+		"address?", optString(&cfg.Address),
 		"up?", &cfg.Up,
 	); err != nil {
 		return nil, err
@@ -399,7 +399,7 @@ func (e *scriptEnv) builtinWireGuard(_ *starlark.Thread, fn *starlark.Builtin, a
 		"private_key", &cfg.PrivateKey,
 		"listen_port?", optNonNegInt(&cfg.ListenPort),
 		"mtu?", optPosInt(&cfg.MTU),
-		"uapi?", &cfg.UAPI,
+		"uapi?", optString(&cfg.UAPI),
 		"outbound_buffer_size?", optPosInt(&cfg.OutboundBufferSize),
 		"reply_buffer_size?", optPosInt(&cfg.ReplyBufferSize),
 		"peers?", optOpaqueList(&cfg.Peers, "peer"),
@@ -413,8 +413,8 @@ func builtinPeer(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 	var p wireguard.PeerConfig
 	if err := unpackKwargsOnly(fn, args, kwargs,
 		"public_key", &p.PublicKey,
-		"preshared_key?", &p.PresharedKey,
-		"endpoint?", &p.Endpoint,
+		"preshared_key?", optString(&p.PresharedKey),
+		"endpoint?", optString(&p.Endpoint),
 		"allowed_ips?", optStrings(&p.AllowedIPs),
 		"persistent_keepalive?", optNonNegInt(&p.PersistentKeepalive),
 	); err != nil {
@@ -470,7 +470,7 @@ func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args
 	var defaultAction string
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
-		"default_action?", &defaultAction,
+		"default_action?", optString(&defaultAction),
 		"trace?", &cfg.Trace,
 		"rules?", optOpaqueList(&cfg.Rules, "rule"),
 	); err != nil {
@@ -584,7 +584,7 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 		"name", &def.name,
 		"branches", optList(&def.branches, unpackEndpoint),
 		"buffer_size?", optNonNegInt(&def.bufSize),
-		"backpressure?", &backpressure,
+		"backpressure?", optString(&backpressure),
 	); err != nil {
 		return nil, err
 	}
@@ -640,10 +640,10 @@ func chainFieldPairs(def *chainDef, inputSet *bool) []any {
 		}),
 		"transforms?", optList(&def.transforms, unpackTransform),
 		"output?", optParse(&def.to, unpackEndpoint),
-		"fan_in?", &def.fanIn,
+		"fan_in?", optBool(&def.fanIn),
 		"buffer_size?", optNonNegInt(&def.fanInBufSize),
-		"enabled?", &def.enabled,
-		"track_flows?", &def.trackFlows,
+		"enabled?", optBool(&def.enabled),
+		"track_flows?", optBool(&def.trackFlows),
 	}
 }
 

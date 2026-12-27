@@ -226,7 +226,11 @@ func (t *Table) Name() string {
 }
 
 func (t *Table) timeoutFor(f *Flow) time.Duration {
-	if f.State() == StateClosing {
+	return t.timeoutForState(f, f.State())
+}
+
+func (t *Table) timeoutForState(f *Flow, st State) time.Duration {
+	if st == StateClosing {
 		return t.cfg.ClosingTimeout
 	}
 	switch f.origTuple.Proto {
@@ -244,14 +248,14 @@ func (t *Table) timeoutFor(f *Flow) time.Duration {
 // Lookup finds an existing Flow matching tuple without mutating counters or
 // creating a new entry.
 func (t *Table) Lookup(tuple Tuple) (*Flow, Direction, bool) {
-	if !tuple.IsValid() {
+	if t == nil || !tuple.IsValid() {
 		return nil, DirForward, false
 	}
 	norm := tuple.Normalize()
 	t.mu.RLock()
 	entry, ok := t.entries[norm]
 	t.mu.RUnlock()
-	if !ok {
+	if !ok || entry.flow.State() == StateClosed {
 		return nil, DirForward, false
 	}
 	return entry.flow, entry.dir, true
@@ -281,13 +285,19 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	t.mu.RUnlock()
 
 	if ok {
-		if entry.flow.State() != StateClosed && now.Sub(entry.flow.LastSeen()) <= t.timeoutFor(entry.flow) {
-			t.touchExisting(ctx, entry.flow, entry.dir, packetBytes, now)
-			return entry.flow, entry.dir, true, nil
+		st := entry.flow.State()
+		if st != StateClosed {
+			if now.Sub(entry.flow.LastSeen()) <= t.timeoutForState(entry.flow, st) {
+				t.touchExisting(ctx, entry.flow, entry.dir, packetBytes, now)
+				return entry.flow, entry.dir, true, nil
+			}
+			// Stale entry encountered before the reaper ran: evict only if still
+			// idle so a concurrent packet refresh is not lost.
+			if !t.expireFlowIfIdle(ctx, entry.flow, now, true) && entry.flow.State() != StateClosed {
+				t.touchExisting(ctx, entry.flow, entry.dir, packetBytes, now)
+				return entry.flow, entry.dir, true, nil
+			}
 		}
-		// Stale or closed entry encountered before the reaper ran: evict it
-		// cleanly and treat this packet as starting a fresh flow.
-		t.expireFlow(ctx, entry.flow, now)
 	}
 
 	return t.createFlow(ctx, norm, packetBytes, payload, now)
@@ -302,8 +312,10 @@ func (t *Table) rejectIfFull() error {
 }
 
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
-	if err := t.rejectIfFull(); err != nil {
-		return nil, DirForward, false, err
+	if len(t.cfg.OnCreate) > 0 {
+		if err := t.rejectIfFull(); err != nil {
+			return nil, DirForward, false, err
+		}
 	}
 
 	id := ID(t.nextID.Add(1))
@@ -562,7 +574,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 		if cur == StateClosed {
 			return false
 		}
-		if checkIdle && now.Sub(f.LastSeen()) <= t.timeoutFor(f) {
+		if checkIdle && now.Sub(f.LastSeen()) <= t.timeoutForState(f, cur) {
 			return false
 		}
 		if f.state.CompareAndSwap(uint32(cur), uint32(StateClosed)) {
@@ -570,6 +582,9 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 			break
 		}
 	}
+
+	t.active.Add(-1)
+	t.expired.Add(1)
 
 	// Snapshot all tuple keys after transitioning to StateClosed so any
 	// concurrent BindReplyTuple either recorded its alias before this lock
@@ -581,8 +596,6 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 			delete(t.entries, tup)
 		}
 	}
-	t.active.Add(-1)
-	t.expired.Add(1)
 	t.mu.Unlock()
 
 	if len(t.cfg.OnExpire) > 0 {

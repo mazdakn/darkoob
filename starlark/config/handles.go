@@ -168,9 +168,6 @@ func unpackDict(fnName string, d *starlark.Dict, pairs ...any) error {
 		if err != nil {
 			return fmt.Errorf("dict keys: %w", err)
 		}
-		if kv[1] == starlark.None {
-			continue
-		}
 		kwargs = append(kwargs, starlark.Tuple{starlark.String(k), kv[1]})
 	}
 	return starlark.UnpackArgs(fnName, nil, kwargs, pairs...)
@@ -325,6 +322,17 @@ func optNonEmptyString(dst *string, name string) starlark.Unpacker {
 			return fmt.Errorf("%s must not be empty", name)
 		}
 		*dst = s
+		return nil
+	})
+}
+
+func optBool(dst *bool) starlark.Unpacker {
+	return optUnpacker(func(v starlark.Value) error {
+		b, ok := v.(starlark.Bool)
+		if !ok {
+			return fmt.Errorf("must be a bool, got %s", v.Type())
+		}
+		*dst = bool(b)
 		return nil
 	})
 }

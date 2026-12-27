@@ -477,7 +477,7 @@ func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
 	if pkt == nil {
 		return nil, fmt.Errorf("nil packet")
 	}
-	if pkt.Capture != nil && isRawIP(pkt.Capture.Raw) {
+	if pkt.Capture != nil && (!pkt.Capture.HasLinkType || pkt.Capture.LinkType == LinkTypeRaw) && isRawIP(pkt.Capture.Raw) {
 		return pkt.Capture.Raw, nil
 	}
 	if pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {

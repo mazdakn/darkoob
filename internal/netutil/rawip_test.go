@@ -241,6 +241,22 @@ func TestExtractRawIP(t *testing.T) {
 		t.Fatalf("ExtractRawIP(Capture.Raw) = (%v, %v), want raw4", got, err)
 	}
 
+	// Ignores Capture.Raw when LinkType is non-Raw (e.g. Ethernet), even if leading bytes look like IPv4.
+	ethPkt := &packet.Packet{
+		Payload: []byte("not-ip"),
+		Capture: &packet.CaptureMeta{Raw: raw4, HasLinkType: true, LinkType: 1},
+	}
+	if _, err := netutil.ExtractRawIP(ethPkt); err == nil {
+		t.Fatal("expected ExtractRawIP to ignore non-Raw Capture.Raw")
+	}
+
+	// PrepareReplyDst rejects port 0.
+	if _, err := netutil.PrepareReplyDst("udp server", "srv", context.Background(), &packet.Packet{
+		Dst: netip.MustParseAddrPort("10.0.0.1:0"),
+	}); err == nil {
+		t.Fatal("expected PrepareReplyDst to reject port 0")
+	}
+
 	// Falls back to Payload for valid IPv4.
 	got, err = netutil.ExtractRawIP(&packet.Packet{Payload: raw4})
 	if err != nil || !bytes.Equal(got, raw4) {

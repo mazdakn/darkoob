@@ -188,7 +188,7 @@ func (s *Script) Name() string {
 func (s *Script) Call(ctx context.Context, arg starlark.Value) (starlark.Value, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("starlark %q: %w", s.name, err)
 		}
 	}
 
