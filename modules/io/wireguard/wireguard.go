@@ -149,11 +149,12 @@ type Tunnel struct {
 }
 
 var (
-	_ engine.Output         = (*Tunnel)(nil)
-	_ engine.StatusReporter = (*Tunnel)(nil)
-	_ io.Closer             = (*Tunnel)(nil)
-	_ engine.Input          = replyInput{}
-	_ io.Closer             = replyInput{}
+	_ engine.Output          = (*Tunnel)(nil)
+	_ engine.StatusReporter  = (*Tunnel)(nil)
+	_ engine.MetricsReporter = (*Tunnel)(nil)
+	_ io.Closer              = (*Tunnel)(nil)
+	_ engine.Input           = replyInput{}
+	_ io.Closer              = replyInput{}
 )
 
 // New starts a userspace wireguard-go device backed by an in-memory virtual
@@ -249,6 +250,19 @@ func (t *Tunnel) UAPI() string { return t.uapiIface }
 // DroppedReplies returns the number of decrypted inbound packets dropped
 // because the reply buffer was full (or no reply consumer was bound).
 func (t *Tunnel) DroppedReplies() uint64 { return t.vtun.droppedReplies.Load() }
+
+// Metrics implements engine.MetricsReporter, exposing dropped reply counts.
+func (t *Tunnel) Metrics() []engine.Metric {
+	return []engine.Metric{
+		{
+			Name:   "darkoob_wireguard_dropped_replies_total",
+			Help:   "Total decrypted WireGuard inbound packets dropped due to a full reply buffer.",
+			Type:   "counter",
+			Labels: map[string]string{"wireguard": t.name},
+			Value:  float64(t.DroppedReplies()),
+		},
+	}
+}
 
 // Status returns the tunnel's startup log message and attributes.
 func (t *Tunnel) Status() (string, []slog.Attr) {

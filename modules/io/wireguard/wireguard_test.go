@@ -454,3 +454,31 @@ func TestConfigLogValueRedactsSecrets(t *testing.T) {
 		t.Fatalf("PeerConfig.LogValue leaked PresharedKey: %s", got)
 	}
 }
+
+func TestTunnelMetricsReporter(t *testing.T) {
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	tun, err := New(Config{
+		Name:            "wg-m",
+		PrivateKey:      priv,
+		ReplyBufferSize: 1,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = tun.Close() }()
+
+	// Fill inbound buffer and trigger one drop via virtualTUN.Write.
+	_, _ = tun.vtun.Write([][]byte{[]byte("p1"), []byte("p2")}, 0)
+
+	metrics := tun.Metrics()
+	if len(metrics) != 1 {
+		t.Fatalf("Metrics() len = %d; want 1", len(metrics))
+	}
+	m := metrics[0]
+	if m.Name != "darkoob_wireguard_dropped_replies_total" || m.Type != "counter" || m.Labels["wireguard"] != "wg-m" || m.Value != 1 {
+		t.Fatalf("unexpected wireguard metric: %+v", m)
+	}
+}

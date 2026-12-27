@@ -89,6 +89,7 @@ type Server struct {
 var (
 	_ engine.Input               = (*Server)(nil)
 	_ engine.StatusReporter      = (*Server)(nil)
+	_ engine.MetricsReporter     = (*Server)(nil)
 	_ io.Closer                  = (*Server)(nil)
 	_ netutil.ControlReplyWriter = (*Server)(nil)
 )
@@ -151,6 +152,20 @@ func (s *Server) Addr() netip.AddrPort { return s.localAddr }
 func (s *Server) Status() (string, []slog.Attr) {
 	return "tcp listener active", []slog.Attr{
 		slog.String("listen", s.localAddr.String()),
+	}
+}
+
+// Metrics implements engine.MetricsReporter, exposing active client connection
+// count.
+func (s *Server) Metrics() []engine.Metric {
+	return []engine.Metric{
+		{
+			Name:   "darkoob_tcp_server_connections_active",
+			Help:   "Current number of active TCP server client connections.",
+			Type:   "gauge",
+			Labels: map[string]string{"server": s.name},
+			Value:  float64(s.conns.Len()),
+		},
 	}
 }
 

@@ -110,10 +110,11 @@ type Client struct {
 }
 
 var (
-	_ engine.Output         = (*Client)(nil)
-	_ engine.ControlOutput  = (*Client)(nil)
-	_ engine.StatusReporter = (*Client)(nil)
-	_ io.Closer             = (*Client)(nil)
+	_ engine.Output          = (*Client)(nil)
+	_ engine.ControlOutput   = (*Client)(nil)
+	_ engine.StatusReporter  = (*Client)(nil)
+	_ engine.MetricsReporter = (*Client)(nil)
+	_ io.Closer              = (*Client)(nil)
 )
 
 // NewClient creates a TCP Client Output module.
@@ -185,6 +186,20 @@ func (c *Client) Bidirectional() bool { return c.bidirectional }
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
 	return session.ClientStatus("tcp client active", c.remoteAddr, c.bidirectional)
+}
+
+// Metrics implements engine.MetricsReporter, exposing active upstream session
+// count.
+func (c *Client) Metrics() []engine.Metric {
+	return []engine.Metric{
+		{
+			Name:   "darkoob_tcp_client_sessions_active",
+			Help:   "Current number of active TCP client upstream sessions.",
+			Type:   "gauge",
+			Labels: map[string]string{"client": c.name},
+			Value:  float64(c.sessions.Len()),
+		},
+	}
 }
 
 // Write sends pkt.Payload to the resolved upstream TCP address.

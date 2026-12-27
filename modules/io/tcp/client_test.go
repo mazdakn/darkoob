@@ -183,6 +183,20 @@ func TestBidirectionalTCPProxyWithFlowTracking(t *testing.T) {
 	if len(snaps) != 1 || snaps[0].State != "established" || snaps[0].Proto != "tcp" {
 		t.Fatalf("expected 1 established TCP flow, got %+v", snaps)
 	}
+
+	// Verify Engine.Metrics() collects TCP server/client active gauges.
+	var sawSrv, sawCli bool
+	for _, m := range eng.Metrics() {
+		if m.Name == "darkoob_tcp_server_connections_active" && m.Labels["server"] == "edge" && m.Value == 1 {
+			sawSrv = true
+		}
+		if m.Name == "darkoob_tcp_client_sessions_active" && m.Labels["client"] == "up" && m.Value == 1 {
+			sawCli = true
+		}
+	}
+	if !sawSrv || !sawCli {
+		t.Fatalf("missing TCP metrics in Engine.Metrics(): sawSrv=%v sawCli=%v", sawSrv, sawCli)
+	}
 }
 
 func TestMaxSessionsCap(t *testing.T) {

@@ -31,6 +31,9 @@ func TestClientStatelessForward(t *testing.T) {
 	if client.Name() != "out-udp" {
 		t.Fatalf("Name() = %q; want out-udp", client.Name())
 	}
+	if metrics := client.Metrics(); metrics != nil {
+		t.Fatalf("stateless UDP client Metrics() = %+v; want nil", metrics)
+	}
 
 	pkt := &packet.Packet{
 		Proto:   proto.UDP,
@@ -119,6 +122,9 @@ func TestClientBidirectionalSessionsAndReaping(t *testing.T) {
 	}
 	if client.SessionCount() != 1 {
 		t.Errorf("SessionCount = %d; want 1", client.SessionCount())
+	}
+	if metrics := client.Metrics(); len(metrics) != 1 || metrics[0].Name != "darkoob_udp_client_sessions_active" || metrics[0].Value != 1 {
+		t.Errorf("unexpected bidirectional UDP client metrics: %+v", metrics)
 	}
 
 	// Wait for idle session to be reaped.
