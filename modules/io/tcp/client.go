@@ -54,16 +54,22 @@ const (
 )
 
 type tcpConn struct {
-	conn    *net.TCPConn
-	writeMu sync.Mutex
-	closed  atomic.Uint32
-	eofOnce sync.Once
+	conn            *net.TCPConn
+	writeMu         sync.Mutex
+	writeDeadlineAt time.Time
+	closed          atomic.Uint32
+	eofOnce         sync.Once
 }
 
 func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
 	tc.writeMu.Lock()
 	defer tc.writeMu.Unlock()
-	_ = tc.conn.SetWriteDeadline(time.Now().Add(timeout))
+	now := time.Now()
+	if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.Sub(now) < timeout-(timeout/4) {
+		dl := now.Add(timeout)
+		_ = tc.conn.SetWriteDeadline(dl)
+		tc.writeDeadlineAt = dl
+	}
 	_, err := tc.conn.Write(payload)
 	return err
 }
