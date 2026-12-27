@@ -4,11 +4,10 @@ package session
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net"
 	"net/netip"
 	"runtime"
@@ -92,28 +91,10 @@ type Table[T any] struct {
 	reaperStarted bool
 
 	replyShards []chan *packet.Packet
-	hashSeed    uint64
+	hashSeed    maphash.Seed
 	done        chan struct{}
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
-}
-
-func addrPortHash(seed uint64, ap netip.AddrPort) uint64 {
-	h := uint64(14695981039346656037) ^ seed
-	if a := ap.Addr(); a.Is4() {
-		b := a.As4()
-		h ^= uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24
-		h *= 1099511628211
-	} else {
-		b := a.As16()
-		h ^= binary.LittleEndian.Uint64(b[0:8])
-		h *= 1099511628211
-		h ^= binary.LittleEndian.Uint64(b[8:16])
-		h *= 1099511628211
-	}
-	h ^= uint64(ap.Port())
-	h *= 1099511628211
-	return h ^ (h >> 32)
 }
 
 // New constructs a session Table.
@@ -149,7 +130,7 @@ func New[T any](opts Options[T]) *Table[T] {
 		readLoop:       opts.ReadLoop,
 		sessions:       make(map[netip.AddrPort]*Session[T]),
 		replyShards:    replyShards,
-		hashSeed:       rand.Uint64(),
+		hashSeed:       maphash.MakeSeed(),
 		done:           make(chan struct{}),
 	}
 }
@@ -175,7 +156,7 @@ func (t *Table[T]) Add(key, target netip.AddrPort, val T) (*Session[T], error) {
 func (t *Table[T]) newSession(key, target netip.AddrPort, val T) *Session[T] {
 	var shard uint8
 	if n := len(t.replyShards); n > 1 {
-		shard = uint8(addrPortHash(t.hashSeed, key) % uint64(n))
+		shard = uint8(maphash.Comparable(t.hashSeed, key) % uint64(n))
 	}
 	sess := &Session[T]{
 		Key:        key,
