@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"sync"
 
 	"go.starlark.net/starlark"
 
@@ -18,7 +19,8 @@ const defaultTransformEntry = "transform"
 // It implements engine.Transformer and is safe for concurrent use by multiple
 // goroutines.
 type Transformer struct {
-	script *Script
+	script    *Script
+	proxyPool sync.Pool
 }
 
 var _ engine.Transformer = (*Transformer)(nil)
@@ -48,8 +50,20 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		return nil, engine.Drop, fmt.Errorf("starlark %q: nil packet", t.Name())
 	}
 
-	proxy := &packetProxy{pkt: pkt}
+	var proxy *packetProxy
+	if v := t.proxyPool.Get(); v != nil {
+		proxy = v.(*packetProxy)
+		proxy.pkt = pkt
+		proxy.frozen = false
+	} else {
+		proxy = &packetProxy{pkt: pkt}
+	}
 	ret, err := t.script.Call(ctx, proxy)
+	frozen := proxy.frozen
+	proxy.pkt = nil
+	if !frozen {
+		t.proxyPool.Put(proxy)
+	}
 	if err != nil {
 		return nil, engine.Drop, err
 	}
