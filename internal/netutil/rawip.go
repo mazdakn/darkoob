@@ -265,28 +265,36 @@ doneExt:
 
 // DecodeRawIP parses a raw IPv4 or IPv6 packet (no link-layer header) into a
 // darkoob Packet, populating decoded L3/L4 headers (IP, TCP, ICMP) while
-// preserving raw bytes and capture metadata in Packet.Meta.
+// preserving raw bytes and capture metadata in Packet.Capture.
 // Non-IP or malformed packets return (nil, false).
 func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
-	if len(raw) == 0 {
+	return DecodeRawIPFrame(raw, 0, LinkTypeRaw, origLen, iface, ts)
+}
+
+// DecodeRawIPFrame parses an IPv4 or IPv6 packet starting at raw[l3Offset:]
+// while preserving the full link-layer frame in Packet.Capture.Raw with a
+// single copy and sub-slicing Packet.Payload from that same buffer.
+func DecodeRawIPFrame(raw []byte, l3Offset int, linkType, origLen uint32, iface string, ts time.Time) (*packet.Packet, bool) {
+	if l3Offset < 0 || l3Offset >= len(raw) {
 		return nil, false
 	}
+	l3Raw := raw[l3Offset:]
 
 	var (
 		l3 decodedL3
 		ok bool
 	)
-	switch raw[0] >> 4 {
+	switch l3Raw[0] >> 4 {
 	case 4:
-		l3, ok = decodeIPv4(raw)
+		l3, ok = decodeIPv4(l3Raw)
 	case 6:
-		l3, ok = decodeIPv6(raw)
+		l3, ok = decodeIPv6(l3Raw)
 	}
 	if !ok {
 		return nil, false
 	}
 
-	l4 := raw[l3.l4Start:l3.l4End]
+	l4 := l3Raw[l3.l4Start:l3.l4End]
 
 	var (
 		srcPort  uint16
@@ -363,13 +371,15 @@ func DecodeRawIP(raw []byte, origLen uint32, iface string, ts time.Time) (*packe
 	rawCopy := bytes.Clone(raw)
 	var payload []byte
 	if payStart < payEnd {
-		payload = rawCopy[payStart:payEnd:payEnd]
+		start := l3Offset + payStart
+		end := l3Offset + payEnd
+		payload = rawCopy[start:end:end]
 	}
 
 	capture := packet.CaptureMeta{
 		Raw:         rawCopy,
 		Timestamp:   ts,
-		LinkType:    LinkTypeRaw,
+		LinkType:    linkType,
 		HasLinkType: true,
 		OrigLen:     origLen,
 	}

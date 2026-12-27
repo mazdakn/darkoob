@@ -192,12 +192,17 @@ func New(cfg Config) (*Tunnel, error) {
 	}
 
 	dev := device.NewDevice(vtun, conn.NewDefaultBind(), wgLogger)
+	ok := false
+	defer func() {
+		if !ok {
+			dev.Close()
+		}
+	}()
+
 	if err := dev.IpcSet(uapiConf); err != nil {
-		dev.Close()
 		return nil, fmt.Errorf("wireguard %q: apply config: %w", cfg.Name, err)
 	}
 	if err := dev.Up(); err != nil {
-		dev.Close()
 		return nil, fmt.Errorf("wireguard %q: bring device up: %w", cfg.Name, err)
 	}
 
@@ -205,7 +210,6 @@ func New(cfg Config) (*Tunnel, error) {
 	if cfg.UAPI != "" {
 		uapiLn, err = openUAPIListener(cfg.UAPI, dev)
 		if err != nil {
-			dev.Close()
 			return nil, fmt.Errorf("wireguard %q: %w", cfg.Name, err)
 		}
 	}
@@ -217,6 +221,7 @@ func New(cfg Config) (*Tunnel, error) {
 		}
 	}
 
+	ok = true
 	return &Tunnel{
 		name:       cfg.Name,
 		mtu:        cfg.MTU,
@@ -265,6 +270,14 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 		return fmt.Errorf("wireguard %q: packet size %d exceeds MTU %d", t.name, len(raw), t.mtu)
 	}
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ctxDone = ctx.Done()
+	}
+
 	select {
 	case <-t.vtun.closed:
 		return net.ErrClosed
@@ -275,7 +288,7 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 	select {
 	case <-t.vtun.closed:
 		return net.ErrClosed
-	case <-ctx.Done():
+	case <-ctxDone:
 		return ctx.Err()
 	case t.vtun.outbound <- cp:
 		return nil
@@ -466,19 +479,11 @@ func keyToHex(k string, allowZero bool) (string, error) {
 		}
 		raw = decoded
 	}
-	if !allowZero && isAllZero(raw) {
+	var zeroKey [32]byte
+	if !allowZero && bytes.Equal(raw, zeroKey[:]) {
 		return "", fmt.Errorf("WireGuard key must not be all zeros")
 	}
 	return hex.EncodeToString(raw), nil
-}
-
-func isAllZero(b []byte) bool {
-	for _, x := range b {
-		if x != 0 {
-			return false
-		}
-	}
-	return true
 }
 
 func parseListenPort(status string) (int, bool) {

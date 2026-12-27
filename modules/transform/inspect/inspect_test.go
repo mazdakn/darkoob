@@ -203,8 +203,16 @@ func TestInspectAllProtocolsAndFlowTagging(t *testing.T) {
 		t.Fatalf("ssh.banner = %v; want SSH-2.0-OpenSSH_9.6", b)
 	}
 
-	// 5. Unknown/malformed payloads never panic or drop.
-	for _, raw := range [][]byte{nil, {}, {0x16, 0x03, 0x01, 0x00, 0x02, 0x01}, []byte("random"), {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c}} {
+	// 5. Unknown/malformed payloads never panic or drop, and bogus TLS ClientHello
+	// with hsLen < 38 is rejected even when total length >= 39.
+	shortHS := make([]byte, 5+4+40)
+	shortHS[0], shortHS[1], shortHS[2], shortHS[4] = 0x16, 0x03, 0x01, 44
+	shortHS[5], shortHS[8] = 0x01, 37 // ClientHello with hsLen=37 (< 38)
+	shortHS[9] = 0x03
+	if _, _, ok := inspect.ParseTLSClientHello(shortHS); ok {
+		t.Fatal("expected ParseTLSClientHello to reject hsLen < 38")
+	}
+	for _, raw := range [][]byte{nil, {}, {0x16, 0x03, 0x01, 0x00, 0x02, 0x01}, shortHS, []byte("random"), {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c}} {
 		p := &packet.Packet{Payload: raw}
 		if _, act, err := in.Process(ctx, p); err != nil || act != engine.Continue {
 			t.Fatalf("malformed payload %x returned (%v, %v)", raw, act, err)

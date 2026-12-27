@@ -280,13 +280,8 @@ func (r *Reader) decodeFrame(raw []byte, origLen uint32, ts time.Time) *packet.P
 	}
 
 	if len(l3) > 0 {
-		if pkt, ok := netutil.DecodeRawIP(l3, origLen, r.name, ts); ok {
-			if r.linkType != LinkTypeRaw {
-				pkt.Capture.Raw = bytes.Clone(raw)
-				pkt.Capture.LinkType = r.linkType
-				pkt.Capture.HasLinkType = true
-				pkt.Capture.OrigLen = origLen
-			}
+		l3Off := len(raw) - len(l3)
+		if pkt, ok := netutil.DecodeRawIPFrame(raw, l3Off, r.linkType, origLen, r.name, ts); ok {
 			return pkt
 		}
 	}

@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -71,6 +72,22 @@ func TestReplyInputComparabilityAndValidation(t *testing.T) {
 
 	if err := r1.Run(context.Background(), nil); err == nil {
 		t.Fatal("expected error for nil emit")
+	}
+
+	// Nil logger must default safely and not panic when emit returns an error.
+	sess, err := tbl.Add(netip.MustParseAddrPort("10.0.0.1:1000"), netip.MustParseAddrPort("10.0.0.2:80"), 1, nil)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if !tbl.EmitReply(sess, &packet.Packet{Payload: []byte("reply")}) {
+		t.Fatal("expected EmitReply to succeed")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r1.Run(ctx, func(context.Context, *packet.Packet) error {
+		cancel()
+		return errors.New("emit boom")
+	}); err != nil {
+		t.Fatalf("ReplyInput.Run returned unexpected error: %v", err)
 	}
 
 	nilReply := session.NewReplyInput[int]("test", "mod", nil, tbl, nil)
