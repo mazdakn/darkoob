@@ -356,21 +356,27 @@ func (t *Table) tryReserveFlow() error {
 	}
 }
 
+func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes int, now time.Time, initialMeta map[string]any, onInserted func()) (*Flow, Direction, bool, error) {
+	f := newFlow(t, id, norm, now, initialMeta)
+	f.recordPacket(DirForward, packetBytes, now)
+
+	existing, err := t.insertNewFlow(norm, f)
+	if onInserted != nil {
+		onInserted()
+	}
+	if err != nil {
+		return nil, DirForward, false, err
+	}
+	if existing != nil {
+		t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
+		return existing.flow, existing.dir, true, nil
+	}
+	return f, DirForward, true, nil
+}
+
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
-		id := ID(t.nextID.Add(1))
-		f := newFlow(t, id, norm, now, nil)
-		f.recordPacket(DirForward, packetBytes, now)
-
-		existing, err := t.insertNewFlow(norm, f)
-		if err != nil {
-			return nil, DirForward, false, err
-		}
-		if existing != nil {
-			t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
-			return existing.flow, existing.dir, true, nil
-		}
-		return f, DirForward, true, nil
+		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
 	}
 
 	var ctxDone <-chan struct{}
@@ -416,13 +422,20 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 
 	// Always release waiting goroutines if hooks deny, error, or panic.
 	released := false
+	release := func() {
+		if released {
+			return
+		}
+		delete(t.creating, norm)
+		released = true
+		close(pending.done)
+	}
 	defer func() {
 		if released {
 			return
 		}
 		t.createMu.Lock()
-		delete(t.creating, norm)
-		close(pending.done)
+		release()
 		t.createMu.Unlock()
 	}()
 
@@ -436,23 +449,11 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		return nil, DirForward, false, nil
 	}
 
-	f := newFlow(t, id, norm, now, initialMeta)
-	f.recordPacket(DirForward, packetBytes, now)
-
 	t.createMu.Lock()
-	existing, err := t.insertNewFlow(norm, f)
-	delete(t.creating, norm)
-	released = true
-	close(pending.done)
-	t.createMu.Unlock()
-	if err != nil {
-		return nil, DirForward, false, err
-	}
-	if existing != nil {
-		t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
-		return existing.flow, existing.dir, true, nil
-	}
-	return f, DirForward, true, nil
+	return t.admitFlow(ctx, id, norm, packetBytes, now, initialMeta, func() {
+		release()
+		t.createMu.Unlock()
+	})
 }
 
 func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
@@ -773,12 +774,14 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 		return false
 	}
 
-	var byShard [flowShardCount][]tupleDelete
 	for _, tup := range f.allTuples() {
-		idx := t.tupleShard(tup)
-		byShard[idx] = append(byShard[idx], tupleDelete{tup: tup, flow: f})
+		sh := &t.shards[t.tupleShard(tup)]
+		sh.mu.Lock()
+		if cur, ok := sh.entries[tup]; ok && cur.flow == f {
+			delete(sh.entries, tup)
+		}
+		sh.mu.Unlock()
 	}
-	t.deleteTuplesByShard(&byShard)
 
 	if len(t.cfg.OnExpire) > 0 {
 		t.runExpireHooks(ctx, f, prevState, now)
