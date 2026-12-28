@@ -251,6 +251,19 @@ func TestInspectAllProtocolsAndFlowTagging(t *testing.T) {
 	}
 }
 
+func TestParseHTTPRequestRejectsConflictingDuplicateHost(t *testing.T) {
+	smuggled := []byte("GET /admin HTTP/1.1\r\nHost: allowed.example\r\nHost: blocked.example\r\n\r\n")
+	if _, _, _, ok := inspect.ParseHTTPRequest(smuggled); ok {
+		t.Fatal("expected conflicting duplicate Host headers to be rejected")
+	}
+
+	identical := []byte("GET /ok HTTP/1.1\r\nHost: Same.Example\r\nHost: same.example\r\n\r\n")
+	method, path, host, ok := inspect.ParseHTTPRequest(identical)
+	if !ok || method != "GET" || path != "/ok" || host != "same.example" {
+		t.Fatalf("identical duplicate Host = (%q, %q, %q, %v)", method, path, host, ok)
+	}
+}
+
 func BenchmarkInspectTLSClientHello(b *testing.B) {
 	in, err := inspect.New(inspect.Config{Protocols: []string{"tls"}})
 	if err != nil {

@@ -408,20 +408,24 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 		return "", "", "", false
 	}
 
-	reqLine, headers, found := bytes.Cut(b, []byte{'\n'})
-	if !found || len(reqLine) == 0 || len(reqLine) > 8192 {
+	const maxReqLine = 8192
+	nl := bytes.IndexByte(b[:min(len(b), maxReqLine+1)], '\n')
+	if nl <= 0 {
 		return "", "", "", false
 	}
-	reqLine = bytes.TrimSuffix(reqLine, []byte{'\r'})
+	reqLine := bytes.TrimSuffix(b[:nl], []byte{'\r'})
+	headers := b[nl+1:]
 	target, version, found := bytes.Cut(reqLine[sp+1:], []byte{' '})
 	if !found || len(target) == 0 || len(version) != 8 || !bytes.HasPrefix(version, []byte("HTTP/1.")) || (version[7] != '0' && version[7] != '1') {
 		return "", "", "", false
 	}
 	path = string(target)
 
-	// Scan up to 64 headers (bounded to first 8 KiB) for Host.
+	// Scan up to 128 headers (bounded to first 8 KiB) for Host, rejecting
+	// conflicting duplicate Host headers (RFC 9112 §3.2).
 	headers = headers[:min(len(headers), 8192)]
-	for range 64 {
+	seenHost := false
+	for range 128 {
 		if len(headers) == 0 {
 			break
 		}
@@ -432,8 +436,12 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 			break
 		}
 		if len(line) >= 5 && bytes.EqualFold(line[:5], []byte("host:")) {
-			host = strings.ToLower(string(bytes.TrimSpace(line[5:])))
-			break
+			h := strings.ToLower(string(bytes.TrimSpace(line[5:])))
+			if seenHost && h != host {
+				return "", "", "", false
+			}
+			host = h
+			seenHost = true
 		}
 	}
 	return method, path, host, true
