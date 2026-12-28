@@ -25,8 +25,20 @@ func hasFlagBuiltin[T ~uint8](name string, cur T, parse func(string) (T, error))
 	})
 }
 
+type headerViewBase string
+
+func (t headerViewBase) Type() string          { return string(t) }
+func (headerViewBase) Freeze()                 {}
+func (headerViewBase) Truth() starlark.Bool    { return starlark.True }
+func (t headerViewBase) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: %s", t) }
+
 type ipHeaderView struct {
+	headerViewBase
 	hdr *packet.IPHeader
+}
+
+func newIPHeaderView(hdr *packet.IPHeader) ipHeaderView {
+	return ipHeaderView{headerViewBase: "ip_header", hdr: hdr}
 }
 
 var (
@@ -37,10 +49,6 @@ var (
 func (v ipHeaderView) String() string {
 	return fmt.Sprintf("ip_header(v=%d, ttl=%d)", v.hdr.Version, v.hdr.TTL)
 }
-func (ipHeaderView) Type() string          { return "ip_header" }
-func (ipHeaderView) Freeze()               {}
-func (ipHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (ipHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ip_header") }
 
 func (ipHeaderView) AttrNames() []string {
 	return []string{
@@ -82,7 +90,12 @@ func (v ipHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type tcpHeaderView struct {
+	headerViewBase
 	hdr *packet.TCPHeader
+}
+
+func newTCPHeaderView(hdr *packet.TCPHeader) tcpHeaderView {
+	return tcpHeaderView{headerViewBase: "tcp_header", hdr: hdr}
 }
 
 var (
@@ -93,10 +106,6 @@ var (
 func (v tcpHeaderView) String() string {
 	return fmt.Sprintf("tcp_header(flags=%q, seq=%d, ack=%d)", v.hdr.Flags.String(), v.hdr.Seq, v.hdr.Ack)
 }
-func (tcpHeaderView) Type() string          { return "tcp_header" }
-func (tcpHeaderView) Freeze()               {}
-func (tcpHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (tcpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: tcp_header") }
 
 func (tcpHeaderView) AttrNames() []string {
 	return []string{
@@ -134,7 +143,12 @@ func (v tcpHeaderView) Attr(name string) (starlark.Value, error) {
 }
 
 type icmpHeaderView struct {
+	headerViewBase
 	hdr *packet.ICMPHeader
+}
+
+func newICMPHeaderView(hdr *packet.ICMPHeader) icmpHeaderView {
+	return icmpHeaderView{headerViewBase: "icmp_header", hdr: hdr}
 }
 
 var (
@@ -145,10 +159,6 @@ var (
 func (v icmpHeaderView) String() string {
 	return fmt.Sprintf("icmp_header(type=%d, code=%d)", v.hdr.Type, v.hdr.Code)
 }
-func (icmpHeaderView) Type() string          { return "icmp_header" }
-func (icmpHeaderView) Freeze()               {}
-func (icmpHeaderView) Truth() starlark.Bool  { return starlark.True }
-func (icmpHeaderView) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: icmp_header") }
 
 func (icmpHeaderView) AttrNames() []string {
 	return []string{"checksum", "code", "id", "seq", "type"}

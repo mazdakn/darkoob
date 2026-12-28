@@ -307,7 +307,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 }
 
 func (e *scriptEnv) setLogLevel(s string) error {
-	lvl, err := util.ParseLogLevel(strings.ToLower(s))
+	lvl, err := util.ParseLogLevel(s)
 	if err != nil {
 		return err
 	}
@@ -568,7 +568,7 @@ type buildState struct {
 	flows      *flow.Table
 	ioInsts    map[string]any
 	chainInsts map[string]*engine.Chain
-	foInsts    map[string]engine.Output
+	outInsts    map[string]engine.Output
 	closers    []io.Closer
 }
 
@@ -591,7 +591,7 @@ func (e *scriptEnv) build() (*Result, error) {
 		env:        e,
 		ioInsts:    make(map[string]any),
 		chainInsts: make(map[string]*engine.Chain),
-		foInsts:    make(map[string]engine.Output),
+		outInsts:    make(map[string]engine.Output),
 	}
 
 	res, err := bs.run()
@@ -701,7 +701,7 @@ func (b *buildState) buildChain(name string) (*engine.Chain, error) {
 }
 
 func (b *buildState) buildFanOut(name string) (engine.Output, error) {
-	if existing, ok := b.foInsts[name]; ok {
+	if existing, ok := b.outInsts[name]; ok {
 		return existing, nil
 	}
 	def := b.env.fanOutDefs[name]
@@ -726,12 +726,12 @@ func (b *buildState) buildFanOut(name string) (engine.Output, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.foInsts[name] = out
+	b.outInsts[name] = out
 	return out, nil
 }
 
 func (b *buildState) buildRouter(name string) (engine.Output, error) {
-	if existing, ok := b.foInsts[name]; ok {
+	if existing, ok := b.outInsts[name]; ok {
 		return existing, nil
 	}
 	def := b.env.routerDefs[name]
@@ -790,7 +790,7 @@ func (b *buildState) buildRouter(name string) (engine.Output, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.foInsts[name] = out
+	b.outInsts[name] = out
 	return out, nil
 }
 
