@@ -50,7 +50,7 @@ type PeerConfig struct {
 
 // Validate checks p for invalid keys, endpoint, CIDRs, or keepalive interval.
 func (p PeerConfig) Validate() error {
-	return writePeerUAPI(io.Discard, p)
+	return writePeerUAPI(nil, p)
 }
 
 // LogValue redacts PresharedKey when PeerConfig is logged via slog.
@@ -87,7 +87,7 @@ func (c Config) Validate() error {
 	if err := c.validateSettings(); err != nil {
 		return err
 	}
-	return writeUAPIConfig(io.Discard, c)
+	return writeUAPIConfig(nil, c)
 }
 
 func (c Config) validateSettings() error {
@@ -384,6 +384,12 @@ func GenerateKeyPair() (privateKey, publicKey string, err error) {
 		nil
 }
 
+func emitUAPI(b *strings.Builder, format string, args ...any) {
+	if b != nil {
+		fmt.Fprintf(b, format, args...)
+	}
+}
+
 func buildUAPIConfig(cfg Config) (string, error) {
 	var b strings.Builder
 	if err := writeUAPIConfig(&b, cfg); err != nil {
@@ -392,7 +398,7 @@ func buildUAPIConfig(cfg Config) (string, error) {
 	return b.String(), nil
 }
 
-func writeUAPIConfig(w io.Writer, cfg Config) error {
+func writeUAPIConfig(b *strings.Builder, cfg Config) error {
 	name := cfg.Name
 	if name == "" {
 		name = "wireguard"
@@ -405,59 +411,55 @@ func writeUAPIConfig(w io.Writer, cfg Config) error {
 		return fmt.Errorf("wireguard %q: private_key: %w", name, err)
 	}
 
-	if w != io.Discard {
-		_, _ = fmt.Fprintf(w, "private_key=%s\n", privHex)
-		if cfg.ListenPort > 0 {
-			_, _ = fmt.Fprintf(w, "listen_port=%d\n", cfg.ListenPort)
-		}
-		_, _ = fmt.Fprintf(w, "replace_peers=true\n")
+	emitUAPI(b, "private_key=%s\n", privHex)
+	if cfg.ListenPort > 0 {
+		emitUAPI(b, "listen_port=%d\n", cfg.ListenPort)
 	}
+	emitUAPI(b, "replace_peers=true\n")
 
 	for i, peer := range cfg.Peers {
-		if err := writePeerUAPI(w, peer); err != nil {
+		if err := writePeerUAPI(b, peer); err != nil {
 			return fmt.Errorf("wireguard %q: peers[%d] %w", name, i, err)
 		}
 	}
 	return nil
 }
 
-func writePeerUAPI(w io.Writer, peer PeerConfig) error {
+func writePeerUAPI(b *strings.Builder, peer PeerConfig) error {
 	pubHex, err := keyToHex(peer.PublicKey, false)
 	if err != nil {
 		return fmt.Errorf("public_key: %w", err)
 	}
-	_, _ = fmt.Fprintf(w, "public_key=%s\n", pubHex)
+	emitUAPI(b, "public_key=%s\n", pubHex)
 	if peer.PresharedKey != "" {
 		pskHex, err := keyToHex(peer.PresharedKey, true)
 		if err != nil {
 			return fmt.Errorf("preshared_key: %w", err)
 		}
-		if w != io.Discard {
-			_, _ = fmt.Fprintf(w, "preshared_key=%s\n", pskHex)
-		}
+		emitUAPI(b, "preshared_key=%s\n", pskHex)
 	}
 	if peer.Endpoint != "" {
 		ap, err := validateEndpoint(peer.Endpoint)
 		if err != nil {
 			return fmt.Errorf("endpoint: %w", err)
 		}
-		_, _ = fmt.Fprintf(w, "endpoint=%s\n", ap.String())
+		emitUAPI(b, "endpoint=%s\n", ap.String())
 	}
 	if len(peer.AllowedIPs) > 0 {
-		_, _ = fmt.Fprintf(w, "replace_allowed_ips=true\n")
+		emitUAPI(b, "replace_allowed_ips=true\n")
 		for j, cidr := range peer.AllowedIPs {
 			prefix, err := netip.ParsePrefix(cidr)
 			if err != nil {
 				return fmt.Errorf("allowed_ips[%d] %q: %w", j, cidr, err)
 			}
-			_, _ = fmt.Fprintf(w, "allowed_ip=%s\n", prefix.String())
+			emitUAPI(b, "allowed_ip=%s\n", prefix.String())
 		}
 	}
 	if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
 		return fmt.Errorf("persistent_keepalive %d out of range [0, 65535]", peer.PersistentKeepalive)
 	}
 	if peer.PersistentKeepalive > 0 {
-		_, _ = fmt.Fprintf(w, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
+		emitUAPI(b, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
 	}
 	return nil
 }
