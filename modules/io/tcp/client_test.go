@@ -860,3 +860,53 @@ func TestBidirectionalClientWriteErrorEmitsReplyEOF(t *testing.T) {
 		t.Fatalf("eofCount = %d; want 1", eofCount)
 	}
 }
+
+func TestClientFailedDialDoesNotBindReplyFlow(t *testing.T) {
+	// Bind and immediately close a listener to get a guaranteed refused port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	ftbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("flow.NewTable: %v", err)
+	}
+	defer func() { _ = ftbl.Close() }()
+
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:          "up",
+		RemoteAddr:    closedAddr,
+		Bidirectional: true,
+		DialTimeout:   500 * time.Millisecond,
+		Flows:         ftbl,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	clientAP := netip.MustParseAddrPort("10.0.0.1:41234")
+	gwAP := netip.MustParseAddrPort("10.0.0.2:9000")
+	f, _, _, err := ftbl.Track(context.Background(), flow.Tuple{Proto: proto.TCP, Src: clientAP, Dst: gwAP}, 10, nil)
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	if err := cli.Write(context.Background(), &packet.Packet{
+		Src:     clientAP,
+		Dst:     gwAP,
+		Proto:   proto.TCP,
+		Payload: []byte("hi"),
+		Flow:    f,
+	}); err == nil {
+		t.Fatal("expected dial failure")
+	}
+
+	targetAP := netip.MustParseAddrPort(closedAddr)
+	if _, _, ok := ftbl.Lookup(flow.Tuple{Proto: proto.TCP, Src: targetAP, Dst: clientAP}); ok {
+		t.Fatal("reply flow alias must not be bound when dial fails")
+	}
+}

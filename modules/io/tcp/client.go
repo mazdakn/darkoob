@@ -94,6 +94,10 @@ func (tc *tcpConn) markReadClosed() bool {
 	return tc.closed.Or(tcpReadClosed)&tcpWriteClosed != 0
 }
 
+func (tc *tcpConn) writeClosed() bool {
+	return tc.closed.Load()&tcpWriteClosed != 0
+}
+
 func closeTCPConn(tc *tcpConn) {
 	_ = tc.conn.Close()
 }
@@ -228,13 +232,13 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	session.BindReplyFlow(c.flows, pkt, proto.TCP, target, clientAddr)
 	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*tcpConn, error) {
 		return c.dialTCP(ctx, target)
 	})
 	if err != nil {
 		return err
 	}
+	session.BindReplyFlow(c.flows, pkt, proto.TCP, target, clientAddr)
 
 	if len(pkt.Payload) == 0 {
 		return nil
@@ -253,21 +257,9 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 // half-closing the matching bidirectional upstream TCP session without dialing
 // a new connection.
 func (c *Client) WriteControl(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("tcp client %q: nil packet", c.name)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if !pkt.EOF || !c.bidirectional || !pkt.Src.IsValid() {
-		return nil
-	}
-	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, ok := c.sessions.Get(clientAddr)
-	if !ok {
-		return nil
+	sess, err := lookupControlSession(ctx, "tcp client", c.name, pkt, c.bidirectional, true, c.sessions)
+	if err != nil || sess == nil {
+		return err
 	}
 	bothClosed, err := sess.Value.closeWrite()
 	if bothClosed || err != nil {

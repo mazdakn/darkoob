@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
@@ -33,6 +34,8 @@ const (
 	defaultIdleTimeout         = 60 * time.Second
 	defaultReplyQueueSize      = 32
 	defaultReplyEnqueueTimeout = 100 * time.Millisecond
+	minAcceptBackoff           = 5 * time.Millisecond
+	maxAcceptBackoff           = time.Second
 
 	// DefaultMaxConnections is the default concurrent connection cap applied by
 	// Starlark io.tcp_server configurations when max_connections is omitted.
@@ -99,9 +102,10 @@ type Server struct {
 	idleTimeout time.Duration
 	logger      *slog.Logger
 
-	conns     *session.Table[*serverConn]
-	rejectLog util.LogThrottle
-	onceCls   sync.Once
+	conns        *session.Table[*serverConn]
+	rejectLog    util.LogThrottle
+	acceptErrLog util.LogThrottle
+	onceCls      sync.Once
 }
 
 var (
@@ -210,6 +214,7 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 		connWG.Wait()
 	}()
 
+	var backoff time.Duration
 	for {
 		if runCtx.Err() != nil {
 			return nil
@@ -225,8 +230,28 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 				_ = s.ln.SetDeadline(time.Time{})
 				continue
 			}
+			if isTransientAcceptErr(err) {
+				if backoff == 0 {
+					backoff = minAcceptBackoff
+				} else {
+					backoff = min(backoff*2, maxAcceptBackoff)
+				}
+				if ok, suppressed := s.acceptErrLog.Allow(); ok {
+					s.logger.Warn("tcp server transient accept error; backing off",
+						"module", s.name, "backoff", backoff, "suppressed", suppressed, "err", err)
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return nil
+				case <-timer.C:
+				}
+				continue
+			}
 			return fmt.Errorf("tcp server %q accept: %w", s.name, err)
 		}
+		backoff = 0
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
 		sc := &serverConn{
@@ -429,24 +454,55 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	return s.enqueueReply(ctx, sess, replyItem{payload: bytes.Clone(pkt.Payload)})
 }
 
+func isTransientAcceptErr(err error) bool {
+	return errors.Is(err, syscall.EMFILE) ||
+		errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ECONNRESET)
+}
+
+func lookupControlSession[T any](
+	ctx context.Context,
+	label, name string,
+	pkt *packet.Packet,
+	enabled bool,
+	useSrc bool,
+	tbl *session.Table[T],
+) (*session.Session[T], error) {
+	if pkt == nil {
+		return nil, fmt.Errorf("%s %q: nil packet", label, name)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if !pkt.EOF || !enabled {
+		return nil, nil
+	}
+	ap := pkt.Dst
+	if useSrc {
+		ap = pkt.Src
+	}
+	if !ap.IsValid() || (!useSrc && ap.Port() == 0) {
+		return nil, nil
+	}
+	sess, ok := tbl.Get(netutil.NormalizeAddrPort(ap))
+	if !ok {
+		return nil, nil
+	}
+	return sess, nil
+}
+
 // WriteReplyControl handles reverse-chain transport control packets (such as
 // pkt.EOF) by enqueuing a TCP half-close behind any pending reply data for the
 // matching client connection.
 func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) error {
-	if pkt == nil {
-		return fmt.Errorf("tcp server %q reply: nil packet", s.name)
+	sess, err := lookupControlSession(ctx, "tcp server", s.name, pkt, true, false, s.conns)
+	if err != nil || sess == nil {
+		return err
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if !pkt.EOF || !pkt.Dst.IsValid() || pkt.Dst.Port() == 0 {
-		return nil
-	}
-	dst := netutil.NormalizeAddrPort(pkt.Dst)
-	sess, ok := s.conns.Get(dst)
-	if !ok {
+	if sess.Value.writeClosed() {
 		return nil
 	}
 	if err := s.enqueueReply(ctx, sess, replyItem{eof: true}); err != nil && ctx != nil && ctx.Err() != nil {
@@ -456,6 +512,9 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 }
 
 func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], item replyItem) error {
+	if sess.Value.writeClosed() {
+		return fmt.Errorf("tcp server %q reply: write half closed for %s", s.name, sess.Key)
+	}
 	select {
 	case <-sess.Closed():
 		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)

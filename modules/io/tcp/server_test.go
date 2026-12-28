@@ -2,9 +2,11 @@ package tcp_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/mazdakn/darkoob/modules/io/tcp"
 	"github.com/mazdakn/darkoob/modules/transform/echo"
 	"github.com/mazdakn/darkoob/net/packet"
+	"github.com/mazdakn/darkoob/net/proto"
 )
 
 func TestServerConfigValidation(t *testing.T) {
@@ -303,5 +306,57 @@ func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
 	}
 	if string(got) != "pong" {
 		t.Fatalf("fast reply = %q; want pong", got)
+	}
+}
+
+func TestServerReplyAfterHalfCloseFailsImmediately(t *testing.T) {
+	srv, err := tcp.NewServer(tcp.ServerConfig{Name: "srv", ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	clientAddrCh := make(chan netip.AddrPort, 1)
+	go func() {
+		_ = srv.Run(ctx, func(_ context.Context, pkt *packet.Packet) error {
+			select {
+			case clientAddrCh <- pkt.Src:
+			default:
+			}
+			return nil
+		})
+	}()
+
+	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.Write([]byte("hi")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	clientAP := <-clientAddrCh
+
+	// Half-close server write side while client read/write side stays open.
+	if err := srv.WriteReplyControl(ctx, &packet.Packet{Dst: clientAP, Proto: proto.TCP, EOF: true}); err != nil {
+		t.Fatalf("WriteReplyControl EOF: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	if n, err := conn.Read(buf); !errors.Is(err, io.EOF) || n != 0 {
+		t.Fatalf("client Read after server EOF = (%d, %v); want (0, io.EOF)", n, err)
+	}
+
+	// Subsequent WriteReply must fail immediately rather than queuing and stalling.
+	start := time.Now()
+	if err := srv.WriteReply(ctx, &packet.Packet{Dst: clientAP, Proto: proto.TCP, Payload: []byte("late")}); err == nil {
+		t.Fatal("expected WriteReply after half-close to return error")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("WriteReply after half-close took %v; expected immediate failure", elapsed)
 	}
 }
