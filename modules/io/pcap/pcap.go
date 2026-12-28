@@ -35,6 +35,7 @@ const (
 	packetHeaderSize         = 16
 	defaultSnapLen    uint32 = 65535
 	defaultScratchCap        = 4096
+	maxScratchCap            = 64 * 1024
 	defaultWriteBuf          = 64 * 1024
 )
 
@@ -304,16 +305,20 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	var dst []byte
 	if w.buf == nil {
-		bp := scratchPool.Get().(*[]byte)
-		defer scratchPool.Put(bp)
-
 		need := packetHeaderSize + inclLen
-		dst = (*bp)[:0]
-		if cap(dst) < need {
-			dst = make([]byte, need)
-			*bp = dst
+		if need <= maxScratchCap {
+			bp := scratchPool.Get().(*[]byte)
+			defer scratchPool.Put(bp)
+
+			dst = (*bp)[:0]
+			if cap(dst) < need {
+				dst = make([]byte, need)
+				*bp = dst
+			} else {
+				dst = dst[:need]
+			}
 		} else {
-			dst = dst[:need]
+			dst = make([]byte, need)
 		}
 		encodeRecordHeader(dst, tsSec, tsUsec, uint32(inclLen), origLen)
 		copy(dst[packetHeaderSize:], raw)
