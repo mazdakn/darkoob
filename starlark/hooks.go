@@ -94,7 +94,12 @@ type flowView struct {
 	writable     bool
 	parentFrozen *bool
 	frozen       bool
+	metaFns      metaBuiltins
 }
+
+func (p *flowView) GetMeta(key string) (any, bool) { return p.flow.GetMeta(key) }
+func (p *flowView) SetMeta(key string, val any)    { p.flow.SetMeta(key, val) }
+func (p *flowView) DelMeta(key string)             { p.flow.DelMeta(key) }
 
 var (
 	_ starlark.Value    = (*flowView)(nil)
@@ -147,7 +152,7 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.flow.Meta()), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "flow", p.writable, &p.frozen, p.parentFrozen, p.flow)
+		return p.metaFns.attr(name, "flow", p.writable, &p.frozen, p.parentFrozen, p)
 	case "id":
 		return starlark.MakeUint64(uint64(p.flow.ID())), nil
 	case "state":
@@ -177,8 +182,9 @@ func (p *flowView) Attr(name string) (starlark.Value, error) {
 
 // createEventProxy exposes *flow.CreateEvent to Starlark on_create hooks.
 type createEventProxy struct {
-	ev     *flow.CreateEvent
-	frozen bool
+	ev      *flow.CreateEvent
+	frozen  bool
+	metaFns metaBuiltins
 }
 
 var (
@@ -210,7 +216,7 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.ev.Meta()), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "flow_create", true, &p.frozen, nil, p.ev)
+		return p.metaFns.attr(name, "flow_create", true, &p.frozen, nil, p.ev)
 	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
 	case "payload":

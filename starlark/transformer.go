@@ -58,14 +58,21 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 		proxy = v.(*packetProxy)
 		proxy.pkt = pkt
 		proxy.frozen = false
+		proxy.flowView.frozen = false
 	} else {
 		proxy = &packetProxy{pkt: pkt}
+		proxy.flowView = flowView{
+			hasDirection: true,
+			writable:     true,
+			parentFrozen: &proxy.frozen,
+		}
 	}
 	ret, err := t.script.Call(ctx, proxy)
-	frozen := proxy.frozen
+	frozen := proxy.frozen || proxy.flowView.frozen
 	proxy.pkt = nil
 	proxy.payloadStr = ""
 	proxy.hasPayload = false
+	proxy.flowView.flow = nil
 	if !frozen {
 		t.proxyPool.Put(proxy)
 	}
@@ -89,7 +96,13 @@ type packetProxy struct {
 	payloadStr starlark.String
 	hasPayload bool
 	frozen     bool
+	flowView   flowView
+	metaFns    metaBuiltins
 }
+
+func (p *packetProxy) GetMeta(key string) (any, bool) { return p.pkt.GetMeta(key) }
+func (p *packetProxy) SetMeta(key string, val any)    { p.pkt.SetMeta(key, val) }
+func (p *packetProxy) DelMeta(key string)             { p.pkt.DelMeta(key) }
 
 var (
 	_ starlark.Value       = (*packetProxy)(nil)
@@ -119,7 +132,7 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.pkt.Meta), nil
 	case "get_meta", "set_meta", "del_meta":
-		return metaMethod(name, "packet", true, &p.frozen, nil, p.pkt)
+		return p.metaFns.attr(name, "packet", true, &p.frozen, nil, p)
 	case "payload":
 		if !p.hasPayload {
 			p.payloadStr = starlark.String(p.pkt.Payload)
@@ -153,13 +166,9 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 		if p.pkt.Flow == nil {
 			return starlark.None, nil
 		}
-		return &flowView{
-			flow:         p.pkt.Flow,
-			direction:    p.pkt.Direction,
-			hasDirection: true,
-			writable:     true,
-			parentFrozen: &p.frozen,
-		}, nil
+		p.flowView.flow = p.pkt.Flow
+		p.flowView.direction = p.pkt.Direction
+		return &p.flowView, nil
 	default:
 		return nil, starlark.NoSuchAttrError(fmt.Sprintf("packet has no attribute %q", name))
 	}
