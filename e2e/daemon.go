@@ -58,15 +58,27 @@ fi
 pidfile=$1; sig=$2; polls=$3; psleep=$4
 [ -f "$pidfile" ] || exit 0
 pid=$(cat -- "$pidfile")
-[ -n "$pid" ] || exit 0
+[ -n "$pid" ] || { rm -f -- "$pidfile"; exit 0; }
 kill "-$sig" "$pid" 2>/dev/null || true
 i=0
 while [ "$i" -lt "$polls" ]; do
-	kill -0 "$pid" 2>/dev/null || exit 0
+	alive=1
+	if ! kill -0 "$pid" 2>/dev/null; then
+		alive=0
+	elif [ -r "/proc/$pid/stat" ]; then
+		case "$(cat "/proc/$pid/stat" 2>/dev/null)" in
+			*") Z "*) alive=0 ;;
+		esac
+	fi
+	if [ "$alive" -eq 0 ]; then
+		rm -f -- "$pidfile"
+		exit 0
+	fi
 	sleep "$psleep"
 	i=$((i + 1))
 done
 kill -KILL "$pid" 2>/dev/null || true
+rm -f -- "$pidfile"
 echo "process $pid did not exit gracefully after SIG$sig; sent SIGKILL" >&2
 exit 1
 `
@@ -94,7 +106,10 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if d.stopped {
 		return nil
 	}
-	if _, err := d.node.Exec(ctx, buildDaemonStopArgs(d.pidFile, defaultDaemonStopSignal, defaultDaemonStopPolls, defaultDaemonPollSleep)); err != nil {
+	if out, err := d.node.Exec(ctx, buildDaemonStopArgs(d.pidFile, defaultDaemonStopSignal, defaultDaemonStopPolls, defaultDaemonPollSleep)); err != nil {
+		if strings.Contains(out, "sent SIGKILL") {
+			d.stopped = true
+		}
 		return fmt.Errorf("stop %s on %s: %w", d.label, d.node.Name, err)
 	}
 	d.stopped = true

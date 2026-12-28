@@ -41,6 +41,7 @@ const (
 type Lab struct {
 	t           testing.TB
 	mu          sync.Mutex
+	cleanedUp   bool
 	networks    map[string]*Network
 	nodes       map[string]*Node
 	cleanups    []func(context.Context)
@@ -163,7 +164,16 @@ func New(t testing.TB) *Lab {
 func (l *Lab) onCleanup(fn func(context.Context)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.cleanedUp {
+		return
+	}
 	l.cleanups = append(l.cleanups, fn)
+}
+
+func (l *Lab) isCleanedUp() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cleanedUp
 }
 
 // Cleanup tears down all container nodes and bridge networks created by this Lab.
@@ -174,6 +184,7 @@ func (l *Lab) Cleanup(ctx context.Context) error {
 		unregisterActiveLab(l)
 
 		l.mu.Lock()
+		l.cleanedUp = true
 		cleanups := l.cleanups
 		nodes := l.nodes
 		networks := l.networks
@@ -229,6 +240,9 @@ func cleanupStaleResources(ctx context.Context) error {
 // CreateNetwork creates an isolated bridge network with an explicit IPv4 subnet (e.g. "172.28.10.0/24")
 // and host bridge gateway IP (e.g. "172.28.10.1") so containers can use deterministic static IPs.
 func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP string) (*Network, error) {
+	if l.isCleanedUp() {
+		return nil, fmt.Errorf("create network %s: lab already cleaned up", name)
+	}
 	prefix, err := netip.ParsePrefix(subnet)
 	if err != nil {
 		return nil, fmt.Errorf("parse subnet %q for network %s: %w", subnet, name, err)
@@ -270,6 +284,13 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 		DockerNet: dockerNet,
 	}
 	l.mu.Lock()
+	if l.cleanedUp {
+		l.mu.Unlock()
+		rmCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = dockerNet.Remove(rmCtx)
+		return nil, fmt.Errorf("create network %s: lab already cleaned up", name)
+	}
 	l.networks[name] = net
 	l.mu.Unlock()
 	return net, nil
@@ -278,6 +299,9 @@ func (l *Lab) CreateNetwork(ctx context.Context, name, subnet, hostBridgeIP stri
 // CreateNode starts a container node with NET_ADMIN/NET_RAW capabilities and
 // /dev/net/tun access, attaching it to all requested networks.
 func (l *Lab) CreateNode(ctx context.Context, name string, nets ...NetworkAttachment) (*Node, error) {
+	if l.isCleanedUp() {
+		return nil, fmt.Errorf("start node %s: lab already cleaned up", name)
+	}
 	parsedAddrs := make(map[string]netip.Addr, len(nets))
 	for _, att := range nets {
 		addr, err := netip.ParseAddr(att.IPv4)
@@ -345,6 +369,11 @@ func (l *Lab) CreateNode(ctx context.Context, name string, nets ...NetworkAttach
 		Container: ctr,
 	}
 	l.mu.Lock()
+	if l.cleanedUp {
+		l.mu.Unlock()
+		_ = testcontainers.TerminateContainer(ctr)
+		return nil, fmt.Errorf("start node %s: lab already cleaned up", name)
+	}
 	l.nodes[name] = node
 	l.mu.Unlock()
 	return node, nil

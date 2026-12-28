@@ -16,21 +16,33 @@ var (
 	darkoobBuildErr  error
 )
 
+func resolveDarkoobBinDir(userCacheDir func() (string, error)) (string, error) {
+	if baseDir, err := userCacheDir(); err == nil && baseDir != "" {
+		binDir := filepath.Join(baseDir, "darkoob-e2e")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			return "", fmt.Errorf("create darkoob binary dir: %w", err)
+		}
+		return binDir, nil
+	}
+	binDir, err := os.MkdirTemp("", "darkoob-e2e-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp darkoob binary dir: %w", err)
+	}
+	return binDir, nil
+}
+
 // buildDarkoobBinary compiles the static pure-Go darkoob binary once per test
-// process into a private user-cache directory via atomic rename so repeated
-// runs do not accumulate orphaned temp binaries or write to shared /tmp.
+// process into a private user-cache directory (or a unique 0o700 temp dir if
+// UserCacheDir is unavailable) via atomic rename so repeated runs do not
+// accumulate orphaned temp binaries or use a predictable path in shared /tmp.
 func buildDarkoobBinary() (string, error) {
 	darkoobBuildOnce.Do(func() {
 		_, thisFile, _, _ := runtime.Caller(0)
 		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), ".."))
 
-		baseDir, err := os.UserCacheDir()
-		if err != nil || baseDir == "" {
-			baseDir = os.TempDir()
-		}
-		binDir := filepath.Join(baseDir, "darkoob-e2e")
-		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			darkoobBuildErr = fmt.Errorf("create darkoob binary dir: %w", err)
+		binDir, err := resolveDarkoobBinDir(os.UserCacheDir)
+		if err != nil {
+			darkoobBuildErr = err
 			return
 		}
 

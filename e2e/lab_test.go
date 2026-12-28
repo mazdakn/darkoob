@@ -94,10 +94,6 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 		t.Fatal("shell metacharacter in argv was executed")
 	}
 
-	// Stop the running daemon gracefully.
-	if out, err := runArgs(buildDaemonStopArgs(pidPath, "TERM", 50, "0.01")); err != nil {
-		t.Fatalf("daemonStopScript failed: %v (out=%q)", err, out)
-	}
 	rawPID, err := os.ReadFile(pidPath)
 	if err != nil {
 		t.Fatalf("read pid file: %v", err)
@@ -105,6 +101,14 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
 	if err != nil {
 		t.Fatalf("parse pid: %v", err)
+	}
+
+	// Stop the running daemon gracefully and verify the stale PID file is removed.
+	if out, err := runArgs(buildDaemonStopArgs(pidPath, "TERM", 50, "0.01")); err != nil {
+		t.Fatalf("daemonStopScript failed: %v (out=%q)", err, out)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected pid file %s to be removed after stop", pidPath)
 	}
 	if err := syscall.Kill(pid, 0); err == nil {
 		t.Fatalf("daemon pid %d still alive after stop", pid)
@@ -127,5 +131,82 @@ func TestDaemonScriptsArgvSafetyAndLifecycle(t *testing.T) {
 	failArgs := buildDaemonStartArgs(logPath, pidPath, "never-printed", 3, "0.01", []string{"sleep", "30"})
 	if _, err := runArgs(failArgs); err == nil {
 		t.Fatal("expected timeout error from daemonStartScript")
+	}
+
+	// Stopping an already-zombie child must succeed quickly without hitting SIGKILL timeout.
+	zombieCmd := exec.Command("sh", "-c", "exit 0")
+	if err := zombieCmd.Start(); err != nil {
+		t.Fatalf("start zombie child: %v", err)
+	}
+	defer func() { _ = zombieCmd.Wait() }()
+	// Give the child a moment to exit into Z state (still unreaped until Wait).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(zombieCmd.Process.Pid), "stat")); err == nil && strings.Contains(string(stat), ") Z ") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(zombieCmd.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopStart := time.Now()
+	if out, err := runArgs(buildDaemonStopArgs(pidPath, "TERM", 200, "0.05")); err != nil {
+		t.Fatalf("daemonStopScript on zombie failed: %v (out=%q)", err, out)
+	}
+	if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
+		t.Fatalf("zombie stop took %v (zombie not detected)", elapsed)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected pid file %s to be removed after zombie stop", pidPath)
+	}
+}
+
+func TestResolveDarkoobBinDirFallbackIsUnique(t *testing.T) {
+	failCache := func() (string, error) { return "", os.ErrNotExist }
+	d1, err := resolveDarkoobBinDir(failCache)
+	if err != nil {
+		t.Fatalf("resolveDarkoobBinDir #1: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(d1) }()
+	d2, err := resolveDarkoobBinDir(failCache)
+	if err != nil {
+		t.Fatalf("resolveDarkoobBinDir #2: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(d2) }()
+
+	if d1 == d2 {
+		t.Fatalf("expected unique fallback temp dirs, both returned %q", d1)
+	}
+	if filepath.Base(d1) == "darkoob-e2e" {
+		t.Fatalf("fallback dir %q must not use predictable name", d1)
+	}
+	info, err := os.Stat(d1)
+	if err != nil {
+		t.Fatalf("stat %q: %v", d1, err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("fallback dir perms = %o; want 700", info.Mode().Perm())
+	}
+}
+
+func TestLabCreateAfterCleanupReturnsError(t *testing.T) {
+	l := &Lab{
+		networks: make(map[string]*Network),
+		nodes:    make(map[string]*Node),
+	}
+	if err := l.Cleanup(context.Background()); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if _, err := l.CreateNetwork(context.Background(), "n1", "172.28.10.0/24", "172.28.10.1"); err == nil {
+		t.Fatal("expected error from CreateNetwork after Cleanup")
+	}
+	if _, err := l.CreateNode(context.Background(), "node1"); err == nil {
+		t.Fatal("expected error from CreateNode after Cleanup")
+	}
+	var ran atomic.Bool
+	l.onCleanup(func(context.Context) { ran.Store(true) })
+	if ran.Load() {
+		t.Fatal("onCleanup callback should not have run")
 	}
 }
