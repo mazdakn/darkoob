@@ -21,8 +21,6 @@ import (
 const (
 	defaultInterface = "tun0"
 	defaultMTU       = 1420
-	minMTU           = 68
-	maxMTU           = 65535
 	readBufferSize   = 65535
 )
 
@@ -50,8 +48,8 @@ func (c Config) validateAndParseAddress() (netip.Prefix, error) {
 			return netip.Prefix{}, fmt.Errorf("tun iface: %w", err)
 		}
 	}
-	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
-		return netip.Prefix{}, fmt.Errorf("tun mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
+	if err := netutil.ValidateMTU("tun", c.MTU); err != nil {
+		return netip.Prefix{}, err
 	}
 	return parseAddress(c.Address)
 }

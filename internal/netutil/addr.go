@@ -92,7 +92,19 @@ func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
 }
 
 // maxIfaceNameLen matches Linux IFNAMSIZ (16) minus the trailing NUL terminator.
-const maxIfaceNameLen = 15
+const (
+	maxIfaceNameLen = 15
+	MinMTU          = 68
+	MaxMTU          = 65535
+)
+
+// ValidateMTU checks that a non-zero MTU falls within [MinMTU, MaxMTU].
+func ValidateMTU(label string, mtu int) error {
+	if mtu != 0 && (mtu < MinMTU || mtu > MaxMTU) {
+		return fmt.Errorf("%s mtu must be in [%d, %d], got %d", label, MinMTU, MaxMTU, mtu)
+	}
+	return nil
+}
 
 // ValidateIfaceName checks that name is a syntactically valid Linux network
 // interface name (non-empty, <= 15 bytes, no path separators, traversal

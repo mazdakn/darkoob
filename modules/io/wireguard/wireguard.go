@@ -35,8 +35,6 @@ import (
 
 const (
 	defaultMTU                = device.DefaultMTU
-	minMTU                    = 68
-	maxMTU                    = 65535
 	defaultOutboundBufferSize = 256
 	defaultReplyBufferSize    = 256
 )
@@ -52,7 +50,7 @@ type PeerConfig struct {
 
 // Validate checks p for invalid keys, endpoint, CIDRs, or keepalive interval.
 func (p PeerConfig) Validate() error {
-	return writePeerUAPI(nil, p)
+	return writePeerUAPI(io.Discard, p)
 }
 
 // LogValue redacts PresharedKey when PeerConfig is logged via slog.
@@ -89,16 +87,15 @@ func (c Config) Validate() error {
 	if err := c.validateSettings(); err != nil {
 		return err
 	}
-	_, err := buildUAPIConfig(c)
-	return err
+	return writeUAPIConfig(io.Discard, c)
 }
 
 func (c Config) validateSettings() error {
 	if c.ListenPort < 0 || c.ListenPort > 65535 {
 		return fmt.Errorf("wireguard listen_port %d out of range [0, 65535]", c.ListenPort)
 	}
-	if c.MTU != 0 && (c.MTU < minMTU || c.MTU > maxMTU) {
-		return fmt.Errorf("wireguard mtu must be in [%d, %d], got %d", minMTU, maxMTU, c.MTU)
+	if err := netutil.ValidateMTU("wireguard", c.MTU); err != nil {
+		return err
 	}
 	if c.UAPI != "" {
 		if err := netutil.ValidateIfaceName(c.UAPI); err != nil {
@@ -391,48 +388,55 @@ func GenerateKeyPair() (privateKey, publicKey string, err error) {
 }
 
 func buildUAPIConfig(cfg Config) (string, error) {
+	var b strings.Builder
+	if err := writeUAPIConfig(&b, cfg); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func writeUAPIConfig(w io.Writer, cfg Config) error {
 	name := cfg.Name
 	if name == "" {
 		name = "wireguard"
 	}
 	if strings.TrimSpace(cfg.PrivateKey) == "" {
-		return "", fmt.Errorf("wireguard %q: missing required private_key", name)
+		return fmt.Errorf("wireguard %q: missing required private_key", name)
 	}
 	privHex, err := keyToHex(cfg.PrivateKey, false)
 	if err != nil {
-		return "", fmt.Errorf("wireguard %q: private_key: %w", name, err)
+		return fmt.Errorf("wireguard %q: private_key: %w", name, err)
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "private_key=%s\n", privHex)
-	if cfg.ListenPort > 0 {
-		fmt.Fprintf(&b, "listen_port=%d\n", cfg.ListenPort)
+	if w != io.Discard {
+		_, _ = fmt.Fprintf(w, "private_key=%s\n", privHex)
+		if cfg.ListenPort > 0 {
+			_, _ = fmt.Fprintf(w, "listen_port=%d\n", cfg.ListenPort)
+		}
+		_, _ = fmt.Fprintf(w, "replace_peers=true\n")
 	}
-	fmt.Fprintf(&b, "replace_peers=true\n")
 
 	for i, peer := range cfg.Peers {
-		if err := writePeerUAPI(&b, peer); err != nil {
-			return "", fmt.Errorf("wireguard %q: peers[%d] %w", name, i, err)
+		if err := writePeerUAPI(w, peer); err != nil {
+			return fmt.Errorf("wireguard %q: peers[%d] %w", name, i, err)
 		}
 	}
-	return b.String(), nil
+	return nil
 }
 
-func writePeerUAPI(b *strings.Builder, peer PeerConfig) error {
+func writePeerUAPI(w io.Writer, peer PeerConfig) error {
 	pubHex, err := keyToHex(peer.PublicKey, false)
 	if err != nil {
 		return fmt.Errorf("public_key: %w", err)
 	}
-	if b != nil {
-		fmt.Fprintf(b, "public_key=%s\n", pubHex)
-	}
+	_, _ = fmt.Fprintf(w, "public_key=%s\n", pubHex)
 	if peer.PresharedKey != "" {
 		pskHex, err := keyToHex(peer.PresharedKey, true)
 		if err != nil {
 			return fmt.Errorf("preshared_key: %w", err)
 		}
-		if b != nil {
-			fmt.Fprintf(b, "preshared_key=%s\n", pskHex)
+		if w != io.Discard {
+			_, _ = fmt.Fprintf(w, "preshared_key=%s\n", pskHex)
 		}
 	}
 	if peer.Endpoint != "" {
@@ -440,29 +444,23 @@ func writePeerUAPI(b *strings.Builder, peer PeerConfig) error {
 		if err != nil {
 			return fmt.Errorf("endpoint: %w", err)
 		}
-		if b != nil {
-			fmt.Fprintf(b, "endpoint=%s\n", ap.String())
-		}
+		_, _ = fmt.Fprintf(w, "endpoint=%s\n", ap.String())
 	}
 	if len(peer.AllowedIPs) > 0 {
-		if b != nil {
-			fmt.Fprintf(b, "replace_allowed_ips=true\n")
-		}
+		_, _ = fmt.Fprintf(w, "replace_allowed_ips=true\n")
 		for j, cidr := range peer.AllowedIPs {
 			prefix, err := netip.ParsePrefix(cidr)
 			if err != nil {
 				return fmt.Errorf("allowed_ips[%d] %q: %w", j, cidr, err)
 			}
-			if b != nil {
-				fmt.Fprintf(b, "allowed_ip=%s\n", prefix.String())
-			}
+			_, _ = fmt.Fprintf(w, "allowed_ip=%s\n", prefix.String())
 		}
 	}
 	if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
 		return fmt.Errorf("persistent_keepalive %d out of range [0, 65535]", peer.PersistentKeepalive)
 	}
-	if peer.PersistentKeepalive > 0 && b != nil {
-		fmt.Fprintf(b, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
+	if peer.PersistentKeepalive > 0 {
+		_, _ = fmt.Fprintf(w, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
 	}
 	return nil
 }
