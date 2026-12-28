@@ -177,10 +177,6 @@ func (c *Capture) Close() error {
 	return err
 }
 
-func (c *Capture) resolveIface(ifIndex int) string {
-	return c.resolveIfaceAt(ifIndex, time.Now())
-}
-
 func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 	if c.iface != defaultInterface {
 		return c.iface

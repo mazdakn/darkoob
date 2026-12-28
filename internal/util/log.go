@@ -12,24 +12,18 @@ var throttleEpoch = time.Now()
 
 // LogThrottle rate-limits repetitive hot-path log events (such as capacity
 // rejections under flood) and tracks how many events were suppressed between
-// emitted log entries. Zero value uses a 5-second interval.
+// emitted log entries. Zero Interval defaults to 5 seconds.
 type LogThrottle struct {
-	interval   int64
+	Interval   time.Duration
 	lastLog    atomic.Int64 // monotonic ns since throttleEpoch + 1 (0 = never)
 	suppressed atomic.Uint64
-}
-
-// NewLogThrottle constructs a LogThrottle that allows at most one log entry
-// per interval.
-func NewLogThrottle(interval time.Duration) LogThrottle {
-	return LogThrottle{interval: int64(interval)}
 }
 
 // Allow reports whether a log entry should be emitted now. When true,
 // suppressed returns the number of events dropped since the previous emitted
 // log entry.
 func (t *LogThrottle) Allow() (ok bool, suppressed uint64) {
-	interval := t.interval
+	interval := int64(t.Interval)
 	if interval <= 0 {
 		interval = int64(5 * time.Second)
 	}

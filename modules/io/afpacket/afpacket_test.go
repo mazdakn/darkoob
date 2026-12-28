@@ -235,7 +235,7 @@ func TestCaptureIfaceCacheBoundsAndExpiry(t *testing.T) {
 	}
 	capIn.ifaceCacheMu.Unlock()
 
-	_ = capIn.resolveIface(1)
+	_ = capIn.resolveIfaceAt(1, time.Now())
 
 	capIn.ifaceCacheMu.Lock()
 	n := len(capIn.ifaceCache)

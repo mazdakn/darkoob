@@ -75,7 +75,7 @@ func TestParseLogLevel(t *testing.T) {
 }
 
 func TestLogThrottle(t *testing.T) {
-	th := util.NewLogThrottle(25 * time.Millisecond)
+	th := util.LogThrottle{Interval: 25 * time.Millisecond}
 	if ok, sup := th.Allow(); !ok || sup != 0 {
 		t.Fatalf("first Allow = (%v, %d); want (true, 0)", ok, sup)
 	}
