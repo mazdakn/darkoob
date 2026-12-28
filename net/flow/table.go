@@ -645,9 +645,20 @@ type Snapshot struct {
 	Meta       map[string]any `json:"meta,omitempty"`
 }
 
-// Snapshot returns up to limit active flows sorted by ascending Flow ID.
-// If limit <= 0, all active flows are returned.
+// Snapshot returns up to limit active flows sorted by ascending Flow ID,
+// including deep-cloned flow metadata. If limit <= 0, all active flows are
+// returned.
 func (t *Table) Snapshot(limit int) []Snapshot {
+	return t.snapshot(limit, true)
+}
+
+// SnapshotWithoutMeta returns up to limit active flows sorted by ascending
+// Flow ID without cloning flow metadata maps.
+func (t *Table) SnapshotWithoutMeta(limit int) []Snapshot {
+	return t.snapshot(limit, false)
+}
+
+func (t *Table) snapshot(limit int, includeMeta bool) []Snapshot {
 	if t == nil {
 		return nil
 	}
@@ -664,6 +675,10 @@ func (t *Table) Snapshot(limit int) []Snapshot {
 	for _, f := range flows {
 		orig := f.OrigTuple()
 		reply := f.ReplyTuple()
+		var meta map[string]any
+		if includeMeta {
+			meta = f.Meta()
+		}
 		out = append(out, Snapshot{
 			ID:         f.ID(),
 			Proto:      orig.Proto.String(),
@@ -678,7 +693,7 @@ func (t *Table) Snapshot(limit int) []Snapshot {
 			RevBytes:   f.RevBytes(),
 			CreatedAt:  f.CreatedAt(),
 			LastSeen:   f.LastSeen(),
-			Meta:       f.Meta(),
+			Meta:       meta,
 		})
 	}
 	return out

@@ -171,15 +171,14 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 
 	var snaps []flow.Snapshot
 	if tbl := s.eng.FlowTable(); tbl != nil {
-		snaps = tbl.Snapshot(limit)
+		if includeMeta {
+			snaps = tbl.Snapshot(limit)
+		} else {
+			snaps = tbl.SnapshotWithoutMeta(limit)
+		}
 	}
 	if snaps == nil {
 		snaps = []flow.Snapshot{}
-	}
-	if !includeMeta {
-		for i := range snaps {
-			snaps[i].Meta = nil
-		}
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
