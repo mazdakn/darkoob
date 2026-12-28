@@ -445,6 +445,18 @@ func TestTableProtectsOwnedTuplesAndCapsAliases(t *testing.T) {
 	if got, _, _, _ := tbl.Track(context.Background(), overCap, 16, nil); got == f2 {
 		t.Fatalf("expected alias beyond cap not to be bound to f2")
 	}
+
+	// Flow metadata key growth is bounded per flow, while existing keys remain updatable.
+	for i := range 300 {
+		f2.SetMeta(fmt.Sprintf("k%d", i), i)
+	}
+	if got := len(f2.Meta()); got != 256 {
+		t.Fatalf("flow meta key count = %d; want 256", got)
+	}
+	f2.SetMeta("k0", "updated")
+	if v, ok := f2.GetMeta("k0"); !ok || v != "updated" {
+		t.Fatalf("existing key update failed: (%v, %v)", v, ok)
+	}
 }
 
 func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {

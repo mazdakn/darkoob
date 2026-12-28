@@ -58,13 +58,17 @@ func (e *CreateEvent) GetMeta(key string) (any, bool) {
 }
 
 // SetMeta stores a deep-cloned initial metadata value that will be attached to
-// the newly created Flow if admitted.
+// the newly created Flow if admitted. New keys beyond the per-flow cap are
+// ignored.
 func (e *CreateEvent) SetMeta(key string, val any) {
 	if e == nil || key == "" {
 		return
 	}
 	if e.meta == nil {
 		e.meta = make(map[string]any)
+	}
+	if _, exists := e.meta[key]; !exists && len(e.meta) >= maxFlowMetaKeys {
+		return
 	}
 	e.meta[key] = util.CloneValue(val)
 }

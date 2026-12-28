@@ -417,6 +417,7 @@ def transform(pkt):
 		{"bad_dst_port", `def transform(pkt): pkt.dst_port = 70000`},
 		{"bad_proto", `def transform(pkt): pkt.proto = "bogus"`},
 		{"bad_payload_type", `def transform(pkt): pkt.payload = 123`},
+		{"oversized_payload", `def transform(pkt): pkt.payload = "a" * (16 * 1024 * 1024 + 1)`},
 		{"bad_size", `def transform(pkt): pkt.size = -1`},
 		{"bad_name_type", `def transform(pkt): pkt.name = 123`},
 		{"empty_meta_key", `def transform(pkt): pkt.set_meta("", 1)`},

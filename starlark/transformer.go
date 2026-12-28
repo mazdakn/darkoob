@@ -13,7 +13,10 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-const defaultTransformEntry = "transform"
+const (
+	defaultTransformEntry = "transform"
+	maxPayloadBytes       = 16 << 20 // 16 MiB safety cap for script payload rewrites
+)
 
 // Transformer runs a pre-compiled, frozen Starlark script on each packet.
 // It implements engine.Transformer and is safe for concurrent use by multiple
@@ -245,6 +248,9 @@ func toBytes(field string, val starlark.Value) ([]byte, error) {
 	case starlark.String:
 		if len(v) == 0 {
 			return nil, nil
+		}
+		if len(v) > maxPayloadBytes {
+			return nil, fmt.Errorf("packet.%s: length %d exceeds maximum %d bytes", field, len(v), maxPayloadBytes)
 		}
 		return []byte(v), nil
 	default:

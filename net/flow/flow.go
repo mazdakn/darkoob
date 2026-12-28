@@ -331,6 +331,8 @@ func (f *Flow) MatchMeta(key string, fn func(val any) bool) bool {
 }
 
 // SetMeta stores a deep-cloned metadata value under key on the flow.
+// Adding new keys beyond the per-flow cap is ignored; updating existing keys
+// is always allowed.
 func (f *Flow) SetMeta(key string, val any) {
 	if f == nil || key == "" {
 		return
@@ -338,6 +340,10 @@ func (f *Flow) SetMeta(key string, val any) {
 	f.mu.Lock()
 	if f.meta == nil {
 		f.meta = make(map[string]any)
+	}
+	if _, exists := f.meta[key]; !exists && len(f.meta) >= maxFlowMetaKeys {
+		f.mu.Unlock()
+		return
 	}
 	f.meta[key] = util.CloneValue(val)
 	f.mu.Unlock()
@@ -396,7 +402,10 @@ func (f *Flow) recordPacket(dir Direction, byteCount int, now time.Time) (became
 	return f.state.CompareAndSwap(uint32(StateNew), uint32(StateEstablished))
 }
 
-const maxFlowAliases = 16
+const (
+	maxFlowAliases  = 16
+	maxFlowMetaKeys = 256
+)
 
 func (f *Flow) addAlias(reply Tuple) bool {
 	f.mu.Lock()
