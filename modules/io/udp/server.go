@@ -13,12 +13,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -67,7 +67,7 @@ type Server struct {
 	workers   int
 	logger    *slog.Logger
 	closeOnce sync.Once
-	replyIdx  atomic.Uint64
+	hashSeed  maphash.Seed
 }
 
 var (
@@ -117,6 +117,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		readBuf:   cfg.ReadBufferSize,
 		workers:   cfg.Workers,
 		logger:    cfg.Logger,
+		hashSeed:  maphash.MakeSeed(),
 	}, nil
 }
 
@@ -262,17 +263,26 @@ func (s *Server) Close() error {
 	return err
 }
 
+func pickUDPConn(conns []*net.UDPConn, seed maphash.Seed, pkt *packet.Packet, key netip.AddrPort) *net.UDPConn {
+	if len(conns) <= 1 {
+		return conns[0]
+	}
+	if pkt.Flow != nil {
+		return conns[uint64(pkt.Flow.ID())%uint64(len(conns))]
+	}
+	if key.IsValid() {
+		return conns[maphash.Comparable(seed, key)%uint64(len(conns))]
+	}
+	return conns[0]
+}
+
 // WriteReply sends pkt.Payload to pkt.Dst using the server's bound UDP socket.
 func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	dst, err := netutil.PrepareReplyDst("udp server", s.name, ctx, pkt)
 	if err != nil {
 		return err
 	}
-	conn := s.conns[0]
-	if len(s.conns) > 1 {
-		idx := s.replyIdx.Add(1) % uint64(len(s.conns))
-		conn = s.conns[idx]
-	}
+	conn := pickUDPConn(s.conns, s.hashSeed, pkt, dst)
 	_, err = conn.WriteToUDPAddrPort(pkt.Payload, dst)
 	return err
 }

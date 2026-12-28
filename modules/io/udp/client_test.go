@@ -513,3 +513,42 @@ func TestClientUsePacketDstDropsSpoofedReplies(t *testing.T) {
 		t.Fatalf("ReplyInput.Run: %v", err)
 	}
 }
+
+func TestStatelessClientPreservesFlowSourcePortAffinity(t *testing.T) {
+	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+
+	client, err := udp.NewClient(udp.ClientConfig{
+		RemoteAddr: upstream.LocalAddr().String(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	src := netip.MustParseAddrPort("127.0.0.1:44100")
+	buf := make([]byte, 64)
+	var firstRemote netip.AddrPort
+	for i := range 16 {
+		if err := client.Write(context.Background(), &packet.Packet{
+			Src:     src,
+			Proto:   proto.UDP,
+			Payload: []byte("pkt"),
+		}); err != nil {
+			t.Fatalf("Write[%d]: %v", i, err)
+		}
+		_ = upstream.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, remote, err := upstream.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			t.Fatalf("Read[%d]: %v", i, err)
+		}
+		if i == 0 {
+			firstRemote = remote
+		} else if remote != firstRemote {
+			t.Fatalf("packet %d came from %v; want consistent %v for same flow", i, remote, firstRemote)
+		}
+	}
+}

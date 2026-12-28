@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -114,8 +114,8 @@ type Client struct {
 	logger        *slog.Logger
 
 	// Stateless mode socket pool.
-	conns   []*net.UDPConn
-	sendIdx atomic.Uint64
+	conns    []*net.UDPConn
+	hashSeed maphash.Seed
 
 	sessions  *session.Table[*udpConn]
 	closeOnce sync.Once
@@ -186,6 +186,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			conns = append(conns, conn)
 		}
 		c.conns = conns
+		c.hashSeed = maphash.MakeSeed()
 	}
 
 	return c, nil
@@ -231,10 +232,11 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	if !c.bidirectional {
-		conn := c.conns[0]
-		if len(c.conns) > 1 {
-			conn = c.conns[c.sendIdx.Add(1)%uint64(len(c.conns))]
+		key := target
+		if pkt.Src.IsValid() {
+			key = netutil.NormalizeAddrPort(pkt.Src)
 		}
+		conn := pickUDPConn(c.conns, c.hashSeed, pkt, key)
 		_, err := conn.WriteToUDPAddrPort(pkt.Payload, target)
 		return err
 	}
