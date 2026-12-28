@@ -25,24 +25,26 @@ import (
 )
 
 const (
-	defaultFlowsLimit = 1000
-	maxFlowsLimit     = 100_000
-	readHeaderTimeout = 5 * time.Second
-	readTimeout       = 10 * time.Second
-	writeTimeout      = 30 * time.Second
-	idleTimeout       = 60 * time.Second
-	maxHeaderBytes    = 1 << 16 // 64 KiB
-	shutdownTimeout   = 2 * time.Second
+	defaultFlowsLimit   = 1000
+	maxFlowsLimit       = 10_000
+	maxConcurrentFlows  = 2
+	readHeaderTimeout   = 5 * time.Second
+	readTimeout         = 10 * time.Second
+	writeTimeout        = 30 * time.Second
+	idleTimeout         = 60 * time.Second
+	maxHeaderBytes      = 1 << 16 // 64 KiB
+	shutdownTimeout     = 2 * time.Second
 )
 
 // Server serves /metrics, /debug/flows, and /healthz for an Engine.
 type Server struct {
-	eng    *engine.Engine
-	logger *slog.Logger
-	ln     net.Listener
-	srv    *http.Server
-	done   chan struct{}
-	once   sync.Once
+	eng      *engine.Engine
+	logger   *slog.Logger
+	ln       net.Listener
+	srv      *http.Server
+	flowsSem chan struct{}
+	done     chan struct{}
+	once     sync.Once
 }
 
 // Start binds an HTTP listener on addr and begins serving /metrics,
@@ -71,10 +73,11 @@ func Start(addr string, eng *engine.Engine, logger *slog.Logger) (*Server, error
 	}
 
 	s := &Server{
-		eng:    eng,
-		logger: logger,
-		ln:     ln,
-		done:   make(chan struct{}),
+		eng:      eng,
+		logger:   logger,
+		ln:       ln,
+		flowsSem: make(chan struct{}, maxConcurrentFlows),
+		done:     make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -148,6 +151,24 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
+	includeMeta := true
+	if raw := r.URL.Query().Get("meta"); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			http.Error(w, "invalid meta parameter", http.StatusBadRequest)
+			return
+		}
+		includeMeta = b
+	}
+
+	select {
+	case s.flowsSem <- struct{}{}:
+		defer func() { <-s.flowsSem }()
+	default:
+		http.Error(w, "too many concurrent flow snapshot requests", http.StatusTooManyRequests)
+		return
+	}
+
 	var snaps []flow.Snapshot
 	if tbl := s.eng.FlowTable(); tbl != nil {
 		snaps = tbl.Snapshot(limit)
@@ -155,10 +176,17 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	if snaps == nil {
 		snaps = []flow.Snapshot{}
 	}
+	if !includeMeta {
+		for i := range snaps {
+			snaps[i].Meta = nil
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	if len(snaps) <= 100 {
+		enc.SetIndent("", "  ")
+	}
 	_ = enc.Encode(snaps)
 }
 

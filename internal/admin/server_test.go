@@ -128,6 +128,31 @@ func TestAdminServerMetricsFlowsAndHealthz(t *testing.T) {
 		t.Fatalf("unexpected flows snapshot: %+v", snaps)
 	}
 
+	// /debug/flows with meta=false omits flow metadata.
+	resp, err = http.Get(base + "/debug/flows?limit=10&meta=false")
+	if err != nil {
+		t.Fatalf("GET /debug/flows?meta=false: %v", err)
+	}
+	snaps = nil
+	if err := json.NewDecoder(resp.Body).Decode(&snaps); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode /debug/flows?meta=false: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(snaps) != 1 || len(snaps[0].Meta) != 0 {
+		t.Fatalf("expected empty meta with meta=false, got: %+v", snaps)
+	}
+
+	// Invalid meta parameter returns 400.
+	resp, err = http.Get(base + "/debug/flows?meta=bogus")
+	if err != nil {
+		t.Fatalf("GET /debug/flows?meta=bogus: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("meta=bogus status = %d; want 400", resp.StatusCode)
+	}
+
 	// Invalid or non-positive limits return 400.
 	for _, q := range []string{"nope", "0", "-5"} {
 		resp, err = http.Get(base + "/debug/flows?limit=" + q)
