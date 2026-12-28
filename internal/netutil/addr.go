@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -138,6 +139,15 @@ func IsReadTimeout(err error) bool {
 	}
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// IsTransientAcceptErr reports whether err from Accept is a temporary
+// resource or peer-abort error that callers should back off and retry.
+func IsTransientAcceptErr(err error) bool {
+	return errors.Is(err, syscall.EMFILE) ||
+		errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ECONNRESET)
 }
 
 // maxIfaceNameLen matches Linux IFNAMSIZ (16) minus the trailing NUL terminator.

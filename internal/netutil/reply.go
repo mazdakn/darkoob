@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/packet"
 )
 
@@ -82,4 +83,37 @@ type ControlReplyOutput[T comparableControlReplyWriter] struct {
 // WriteReplyControl method.
 func (r ControlReplyOutput[T]) WriteControl(ctx context.Context, pkt *packet.Packet) error {
 	return r.Parent.WriteReplyControl(ctx, pkt)
+}
+
+// ReplyReader is implemented by Output modules that emit reverse-chain
+// packets via a paired ReplyInput (such as modules/io/wireguard.Tunnel).
+type ReplyReader interface {
+	Name() string
+	Close() error
+	RunReplies(ctx context.Context, emit engine.EmitFunc) error
+}
+
+type comparableReplyReader interface {
+	comparable
+	ReplyReader
+}
+
+// ReplyInput is a comparable value-type engine.Input adapter forwarding Run
+// calls to a parent ReplyReader.
+type ReplyInput[T comparableReplyReader] struct {
+	Parent T
+}
+
+// Name returns "<parent>-replies".
+func (r ReplyInput[T]) Name() string { return r.Parent.Name() + "-replies" }
+
+// Close closes the parent module.
+func (r ReplyInput[T]) Close() error { return r.Parent.Close() }
+
+// Run validates emit and delegates to the parent's RunReplies method.
+func (r ReplyInput[T]) Run(ctx context.Context, emit engine.EmitFunc) error {
+	if emit == nil {
+		return fmt.Errorf("%s: emit function must not be nil", r.Name())
+	}
+	return r.Parent.RunReplies(ctx, emit)
 }

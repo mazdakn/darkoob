@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
@@ -48,13 +47,6 @@ func newUAPIServer(ln net.Listener, dev *device.Device) *uapiServer {
 	return s
 }
 
-func isTransientUAPIAcceptErr(err error) bool {
-	return errors.Is(err, syscall.EMFILE) ||
-		errors.Is(err, syscall.ENFILE) ||
-		errors.Is(err, syscall.ECONNABORTED) ||
-		errors.Is(err, syscall.ECONNRESET)
-}
-
 func (s *uapiServer) acceptLoop() {
 	var backoff time.Duration
 	for {
@@ -66,7 +58,7 @@ func (s *uapiServer) acceptLoop() {
 			if closed || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			if isTransientUAPIAcceptErr(err) {
+			if netutil.IsTransientAcceptErr(err) {
 				if backoff == 0 {
 					backoff = minUAPIAcceptBackoff
 				} else {

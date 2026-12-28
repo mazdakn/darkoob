@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
@@ -242,7 +241,7 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 				_ = s.ln.SetDeadline(time.Time{})
 				continue
 			}
-			if isTransientAcceptErr(err) {
+			if netutil.IsTransientAcceptErr(err) {
 				if backoff == 0 {
 					backoff = minAcceptBackoff
 				} else {
@@ -461,13 +460,6 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	return s.enqueueReply(ctx, sess, replyItem{payload: pkt.Payload})
-}
-
-func isTransientAcceptErr(err error) bool {
-	return errors.Is(err, syscall.EMFILE) ||
-		errors.Is(err, syscall.ENFILE) ||
-		errors.Is(err, syscall.ECONNABORTED) ||
-		errors.Is(err, syscall.ECONNRESET)
 }
 
 func validateControlPacket(label, name string, ctx context.Context, pkt *packet.Packet) (bool, error) {

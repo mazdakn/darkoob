@@ -27,7 +27,11 @@ func CloneValue(v any) any {
 	return cloneValue(v, 0, 0, nil)
 }
 
-func trackContainer(ptr, rootPtr uintptr, active map[uintptr]struct{}) (nextRoot uintptr, nextActive map[uintptr]struct{}, cycle bool) {
+// TrackContainer tracks visited container pointers during recursive traversal
+// (CloneValue, CloneMap, FromGo) while avoiding map allocations on flat
+// single-level containers. Callers must defer delete(nextActive, ptr) when
+// nextActive != nil and !cycle.
+func TrackContainer(ptr, rootPtr uintptr, active map[uintptr]struct{}) (nextRoot uintptr, nextActive map[uintptr]struct{}, cycle bool) {
 	if rootPtr == 0 {
 		return ptr, nil, false
 	}
@@ -48,7 +52,7 @@ func cloneMap(src map[string]any, depth int, rootPtr uintptr, active map[uintptr
 		return nil
 	}
 	ptr := reflect.ValueOf(src).Pointer()
-	nextRoot, nextActive, cycle := trackContainer(ptr, rootPtr, active)
+	nextRoot, nextActive, cycle := TrackContainer(ptr, rootPtr, active)
 	if cycle {
 		return nil
 	}
@@ -80,7 +84,7 @@ func cloneValue(v any, depth int, rootPtr uintptr, active map[uintptr]struct{}) 
 			return []any{}
 		}
 		ptr := reflect.ValueOf(x).Pointer()
-		nextRoot, nextActive, cycle := trackContainer(ptr, rootPtr, active)
+		nextRoot, nextActive, cycle := TrackContainer(ptr, rootPtr, active)
 		if cycle {
 			return nil
 		}

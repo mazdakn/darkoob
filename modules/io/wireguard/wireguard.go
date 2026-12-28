@@ -151,8 +151,7 @@ var (
 	_ engine.StatusReporter  = (*Tunnel)(nil)
 	_ engine.MetricsReporter = (*Tunnel)(nil)
 	_ io.Closer              = (*Tunnel)(nil)
-	_ engine.Input           = replyInput{}
-	_ io.Closer              = replyInput{}
+	_ netutil.ReplyReader    = (*Tunnel)(nil)
 )
 
 // New starts a userspace wireguard-go device backed by an in-memory virtual
@@ -309,7 +308,7 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 // ReplyInput returns a engine.Input that emits decrypted inbound L3 packets
 // received from WireGuard peers.
 func (t *Tunnel) ReplyInput() engine.Input {
-	return replyInput{tunnel: t}
+	return netutil.ReplyInput[*Tunnel]{Parent: t}
 }
 
 // Close shuts down the UAPI listener (if enabled), WireGuard device, and
@@ -330,35 +329,22 @@ func (t *Tunnel) Close() error {
 	return closeErr
 }
 
-type replyInput struct {
-	tunnel *Tunnel
-}
-
-func (r replyInput) Name() string {
-	return r.tunnel.name + "-replies"
-}
-
-func (r replyInput) Close() error {
-	return r.tunnel.Close()
-}
-
-func (r replyInput) Run(ctx context.Context, emit engine.EmitFunc) error {
-	if emit == nil {
-		return fmt.Errorf("wireguard %q: emit function must not be nil", r.tunnel.name)
-	}
+// RunReplies emits decrypted inbound L3 packets received from WireGuard peers
+// until ctx is canceled or the tunnel closes.
+func (t *Tunnel) RunReplies(ctx context.Context, emit engine.EmitFunc) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-r.tunnel.vtun.closed:
+		case <-t.vtun.closed:
 			return nil
-		case raw := <-r.tunnel.vtun.inbound:
-			pkt, ok := netutil.DecodeRawIPOwned(raw, uint32(len(raw)), r.tunnel.name, time.Now())
+		case raw := <-t.vtun.inbound:
+			pkt, ok := netutil.DecodeRawIPOwned(raw, uint32(len(raw)), t.name, time.Now())
 			if !ok {
 				continue
 			}
 			if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
-				r.tunnel.logger.Error("wireguard reply emit error", "module", r.tunnel.name, "err", err)
+				t.logger.Error("wireguard reply emit error", "module", t.name, "err", err)
 			}
 		}
 	}

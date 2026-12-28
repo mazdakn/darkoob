@@ -397,28 +397,42 @@ type reachableSet struct {
 	chains  map[string]bool
 }
 
+type ioDirection struct {
+	unknownLabel string
+	replyKind    string
+	primaryKind  string
+}
+
+var (
+	ioDirInput  = ioDirection{unknownLabel: "io module", replyKind: "reply input", primaryKind: "Input"}
+	ioDirOutput = ioDirection{unknownLabel: "output target", replyKind: "reply output", primaryKind: "Output"}
+)
+
 func (e *scriptEnv) validateIOEndpoint(ep *endpointHandle, wantInput bool) error {
+	dir := ioDirOutput
+	if wantInput {
+		dir = ioDirInput
+	}
 	def, ok := e.ioDefs[ep.module]
 	if !ok {
-		if wantInput {
-			return fmt.Errorf("unknown io module %q", ep.module)
-		}
-		return fmt.Errorf("unknown output target %q", ep.module)
+		return fmt.Errorf("unknown %s %q", dir.unknownLabel, ep.module)
 	}
 	if ep.reply {
-		if wantInput && !def.caps.hasReplyInput {
-			return fmt.Errorf("io module %q does not expose a reply input", ep.module)
+		has := def.caps.hasReplyOutput
+		if wantInput {
+			has = def.caps.hasReplyInput
 		}
-		if !wantInput && !def.caps.hasReplyOutput {
-			return fmt.Errorf("io module %q does not expose a reply output", ep.module)
+		if !has {
+			return fmt.Errorf("io module %q does not expose a %s", ep.module, dir.replyKind)
 		}
 		return nil
 	}
-	if wantInput && !def.caps.isInput {
-		return fmt.Errorf("io module %q is not an Input", ep.module)
+	has := def.caps.isOutput
+	if wantInput {
+		has = def.caps.isInput
 	}
-	if !wantInput && !def.caps.isOutput {
-		return fmt.Errorf("io module %q is not an Output", ep.module)
+	if !has {
+		return fmt.Errorf("io module %q is not an %s", ep.module, dir.primaryKind)
 	}
 	return nil
 }
@@ -785,23 +799,39 @@ func (b *buildState) buildRouter(name string) (engine.Output, error) {
 	return out, nil
 }
 
-func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
-	inst, ok := b.ioInsts[ep.module]
+func resolveIOEndpoint[T any](
+	ioInsts map[string]any,
+	ep *endpointHandle,
+	dir ioDirection,
+	extractReply func(any) (T, bool),
+) (T, error) {
+	var zero T
+	inst, ok := ioInsts[ep.module]
 	if !ok {
-		return nil, fmt.Errorf("unknown io module %q", ep.module)
+		return zero, fmt.Errorf("unknown %s %q", dir.unknownLabel, ep.module)
 	}
 	if ep.reply {
+		v, ok := extractReply(inst)
+		if !ok {
+			return zero, fmt.Errorf("io module %q does not expose a %s", ep.module, dir.replyKind)
+		}
+		return v, nil
+	}
+	v, ok := inst.(T)
+	if !ok {
+		return zero, fmt.Errorf("io module %q is not an %s", ep.module, dir.primaryKind)
+	}
+	return v, nil
+}
+
+func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
+	return resolveIOEndpoint(b.ioInsts, ep, ioDirInput, func(inst any) (engine.Input, bool) {
 		r, ok := inst.(interface{ ReplyInput() engine.Input })
 		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose a reply input", ep.module)
+			return nil, false
 		}
-		return r.ReplyInput(), nil
-	}
-	in, ok := inst.(engine.Input)
-	if !ok {
-		return nil, fmt.Errorf("io module %q is not an Input", ep.module)
-	}
-	return in, nil
+		return r.ReplyInput(), true
+	})
 }
 
 func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
@@ -813,20 +843,11 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	case kindRouter:
 		return b.buildRouter(ep.module)
 	}
-	inst, ok := b.ioInsts[ep.module]
-	if !ok {
-		return nil, fmt.Errorf("unknown output target %q", ep.module)
-	}
-	if ep.reply {
+	return resolveIOEndpoint(b.ioInsts, ep, ioDirOutput, func(inst any) (engine.Output, bool) {
 		r, ok := inst.(interface{ ReplyOutput() engine.Output })
 		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose a reply output", ep.module)
+			return nil, false
 		}
-		return r.ReplyOutput(), nil
-	}
-	out, ok := inst.(engine.Output)
-	if !ok {
-		return nil, fmt.Errorf("io module %q is not an Output", ep.module)
-	}
-	return out, nil
+		return r.ReplyOutput(), true
+	})
 }

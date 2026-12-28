@@ -13,6 +13,7 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
+	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -230,22 +231,6 @@ func FromGo(v any) starlark.Value {
 	return fromGo(v, 0, 0, nil)
 }
 
-func trackFromGoContainer(ptr, rootPtr uintptr, active map[uintptr]struct{}) (uintptr, map[uintptr]struct{}, bool) {
-	if rootPtr == 0 {
-		return ptr, nil, false
-	}
-	if ptr == rootPtr {
-		return rootPtr, active, true
-	}
-	if active == nil {
-		active = make(map[uintptr]struct{}, 4)
-	} else if _, seen := active[ptr]; seen {
-		return rootPtr, active, true
-	}
-	active[ptr] = struct{}{}
-	return rootPtr, active, false
-}
-
 func fromGo(v any, depth int, rootPtr uintptr, active map[uintptr]struct{}) starlark.Value {
 	if depth > maxFromGoDepth {
 		return starlark.None
@@ -288,7 +273,7 @@ func fromGo(v any, depth int, rootPtr uintptr, active map[uintptr]struct{}) star
 			return starlark.NewList(nil)
 		}
 		ptr := reflect.ValueOf(x).Pointer()
-		nextRoot, nextActive, cycle := trackFromGoContainer(ptr, rootPtr, active)
+		nextRoot, nextActive, cycle := util.TrackContainer(ptr, rootPtr, active)
 		if cycle {
 			return starlark.None
 		}
@@ -319,7 +304,7 @@ func goMapToDictDepth(m map[string]any, depth int, rootPtr uintptr, active map[u
 		return d
 	}
 	ptr := reflect.ValueOf(m).Pointer()
-	nextRoot, nextActive, cycle := trackFromGoContainer(ptr, rootPtr, active)
+	nextRoot, nextActive, cycle := util.TrackContainer(ptr, rootPtr, active)
 	if cycle {
 		return d
 	}
