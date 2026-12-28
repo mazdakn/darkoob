@@ -36,14 +36,13 @@ func TestEndToEndUDPEcho(t *testing.T) {
 		t.Fatalf("Bind: %v", err)
 	}
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := eng.Stop(stopCtx); err != nil {
-			t.Errorf("Engine.Stop: %v", err)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
 		}
 	}()
 

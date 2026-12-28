@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,16 +67,17 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 		t.Fatalf("Bind: %v", err)
 	}
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := eng.Stop(stopCtx); err != nil {
-			t.Errorf("Engine.Stop: %v", err)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
+	stopEngine := func() {
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
 		}
-	}()
+	}
+	var stopOnce sync.Once
+	defer stopOnce.Do(stopEngine)
 
 	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -107,11 +109,7 @@ func TestEndToEndUnidirectionalUDPPipeline(t *testing.T) {
 
 	// Stop the engine before asserting final counters so the chain worker has
 	// finished updating PacketsOut after writing the final UDP datagram.
-	stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancelStop()
-	if err := eng.Stop(stopCtx); err != nil {
-		t.Fatalf("Engine.Stop: %v", err)
-	}
+	stopOnce.Do(stopEngine)
 
 	if dropRule.PacketCount() != 1 {
 		t.Errorf("dropRule.PacketCount() = %d; want 1", dropRule.PacketCount())
@@ -157,16 +155,17 @@ func TestEndToEndUDPFanOut(t *testing.T) {
 	_ = eng.AddChain(ch)
 	_ = eng.Bind("ingress", srv)
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := eng.Stop(stopCtx); err != nil {
-			t.Errorf("Engine.Stop: %v", err)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
+	stopEngine := func() {
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
 		}
-	}()
+	}
+	var stopOnce sync.Once
+	defer stopOnce.Do(stopEngine)
 
 	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

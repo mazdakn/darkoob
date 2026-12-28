@@ -211,13 +211,6 @@ func (e *Engine) Run(ctx context.Context) error {
 	return rs.fatalErr
 }
 
-// Start launches all FanOut workers, FanIn multiplexers, and Input goroutines
-// in the background and returns immediately. Call Stop to shut down cleanly.
-func (e *Engine) Start(ctx context.Context) error {
-	_, err := e.start(ctx)
-	return err
-}
-
 func (e *Engine) start(ctx context.Context) (*runState, error) {
 	e.mu.Lock()
 	if e.run != nil {
@@ -399,7 +392,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 
 // Close stops the Engine (if running) and closes every registered io.Closer
 // module in the pipeline graph along with the attached flow Table. Safe to
-// call multiple times, whether or not Start/Run was ever called.
+// call multiple times, whether or not Run was ever called.
 func (e *Engine) Close() error {
 	if e == nil {
 		return nil

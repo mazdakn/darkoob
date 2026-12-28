@@ -61,13 +61,14 @@ func TestServerEchoAndHalfCloseReply(t *testing.T) {
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
 	_ = eng.Bind("echo", srv)
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = eng.Stop(stopCtx)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
+		}
 	}()
 
 	// Run two sequential connections against MaxConnections=1 and a 30s
@@ -263,13 +264,14 @@ func TestBidirectionalProxySlowClientDoesNotStallHealthyClient(t *testing.T) {
 	_ = eng.AddChain(rev)
 	_ = eng.Bind("forward", srv)
 	_ = eng.Bind("reverse", cli.ReplyInput())
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = eng.Stop(stopCtx)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
+		}
 	}()
 
 	// Open a slow client that triggers a 16 MiB response and never reads it.

@@ -54,9 +54,9 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 	if err := eng.Bind("forward", srv); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 
 	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -88,10 +88,9 @@ func TestEndToEndUDPProxyWithPCAPTap(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := eng.Stop(stopCtx); err != nil {
-		t.Fatalf("Engine.Stop: %v", err)
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Engine.Run: %v", err)
 	}
 
 	data, err := os.ReadFile(pcapPath)

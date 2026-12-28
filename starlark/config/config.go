@@ -61,7 +61,7 @@ type Result struct {
 }
 
 // Close stops the Engine (if running) and closes every wired module and the
-// flow table. Safe to call multiple times, whether or not Engine.Run/Start was
+// flow table. Safe to call multiple times, whether or not Engine.Run was
 // called.
 func (r *Result) Close() error {
 	if r == nil || r.Engine == nil {

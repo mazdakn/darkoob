@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,31 @@ import (
 	"github.com/mazdakn/darkoob/net/proto"
 	"github.com/mazdakn/darkoob/starlark/config"
 )
+
+func startTestEngine(t *testing.T, eng *engine.Engine) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- eng.Run(ctx)
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Engine.Run: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Errorf("timed out waiting for Engine.Run to stop")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
 
 func TestLoadBidirectionalProxyFilterAndBroadcastTap(t *testing.T) {
 	upstream, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -76,16 +102,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 	defer func() { _ = res.Close() }()
 	_ = printed
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := res.Engine.Stop(stopCtx); err != nil {
-			t.Errorf("Engine.Stop: %v", err)
-		}
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*udp.Server)
 	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -155,14 +172,7 @@ chain("reverse", input = [up_a.reply, up_b.reply], fan_in = True, output = edge.
 	}
 	defer func() { _ = res.Close() }()
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*udp.Server)
 	client, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -256,14 +266,7 @@ chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
 		t.Fatalf("unreachable io.pcap should not have created %q", unusedFile)
 	}
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*udp.Server)
 	c1, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -346,12 +349,12 @@ chain("ingress", input = wg.reply, output = out)
 	if err != nil {
 		t.Fatalf("Load wg: %v", err)
 	}
-	if err := res.Engine.Start(context.Background()); err != nil {
-		_ = res.Close()
-		t.Fatalf("Start: %v", err)
-	}
-	if err := res.Engine.Stop(context.Background()); err != nil {
-		t.Fatalf("Stop: %v", err)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- res.Engine.Run(runCtx) }()
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 
 	// Verify port-only WireGuard tunnel was closed by Engine.Stop without
@@ -888,14 +891,7 @@ chain("reverse", input = [vip.reply, std.reply], fan_in = True, output = edge.re
 	}
 	defer func() { _ = res.Close() }()
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*udp.Server)
 
@@ -1101,14 +1097,7 @@ chain("reverse", input = up.reply, output = edge.reply)
 	}
 	defer func() { _ = res.Close() }()
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*tcp.Server)
 	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
@@ -1188,14 +1177,7 @@ chain("reverse", input = [api.reply, web.reply], fan_in = True, output = edge.re
 	}
 	defer func() { _ = res.Close() }()
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = res.Engine.Stop(stopCtx)
-	}()
+	startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*tcp.Server)
 	probe := func(host string) string {
@@ -1324,11 +1306,7 @@ chain("proxy", input = edge, output = up, reverse = rev_tx)
 		t.Fatalf("res.Chains = %d; want 2 (proxy + proxy-reverse)", res.Chains)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := res.Engine.Start(ctx); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
+	stop := startTestEngine(t, res.Engine)
 
 	srv := res.IO["edge"].(*udp.Server)
 	cliConn, err := net.Dial("udp", srv.Addr().String())
@@ -1350,10 +1328,7 @@ chain("proxy", input = edge, output = up, reverse = rev_tx)
 		t.Fatalf("reply = %q; want rev:up:ping", got)
 	}
 
-	cancel()
-	if err := res.Engine.Stop(context.Background()); err != nil {
-		t.Fatalf("Engine.Stop: %v", err)
-	}
+	stop()
 
 	stats := res.Engine.Stats()
 	if stats.Chains["proxy"].PacketsOut != 1 || stats.Chains["proxy-reverse"].PacketsOut != 1 {

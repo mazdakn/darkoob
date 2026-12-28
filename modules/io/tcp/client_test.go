@@ -150,13 +150,14 @@ func TestBidirectionalTCPProxyWithFlowTracking(t *testing.T) {
 	_ = eng.Bind("forward", srv)
 	_ = eng.Bind("reverse", cli.ReplyInput())
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = eng.Stop(stopCtx)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
+		}
 	}()
 
 	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
@@ -359,13 +360,14 @@ func TestBidirectionalProxyHalfCloseAndSessionReclaim(t *testing.T) {
 	_ = eng.Bind("forward", srv)
 	_ = eng.Bind("reverse", cli.ReplyInput())
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = eng.Stop(stopCtx)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
+		}
 	}()
 
 	// With MaxConnections=1, MaxSessions=1, and 30s timeouts, running two
@@ -445,13 +447,14 @@ func TestBidirectionalProxyServerFirstCloseAndHalfClose(t *testing.T) {
 		_ = eng.AddChain(rev)
 		_ = eng.Bind("forward", srv)
 		_ = eng.Bind("reverse", cli.ReplyInput())
-		if err := eng.Start(context.Background()); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		runDone := make(chan error, 1)
+		go func() { runDone <- eng.Run(runCtx) }()
 		defer func() {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = eng.Stop(stopCtx)
+			cancelRun()
+			if err := <-runDone; err != nil {
+				t.Errorf("Engine.Run: %v", err)
+			}
 		}()
 
 		for _, body := range []string{"first", "second"} {
@@ -518,13 +521,14 @@ func TestBidirectionalProxyServerFirstCloseAndHalfClose(t *testing.T) {
 		_ = eng.AddChain(rev)
 		_ = eng.Bind("forward", srv)
 		_ = eng.Bind("reverse", cli.ReplyInput())
-		if err := eng.Start(context.Background()); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		runDone := make(chan error, 1)
+		go func() { runDone <- eng.Run(runCtx) }()
 		defer func() {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = eng.Stop(stopCtx)
+			cancelRun()
+			if err := <-runDone; err != nil {
+				t.Errorf("Engine.Run: %v", err)
+			}
 		}()
 
 		conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)
@@ -726,13 +730,14 @@ func TestBidirectionalProxyEOFThroughFilterRouterAndFanOut(t *testing.T) {
 	_ = eng.Bind("forward", srv)
 	_ = eng.Bind("reverse", cli.ReplyInput())
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = eng.Stop(stopCtx)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
+		}
 	}()
 
 	conn, err := net.DialTimeout("tcp", srv.Addr().String(), 2*time.Second)

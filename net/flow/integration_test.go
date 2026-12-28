@@ -78,14 +78,13 @@ chain("reverse", input = up.reply, transforms = [rev_fw, rev_tx], output = edge.
 	}
 	defer func() { _ = res.Close() }()
 
-	if err := res.Engine.Start(context.Background()); err != nil {
-		t.Fatalf("Engine.Start: %v", err)
-	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- res.Engine.Run(runCtx) }()
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := res.Engine.Stop(stopCtx); err != nil {
-			t.Errorf("Engine.Stop: %v", err)
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Errorf("Engine.Run: %v", err)
 		}
 	}()
 

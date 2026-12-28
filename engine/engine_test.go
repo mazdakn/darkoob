@@ -375,13 +375,13 @@ func TestEngineFatalInputErrorAndErrorHandler(t *testing.T) {
 	}
 }
 
-func TestEngineStartStopAndValidation(t *testing.T) {
+func TestEngineRunStopAndValidation(t *testing.T) {
 	eng := engine.New(engine.Config{})
 	if err := eng.AddChain(nil); err == nil {
 		t.Error("AddChain(nil) expected error")
 	}
-	if err := eng.Start(context.Background()); err == nil {
-		t.Error("Start with no inputs expected error")
+	if err := eng.Run(context.Background()); err == nil {
+		t.Error("Run with no inputs expected error")
 	}
 
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c1"})
@@ -395,25 +395,29 @@ func TestEngineStartStopAndValidation(t *testing.T) {
 		t.Error("Bind missing chain expected error")
 	}
 
-	// Blocking input to exercise Start + Stop cancellation.
+	// Blocking input to exercise Run + Stop cancellation.
 	blockingIn := &blockingInput{name: "blocker", started: make(chan struct{})}
 	if err := eng.Bind("c1", blockingIn); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- eng.Run(context.Background())
+	}()
 	<-blockingIn.started
 
-	if err := eng.Start(context.Background()); err == nil {
-		t.Error("second Start while running expected error")
+	if err := eng.Run(context.Background()); err == nil {
+		t.Error("second Run while running expected error")
 	}
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := eng.Stop(stopCtx); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 	// Stop must be idempotent.
 	if err := eng.Stop(stopCtx); err != nil {
@@ -495,14 +499,17 @@ func TestFanOutSuppressesContextCanceledError(t *testing.T) {
 
 func TestEngineRestartAndConcurrentStop(t *testing.T) {
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c"})
+	in := &reusableBlockingInput{name: "in", started: make(chan struct{}, 1)}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind("c", &reusableBlockingInput{name: "in"})
+	_ = eng.Bind("c", in)
 
 	for range 5 {
-		if err := eng.Start(context.Background()); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
+		runDone := make(chan error, 1)
+		go func() {
+			runDone <- eng.Run(context.Background())
+		}()
+		<-in.started
 		var wg sync.WaitGroup
 		for range 4 {
 			wg.Go(func() {
@@ -510,15 +517,20 @@ func TestEngineRestartAndConcurrentStop(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		if err := <-runDone; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
 	}
 }
 
 type reusableBlockingInput struct {
-	name string
+	name    string
+	started chan struct{}
 }
 
 func (r *reusableBlockingInput) Name() string { return r.name }
 func (r *reusableBlockingInput) Run(ctx context.Context, _ engine.EmitFunc) error {
+	r.started <- struct{}{}
 	<-ctx.Done()
 	return nil
 }
@@ -612,7 +624,7 @@ func TestEngineFlowTableTrackingAndOptOut(t *testing.T) {
 	}
 
 	// Restarting an Engine whose flow table was closed during shutdown must fail cleanly.
-	if err := eng.Start(context.Background()); err == nil {
+	if err := eng.Run(context.Background()); err == nil {
 		t.Fatal("expected error restarting Engine with closed flow table")
 	}
 }
@@ -689,12 +701,13 @@ func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
 	}
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
 
+	in := &blockingInput{name: "in", started: make(chan struct{})}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	_ = eng.Bind("c", in)
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(context.Background()) }()
+	<-in.started
 
 	var wg sync.WaitGroup
 	for range 4 {
@@ -708,6 +721,9 @@ func TestFanOutConcurrentWriteAndStopNoPanic(t *testing.T) {
 	close(slowOut.release)
 	if err := eng.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 	wg.Wait()
 }
@@ -765,15 +781,19 @@ func TestFanOutBroadcastCancelCountsRemainingDrops(t *testing.T) {
 		t.Fatalf("NewFanOut: %v", err)
 	}
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
+	in := &blockingInput{name: "in", started: make(chan struct{})}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	_ = eng.Bind("c", in)
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(context.Background()) }()
+	<-in.started
 	defer func() {
 		close(slow0.release)
 		_ = eng.Stop(context.Background())
+		if err := <-runDone; err != nil {
+			t.Errorf("Run: %v", err)
+		}
 	}()
 
 	// First two writes fill slow0's worker + channel buffer of 1.
@@ -1091,13 +1111,19 @@ func TestFanOutWriteHonorsPreCanceledContextDeterministically(t *testing.T) {
 		t.Fatalf("NewFanOut: %v", err)
 	}
 	ch, _ := engine.NewChain(engine.ChainConfig{Name: "c", Output: fo})
+	in := &blockingInput{name: "in", started: make(chan struct{})}
 	eng := engine.New(engine.Config{})
 	_ = eng.AddChain(ch)
-	_ = eng.Bind("c", &blockingInput{name: "in", started: make(chan struct{})})
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() { _ = eng.Stop(context.Background()) }()
+	_ = eng.Bind("c", in)
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(context.Background()) }()
+	<-in.started
+	defer func() {
+		_ = eng.Stop(context.Background())
+		if err := <-runDone; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	}()
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()

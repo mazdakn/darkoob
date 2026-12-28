@@ -106,12 +106,14 @@ func TestTunnelEndToEndLoopback(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := eng.Start(ctx); err != nil {
-		t.Fatalf("eng.Start: %v", err)
-	}
-	defer func() { _ = eng.Stop(context.Background()) }()
+	runDone := make(chan error, 1)
+	go func() { runDone <- eng.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-runDone; err != nil {
+			t.Errorf("eng.Run: %v", err)
+		}
+	}()
 
 	// Send an L3 IPv4/UDP packet into wgA -> encrypted over UDP -> decrypted by wgB.
 	raw := buildIPv4UDP(
