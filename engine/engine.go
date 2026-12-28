@@ -193,37 +193,22 @@ func (e *Engine) hasBoundInputLocked(in Input) bool {
 	return false
 }
 
-// Run starts the Engine and blocks until ctx is canceled or an Input returns a
-// fatal error. It performs a clean shutdown before returning.
+// Run starts all FanOut workers, FanIn multiplexers, optional flow reaper, and
+// Input goroutines, blocking until ctx is canceled, Stop/Close is called, or an
+// Input returns a fatal error. It performs an ordered shutdown before returning.
 func (e *Engine) Run(ctx context.Context) error {
-	rs, err := e.start(ctx)
-	if err != nil {
-		return err
-	}
-
-	select {
-	case <-ctx.Done():
-		rs.cancel()
-	case <-rs.done:
-	}
-
-	<-rs.done
-	return rs.fatalErr
-}
-
-func (e *Engine) start(ctx context.Context) (*runState, error) {
 	e.mu.Lock()
 	if e.run != nil {
 		e.mu.Unlock()
-		return nil, fmt.Errorf("engine is already running")
+		return fmt.Errorf("engine is already running")
 	}
 	if len(e.bindings) == 0 {
 		e.mu.Unlock()
-		return nil, fmt.Errorf("engine has no bound inputs")
+		return fmt.Errorf("engine has no bound inputs")
 	}
 	if e.flows != nil && e.flows.IsClosed() {
 		e.mu.Unlock()
-		return nil, fmt.Errorf("engine flow table %q is closed", e.flows.Name())
+		return fmt.Errorf("engine flow table %q is closed", e.flows.Name())
 	}
 
 	chains := maps.Clone(e.chains)
@@ -232,7 +217,7 @@ func (e *Engine) start(ctx context.Context) (*runState, error) {
 	info, err := e.graphLocked(true)
 	if err != nil {
 		e.mu.Unlock()
-		return nil, err
+		return err
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -265,8 +250,29 @@ func (e *Engine) start(ctx context.Context) (*runState, error) {
 		e.startBinding(runCtx, rs, chains[b.chainName], b, &inputWG)
 	}
 
-	go e.supervise(rs, info, &inputWG, cancelReaper, &reaperWG)
-	return rs, nil
+	defer rs.cancel()
+	inputWG.Wait()
+
+	// Stop FanOuts shallowest-to-deepest so no producer can send to a closed
+	// downstream channel, while keeping runCtx live until queued packets drain.
+	for _, layer := range info.fanOutLayers {
+		for _, fo := range layer {
+			fo.stop()
+		}
+	}
+
+	cancelReaper()
+	reaperWG.Wait()
+
+	_ = e.closeModules(info.closers, true)
+
+	e.mu.Lock()
+	e.run = nil
+	e.modulesClosed = true
+	e.mu.Unlock()
+	close(rs.done)
+
+	return rs.fatalErr
 }
 
 func (e *Engine) startBinding(runCtx context.Context, rs *runState, chain *Chain, b inputBinding, wg *sync.WaitGroup) {
@@ -319,32 +325,6 @@ func (e *Engine) startBinding(runCtx context.Context, rs *runState, chain *Chain
 		fiInputWG.Wait()
 		close(ch)
 	})
-}
-
-// supervise coordinates ordered, panic-free teardown once all inputs exit
-// (either naturally, on fatal error, or after ctx cancellation).
-func (e *Engine) supervise(rs *runState, info *graphInfo, inputWG *sync.WaitGroup, cancelReaper context.CancelFunc, reaperWG *sync.WaitGroup) {
-	defer rs.cancel()
-	inputWG.Wait()
-
-	// Stop FanOuts shallowest-to-deepest so no producer can send to a closed
-	// downstream channel.
-	for _, layer := range info.fanOutLayers {
-		for _, fo := range layer {
-			fo.stop()
-		}
-	}
-
-	cancelReaper()
-	reaperWG.Wait()
-
-	_ = e.closeModules(info.closers, true)
-
-	e.mu.Lock()
-	e.run = nil
-	e.modulesClosed = true
-	e.mu.Unlock()
-	close(rs.done)
 }
 
 func (e *Engine) closeModules(closers []io.Closer, logWarnings bool) error {
