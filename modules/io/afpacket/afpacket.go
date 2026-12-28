@@ -30,10 +30,6 @@ type ifaceCacheEntry struct {
 	expiresAt time.Time
 }
 
-// LinkTypeRaw is the libpcap LINKTYPE/DLT value for Raw IP (IPv4/IPv6 without
-// link-layer headers), matching AF_PACKET SOCK_DGRAM captures.
-const LinkTypeRaw = netutil.LinkTypeRaw
-
 // Config configures an AF_PACKET Capture input. Zero values apply safe defaults.
 type Config struct {
 	Name       string

@@ -191,9 +191,6 @@ func (c *Client) Name() string { return c.name }
 // AddrPort when routing dynamically via pkt.Dst.
 func (c *Client) RemoteAddr() netip.AddrPort { return c.remoteAddr }
 
-// Bidirectional reports whether session-aware reply tracking is enabled.
-func (c *Client) Bidirectional() bool { return c.bidirectional }
-
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
 	return session.ClientStatus("tcp client active", c.remoteAddr, c.bidirectional)
@@ -289,7 +286,7 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 	if len(payload) == 0 {
 		return nil
 	}
-	for attempt := range 2 {
+	for retried := false; ; retried = true {
 		dialed := false
 		sess, err := c.sessions.GetOrCreate(target, target, func() (*tcpConn, error) {
 			dialed = true
@@ -300,7 +297,7 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 		}
 		if err := sess.Value.write(payload, c.sessionTimeout); err != nil {
 			c.sessions.Remove(sess)
-			if !dialed && attempt == 0 {
+			if !dialed && !retried {
 				continue
 			}
 			return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
@@ -308,7 +305,6 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 		sess.Touch()
 		return nil
 	}
-	return nil
 }
 
 // ReplyInput returns a engine.Input that emits upstream TCP stream chunks in

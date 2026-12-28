@@ -241,9 +241,6 @@ func (t *Tunnel) MTU() int { return t.mtu }
 // ListenPort returns the active local UDP port bound by WireGuard.
 func (t *Tunnel) ListenPort() int { return t.listenPort }
 
-// UAPI returns the UAPI interface name, if enabled.
-func (t *Tunnel) UAPI() string { return t.uapiIface }
-
 // DroppedReplies returns the number of decrypted inbound packets dropped
 // because the reply buffer was full (or no reply consumer was bound).
 func (t *Tunnel) DroppedReplies() uint64 { return t.vtun.droppedReplies.Load() }

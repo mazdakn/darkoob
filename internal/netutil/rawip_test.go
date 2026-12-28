@@ -438,6 +438,9 @@ func TestReplyOutputAndValidateIfaceName(t *testing.T) {
 	if err := r1.Write(context.Background(), &packet.Packet{}); err != nil || parent.written != 1 {
 		t.Fatalf("Write: err=%v written=%d", err, parent.written)
 	}
+	if err := r1.Close(); err != nil || parent.closed != 1 {
+		t.Fatalf("Close: err=%v closed=%d", err, parent.closed)
+	}
 
 	for _, okName := range []string{"eth0", "wg0", "any", "br-123456789012"} {
 		if err := netutil.ValidateIfaceName(okName); err != nil {

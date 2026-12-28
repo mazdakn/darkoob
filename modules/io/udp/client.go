@@ -199,9 +199,6 @@ func (c *Client) Name() string { return c.name }
 // AddrPort when routing dynamically via pkt.Dst.
 func (c *Client) RemoteAddr() netip.AddrPort { return c.remoteAddr }
 
-// Bidirectional reports whether session-aware reply tracking is enabled.
-func (c *Client) Bidirectional() bool { return c.bidirectional }
-
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
 	return session.ClientStatus("udp client active", c.remoteAddr, c.bidirectional)
