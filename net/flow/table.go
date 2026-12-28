@@ -374,14 +374,6 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	return t.createFlow(ctx, norm, packetBytes, payload, now)
 }
 
-func (t *Table) rejectIfFull(inFlight int) error {
-	if t.cfg.MaxFlows > 0 && t.active.Load()+int64(inFlight) >= int64(t.cfg.MaxFlows) {
-		t.rejected.Add(1)
-		return t.maxFlowsErr
-	}
-	return nil
-}
-
 func (t *Table) tryInlineEvict(ctx context.Context, now time.Time) bool {
 	minInterval := max(min(t.cfg.ReapInterval/2, minReapInterval), minExplicitReapInterval)
 	nowNs := now.UnixNano()
@@ -452,8 +444,9 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	if len(t.cfg.OnCreate) == 0 {
 		if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
 			t.tryInlineEvict(ctx, now)
-			if err := t.rejectIfFull(0); err != nil {
-				return nil, DirForward, false, err
+			if t.active.Load() >= int64(t.cfg.MaxFlows) {
+				t.rejected.Add(1)
+				return nil, DirForward, false, t.maxFlowsErr
 			}
 		}
 		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
