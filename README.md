@@ -140,7 +140,7 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |
 | [`starlark`](docs/reference.md#starlark-transformstarlark) | Sandboxed Starlark runtime, packet transformer (`NewTransformer`), flow lifecycle hooks (`OnCreate`, `OnEstablished`, `OnExpire`), and Starlark/Go conversion helpers |
-| `starlark/config` | Sandboxed Starlark pipeline loader (`Load`, `LoadFile`, `Validate`, `ValidateFile`, `RenderGraph`) wiring directly into `engine.Engine` |
+| `starlark/config` | Sandboxed Starlark pipeline loader (`ReadFile`, `Load`, `Validate`, `ValidateFile`, `RenderGraph`) wiring directly into `engine.Engine` |
 | [`modules/transform/filter`](docs/reference.md#modulestransformfilter) | Immutable firewall-style packet filter (`Filter`, `Rule`, stateless & flow-stateful rules, counters, trace) |
 | [`modules/transform/inspect`](docs/reference.md#modulestransforminspect) | Pure-Go L7 traffic inspector (TLS SNI/ALPN, DNS, HTTP/1.x, SSH) tagging `pkt.Meta` & `pkt.Flow` |
 | [`modules/transform/echo`](docs/reference.md#modulestransformecho) | Echo-back transformer (swaps source/destination endpoints and optional payload prefix) |

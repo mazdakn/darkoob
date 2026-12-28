@@ -238,13 +238,17 @@ chain("main", input = edge, transforms = [tx1, tx2], output = edge.reply)
 	}
 
 	unusedFile := filepath.Join(dir, "must-not-exist.bin")
-	res, err := config.LoadFile(pipelinePath, config.LoadConfig{
+	snap, err := config.ReadFile(pipelinePath, config.LoadConfig{
 		Vars: map[string]string{
 			"unused_path": unusedFile,
 		},
 	})
 	if err != nil {
-		t.Fatalf("LoadFile: %v", err)
+		t.Fatalf("ReadFile: %v", err)
+	}
+	res, err := config.Load(snap.Path, snap.Source, snap.Config)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
 	}
 	defer func() { _ = res.Close() }()
 

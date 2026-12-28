@@ -32,7 +32,7 @@ type LoadConfig struct {
 	// var("key", default=...) and the predeclared vars dictionary.
 	Vars map[string]string
 	// LoadDir enables sandboxed load("module.star", ...) statements and
-	// relative script file paths resolved strictly inside LoadDir. LoadFile
+	// relative script file paths resolved strictly inside LoadDir. ReadFile
 	// and ValidateFile default this to filepath.Dir(path) when empty.
 	LoadDir string
 	// Print installs a handler invoked when a Starlark script calls print(...).
@@ -99,17 +99,6 @@ func ReadFile(path string, cfg LoadConfig) (ScriptSnapshot, error) {
 		Source: data,
 		Config: cfg,
 	}, nil
-}
-
-// LoadFile reads, evaluates, validates, and builds a Starlark pipeline script
-// from disk, enabling sandboxed load(...) and script file resolution relative
-// to the script's directory.
-func LoadFile(path string, cfg LoadConfig) (*Result, error) {
-	snap, err := ReadFile(path, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return Load(snap.Path, snap.Source, snap.Config)
 }
 
 // Load evaluates a Starlark pipeline script from src (string, []byte, or
