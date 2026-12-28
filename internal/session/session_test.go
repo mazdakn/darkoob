@@ -139,8 +139,8 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 
 	// Capacity cap rejects k2 while k1 is active and invokes onClose on v2.
 	v2 := new(atomic.Bool)
-	if _, err := tbl.Add(k2, k2, v2); err == nil {
-		t.Fatal("expected Add k2 to fail while k1 is active at MaxSessions=1")
+	if _, err := tbl.Add(k2, k2, v2); !errors.Is(err, session.ErrMaxSessions) {
+		t.Fatalf("Add k2 err = %v; want ErrMaxSessions", err)
 	}
 	if !v2.Load() {
 		t.Fatal("expected rejected session value to be closed via onClose")

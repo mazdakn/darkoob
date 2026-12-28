@@ -66,7 +66,7 @@ type Engine struct {
 	logger         *slog.Logger
 	defaultBufSize int
 	flows          *flow.Table
-	flowFullLog    util.LogThrottle
+	capacityLog    util.LogThrottle
 
 	mu            sync.Mutex
 	chains        map[string]*Chain
@@ -532,13 +532,7 @@ func (e *Engine) trackPacket(ctx context.Context, chain *Chain, pkt *packet.Pack
 	}, byteCount, pkt.Payload)
 	if err != nil {
 		if !isCtxDone(err) {
-			if errors.Is(err, flow.ErrMaxFlows) {
-				if ok, suppressed := e.flowFullLog.Allow(); ok {
-					e.logger.Warn("flow table full; dropping packet", "stage", "flows", "suppressed", suppressed, "err", err)
-				}
-			} else {
-				e.handleError("flows", err)
-			}
+			e.handleError("flows", err)
 		}
 		return false
 	}
@@ -567,7 +561,21 @@ func (e *Engine) recordInputExit(runCtx context.Context, rs *runState, name stri
 	})
 }
 
+func isCapacityErr(err error) bool {
+	if errors.Is(err, flow.ErrMaxFlows) {
+		return true
+	}
+	var ce interface{ CapacityLimit() bool }
+	return errors.As(err, &ce) && ce.CapacityLimit()
+}
+
 func (e *Engine) handleError(stage string, err error) {
+	if isCapacityErr(err) {
+		if ok, suppressed := e.capacityLog.Allow(); ok {
+			e.logger.Warn("pipeline capacity limit reached", "stage", stage, "suppressed", suppressed, "err", err)
+		}
+		return
+	}
 	e.logger.Error("pipeline error", "stage", stage, "err", err)
 }
 

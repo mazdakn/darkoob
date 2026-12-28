@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"io"
@@ -73,6 +74,18 @@ func (s *Session[T]) close(onClose func(T)) {
 	})
 }
 
+// ErrMaxSessions is returned by Table.Add and Table.GetOrCreate when the
+// session table is at MaxSessions capacity.
+var ErrMaxSessions = errors.New("max sessions limit reached")
+
+type maxSessionsError struct {
+	msg string
+}
+
+func (e maxSessionsError) Error() string       { return e.msg }
+func (e maxSessionsError) Unwrap() error       { return ErrMaxSessions }
+func (e maxSessionsError) CapacityLimit() bool { return true }
+
 type pendingSession struct {
 	done chan struct{}
 }
@@ -84,6 +97,7 @@ type Table[T any] struct {
 	name           string
 	timeout        time.Duration
 	maxSessions    int
+	maxSessionsErr error
 	matchTarget    bool
 	keepOnReadExit bool
 	onClose        func(T)
@@ -131,6 +145,7 @@ func New[T any](opts Options[T]) *Table[T] {
 		name:           opts.Name,
 		timeout:        timeout,
 		maxSessions:    opts.MaxSessions,
+		maxSessionsErr: maxSessionsError{msg: fmt.Sprintf("%s %q: max sessions limit (%d) reached", opts.Label, opts.Name, opts.MaxSessions)},
 		matchTarget:    opts.MatchTarget,
 		keepOnReadExit: opts.KeepOnReadExit,
 		onClose:        opts.OnClose,
@@ -440,7 +455,7 @@ func (t *Table[T]) ensureCapacityLocked() ([]*Session[T], error) {
 		expired = t.evictExpiredLocked()
 	}
 	if len(t.sessions)+t.inFlight >= t.maxSessions {
-		return expired, fmt.Errorf("%s %q: max sessions limit (%d) reached", t.label, t.name, t.maxSessions)
+		return expired, t.maxSessionsErr
 	}
 	return expired, nil
 }
