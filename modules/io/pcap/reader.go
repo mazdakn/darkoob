@@ -105,6 +105,10 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pcap reader %q: open %q: %w", cfg.Name, cfg.Path, err)
 		}
+		if info, statErr := f.Stat(); statErr == nil && info.IsDir() {
+			_ = f.Close()
+			return nil, fmt.Errorf("pcap reader %q: %q is a directory", cfg.Name, cfg.Path)
+		}
 		src = f
 		ownedFile = f
 	}
