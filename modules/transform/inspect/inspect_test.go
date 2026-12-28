@@ -262,6 +262,73 @@ func TestParseHTTPRequestRejectsConflictingDuplicateHost(t *testing.T) {
 	if !ok || method != "GET" || path != "/ok" || host != "same.example" {
 		t.Fatalf("identical duplicate Host = (%q, %q, %q, %v)", method, path, host, ok)
 	}
+
+	// Reject header-padding smuggling past the 128-header or 8 KiB cap.
+	var manyHeaders strings.Builder
+	manyHeaders.WriteString("GET /admin HTTP/1.1\r\n")
+	for range 129 {
+		manyHeaders.WriteString("X-Pad: a\r\n")
+	}
+	manyHeaders.WriteString("Host: blocked.example\r\n\r\n")
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte(manyHeaders.String())); ok {
+		t.Fatal("expected >128 headers to be rejected")
+	}
+
+	var largeHeaders strings.Builder
+	largeHeaders.WriteString("GET /admin HTTP/1.1\r\n")
+	largeHeaders.WriteString("X-Big: " + strings.Repeat("a", 8200) + "\r\n")
+	largeHeaders.WriteString("Host: blocked.example\r\n\r\n")
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte(largeHeaders.String())); ok {
+		t.Fatal("expected >8 KiB header block to be rejected")
+	}
+
+	// A large body after terminated headers must still be accepted.
+	largeBody := "GET /ok HTTP/1.1\r\nHost: ok.example\r\n\r\n" + strings.Repeat("b", 10_000)
+	if _, _, h, ok := inspect.ParseHTTPRequest([]byte(largeBody)); !ok || h != "ok.example" {
+		t.Fatalf("large body request = (%q, %v); want (ok.example, true)", h, ok)
+	}
+}
+
+func TestInspectProtocolGatingAndDNSForwardPointer(t *testing.T) {
+	in, err := inspect.New(inspect.Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// TCP-only protocols (TLS, HTTP, SSH) must not classify UDP packets.
+	for _, payload := range [][]byte{
+		buildClientHello("udp.example", "h2"),
+		[]byte("GET / HTTP/1.1\r\nHost: udp.example\r\n\r\n"),
+		[]byte("SSH-2.0-OpenSSH_9.6\r\n"),
+	} {
+		pkt := &packet.Packet{Proto: proto.UDP, Payload: payload}
+		if _, _, err := in.Process(ctx, pkt); err != nil {
+			t.Fatalf("Process UDP: %v", err)
+		}
+		if v, ok := pkt.GetMeta(inspect.MetaAppProto); ok {
+			t.Fatalf("expected UDP packet not to match TCP protocol, got app.proto=%v", v)
+		}
+	}
+
+	// Non-TCP/UDP protocols (e.g. ICMP) must not classify DNS.
+	icmpPkt := &packet.Packet{Proto: proto.ICMP, Payload: buildDNSQuery("icmp.example", 1, false)}
+	if _, _, err := in.Process(ctx, icmpPkt); err != nil {
+		t.Fatalf("Process ICMP: %v", err)
+	}
+	if v, ok := icmpPkt.GetMeta(inspect.MetaAppProto); ok {
+		t.Fatalf("expected ICMP packet not to match DNS, got app.proto=%v", v)
+	}
+
+	// Forward DNS compression pointer (ptr > off) must be rejected.
+	fwdPtrDNS := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0xc0, 0x12, 0x00, 0x01, 0x00, 0x01,
+		0x01, 'a', 0x00,
+	}
+	if _, _, _, ok := inspect.ParseDNS(fwdPtrDNS); ok {
+		t.Fatal("expected ParseDNS to reject forward compression pointer")
+	}
 }
 
 func BenchmarkInspectTLSClientHello(b *testing.B) {

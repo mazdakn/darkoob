@@ -677,6 +677,57 @@ func TestTableConcurrentCreateRunsOnCreateOnce(t *testing.T) {
 	}
 }
 
+func TestTableMaxFlowsCountsInFlightCreateHooks(t *testing.T) {
+	hookStarted := make(chan struct{}, 2)
+	releaseHook := make(chan struct{})
+	var hookCalls atomic.Int32
+
+	tbl, err := flow.NewTable(flow.TableConfig{
+		MaxFlows: 2,
+		OnCreate: []flow.CreateHook{func(_ context.Context, _ *flow.CreateEvent) (bool, error) {
+			hookCalls.Add(1)
+			hookStarted <- struct{}{}
+			<-releaseHook
+			return true, nil
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := range 2 {
+		tup := mustTuple(proto.UDP, fmt.Sprintf("10.0.0.1:%d", 20000+i), "10.0.0.2:53")
+		wg.Go(func() {
+			if _, _, allowed, err := tbl.Track(ctx, tup, 16, nil); err != nil || !allowed {
+				t.Errorf("in-flight flow %d failed: allowed=%v err=%v", i, allowed, err)
+			}
+		})
+	}
+
+	// Wait until both slots are occupied in-flight inside OnCreate.
+	<-hookStarted
+	<-hookStarted
+
+	// A 3rd distinct tuple must be rejected immediately without invoking OnCreate.
+	_, _, _, err = tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:20099", "10.0.0.2:53"), 16, nil)
+	if !errors.Is(err, flow.ErrMaxFlows) {
+		t.Fatalf("expected ErrMaxFlows while 2 creates are in flight, got %v", err)
+	}
+	if got := hookCalls.Load(); got != 2 {
+		t.Fatalf("OnCreate called %d times; want 2", got)
+	}
+
+	close(releaseHook)
+	wg.Wait()
+
+	if tbl.Len() != 2 || tbl.Stats().Rejected != 1 {
+		t.Fatalf("len=%d stats=%+v; want len=2 rejected=1", tbl.Len(), tbl.Stats())
+	}
+}
+
 func BenchmarkTableTrackHit(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {

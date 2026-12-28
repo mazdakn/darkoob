@@ -344,8 +344,8 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 	return t.createFlow(ctx, norm, packetBytes, payload, now)
 }
 
-func (t *Table) rejectIfFull() error {
-	if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
+func (t *Table) rejectIfFull(inFlight int) error {
+	if t.cfg.MaxFlows > 0 && t.active.Load()+int64(inFlight) >= int64(t.cfg.MaxFlows) {
 		t.rejected.Add(1)
 		return t.maxFlowsErr
 	}
@@ -390,7 +390,7 @@ func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes in
 
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
-		if err := t.rejectIfFull(); err != nil {
+		if err := t.rejectIfFull(0); err != nil {
 			return nil, DirForward, false, err
 		}
 		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
@@ -427,7 +427,7 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 				return nil, DirForward, false, ctx.Err()
 			}
 		}
-		if err := t.rejectIfFull(); err != nil {
+		if err := t.rejectIfFull(len(t.creating)); err != nil {
 			t.createMu.Unlock()
 			return nil, DirForward, false, err
 		}

@@ -153,7 +153,10 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 		return pkt, engine.Continue, nil
 	}
 
-	if in.mask&maskTLS != 0 {
+	allowTCP := pkt.Proto == 0 || pkt.Proto == proto.TCP
+	allowDNS := pkt.Proto == 0 || pkt.Proto == proto.UDP || pkt.Proto == proto.TCP
+
+	if allowTCP && in.mask&maskTLS != 0 {
 		if sni, alpn, ok := ParseTLSClientHello(payload); ok {
 			in.setTag(pkt, MetaAppProto, "tls")
 			if sni != "" {
@@ -167,7 +170,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 		}
 	}
 
-	if in.mask&maskHTTP != 0 {
+	if allowTCP && in.mask&maskHTTP != 0 {
 		if method, path, host, ok := ParseHTTPRequest(payload); ok {
 			in.setTag(pkt, MetaAppProto, "http")
 			in.setTag(pkt, MetaHTTPMethod, method)
@@ -180,7 +183,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 		}
 	}
 
-	if in.mask&maskSSH != 0 {
+	if allowTCP && in.mask&maskSSH != 0 {
 		if banner, ok := ParseSSHBanner(payload); ok {
 			in.setTag(pkt, MetaAppProto, "ssh")
 			in.setTag(pkt, MetaSSHBanner, banner)
@@ -189,7 +192,7 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 		}
 	}
 
-	if in.mask&maskDNS != 0 {
+	if allowDNS && in.mask&maskDNS != 0 {
 		dnsPayload := payload
 		if pkt.Proto == proto.TCP && len(payload) > 2 {
 			if int(binary.BigEndian.Uint16(payload[0:2])) == len(payload)-2 {
@@ -449,18 +452,30 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 	path = string(target)
 
 	// Scan up to 128 headers (bounded to first 8 KiB) for Host, rejecting
-	// conflicting duplicate Host headers (RFC 9112 §3.2).
-	headers = headers[:min(len(headers), 8192)]
+	// conflicting duplicate Host headers (RFC 9112 §3.2) and rejecting requests
+	// whose header block exceeds the scan cap before terminating (preventing
+	// header-padding Host smuggling).
+	const maxHeaderBytes = 8192
+	truncatedByCap := len(headers) > maxHeaderBytes
+	if truncatedByCap {
+		headers = headers[:maxHeaderBytes]
+	}
 	seenHost := false
-	for range 128 {
+	endOfHeaders := false
+	for count := 0; ; count++ {
 		if len(headers) == 0 {
+			endOfHeaders = !truncatedByCap
 			break
 		}
 		var line []byte
 		line, headers, _ = bytes.Cut(headers, []byte{'\n'})
 		line = bytes.TrimSuffix(line, []byte{'\r'})
 		if len(line) == 0 {
+			endOfHeaders = true
 			break
+		}
+		if count >= 128 {
+			return "", "", "", false
 		}
 		if len(line) >= 5 && bytes.EqualFold(line[:5], []byte("host:")) {
 			h := lowercaseASCII(bytes.TrimSpace(line[5:]))
@@ -470,6 +485,9 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 			host = h
 			seenHost = true
 		}
+	}
+	if !endOfHeaders {
+		return "", "", "", false
 	}
 	return method, path, host, true
 }
@@ -542,7 +560,7 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 				return "", 0, false
 			}
 			ptr := int(binary.BigEndian.Uint16(msg[off:off+2]) & 0x3fff)
-			if ptr < 12 || ptr >= len(msg) || ptr == off {
+			if ptr < 12 || ptr >= off {
 				return "", 0, false
 			}
 			if !jumped {
