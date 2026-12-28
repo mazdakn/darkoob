@@ -386,7 +386,7 @@ func (r *Reader) readFull(ctx context.Context, dst []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if isReadTimeout(err) && r.deadliner != nil {
+		if netutil.IsReadTimeout(err) && r.deadliner != nil {
 			_ = r.deadliner.SetReadDeadline(time.Time{})
 			continue
 		}
@@ -396,12 +396,4 @@ func (r *Reader) readFull(ctx context.Context, dst []byte) error {
 		return err
 	}
 	return nil
-}
-
-func isReadTimeout(err error) bool {
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return true
-	}
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
 }

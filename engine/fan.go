@@ -47,6 +47,27 @@ type fanOutRun struct {
 	wg       sync.WaitGroup
 }
 
+type dispatchCounters struct {
+	packetsIn  atomic.Uint64
+	dispatched atomic.Uint64
+	dropped    atomic.Uint64
+	errors     atomic.Uint64
+}
+
+func (c *dispatchCounters) load() (in, dispatched, dropped, errs uint64) {
+	return c.packetsIn.Load(), c.dispatched.Load(), c.dropped.Load(), c.errors.Load()
+}
+
+func (c *dispatchCounters) metrics(kind, name, dispatchedHelp string) []Metric {
+	in, dispatched, dropped, errs := c.load()
+	return counterMetrics(kind, name,
+		counterSample{"darkoob_" + kind + "_packets_in_total", "Total packets entering a " + kind + ".", in},
+		counterSample{"darkoob_" + kind + "_dispatched_total", dispatchedHelp, dispatched},
+		counterSample{"darkoob_" + kind + "_dropped_total", "Total packets dropped by a " + kind + ".", dropped},
+		counterSample{"darkoob_" + kind + "_errors_total", "Total branch write errors in a " + kind + ".", errs},
+	)
+}
+
 // FanOut implements Output and broadcasts cloned packets across N downstream
 // outputs connected via goroutines and bounded channels managed by Engine.
 type FanOut struct {
@@ -59,10 +80,7 @@ type FanOut struct {
 	mu     sync.RWMutex
 	active atomic.Pointer[fanOutRun]
 
-	packetsIn  atomic.Uint64
-	dispatched atomic.Uint64
-	dropped    atomic.Uint64
-	errors     atomic.Uint64
+	dispatchCounters
 }
 
 var (
@@ -102,7 +120,7 @@ func NewFanOut(cfg FanOutConfig) (*FanOut, error) {
 		return nil, err
 	}
 	if cfg.BufferSize < 0 {
-		return nil, fmt.Errorf("fan-out %q: buffer size must be positive, got %d", cfg.Name, cfg.BufferSize)
+		return nil, fmt.Errorf("fan-out %q: buffer size must be non-negative, got %d", cfg.Name, cfg.BufferSize)
 	}
 	if cfg.BufferSize == 0 {
 		cfg.BufferSize = defaultChannelBufferSize
@@ -252,14 +270,35 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 				}
 				continue
 			}
+			outPkt := pkt
+			if pos < last {
+				outPkt = pkt.Clone()
+			}
+			select {
+			case <-run.stopCh:
+				if trackStats {
+					f.dropped.Add(uint64(count - pos))
+				}
+				return context.Canceled
+			case ch <- outPkt:
+				if trackStats {
+					f.dispatched.Add(1)
+				}
+			default:
+				if trackStats {
+					f.dropped.Add(1)
+				}
+			}
+			continue
 		}
+
 		outPkt := pkt
 		if pos < last {
 			outPkt = pkt.Clone()
 		}
-		if err := f.enqueue(ctx, ch, run.stopCh, outPkt, trackStats); err != nil {
-			if trackStats && last-pos > 0 {
-				f.dropped.Add(uint64(last - pos))
+		if err := f.enqueueBlock(ctx, ch, run.stopCh, outPkt, trackStats); err != nil {
+			if trackStats {
+				f.dropped.Add(uint64(count - pos))
 			}
 			return err
 		}
@@ -267,37 +306,15 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 	return nil
 }
 
-func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet, trackStats bool) error {
-	drop := func() {
-		if trackStats {
-			f.dropped.Add(1)
-		}
-	}
-	if f.backpressure == BackpressureDropNewest {
-		select {
-		case <-stopCh:
-			drop()
-			return context.Canceled
-		case ch <- pkt:
-			if trackStats {
-				f.dispatched.Add(1)
-			}
-		default:
-			drop()
-		}
-		return nil
-	}
-
+func (f *FanOut) enqueueBlock(ctx context.Context, ch chan *packet.Packet, stopCh <-chan struct{}, pkt *packet.Packet, trackStats bool) error {
 	var ctxDone <-chan struct{}
 	if ctx != nil {
 		ctxDone = ctx.Done()
 	}
 	select {
 	case <-stopCh:
-		drop()
 		return context.Canceled
 	case <-ctxDone:
-		drop()
 		return ctx.Err()
 	default:
 	}
@@ -309,32 +326,25 @@ func (f *FanOut) enqueue(ctx context.Context, ch chan *packet.Packet, stopCh <-c
 		}
 		return nil
 	case <-stopCh:
-		drop()
 		return context.Canceled
 	case <-ctxDone:
-		drop()
 		return ctx.Err()
 	}
 }
 
 // Stats returns a point-in-time snapshot of the FanOut's counters.
 func (f *FanOut) Stats() FanOutStats {
+	in, dispatched, dropped, errs := f.load()
 	return FanOutStats{
 		Name:       f.name,
-		PacketsIn:  f.packetsIn.Load(),
-		Dispatched: f.dispatched.Load(),
-		Dropped:    f.dropped.Load(),
-		Errors:     f.errors.Load(),
+		PacketsIn:  in,
+		Dispatched: dispatched,
+		Dropped:    dropped,
+		Errors:     errs,
 	}
 }
 
 // Metrics implements MetricsReporter, exposing per-fanout packet counters.
 func (f *FanOut) Metrics() []Metric {
-	s := f.Stats()
-	return counterMetrics("fanout", f.name,
-		counterSample{"darkoob_fanout_packets_in_total", "Total packets entering a fanout.", s.PacketsIn},
-		counterSample{"darkoob_fanout_dispatched_total", "Total branch dispatches from a fanout.", s.Dispatched},
-		counterSample{"darkoob_fanout_dropped_total", "Total packets dropped by a fanout.", s.Dropped},
-		counterSample{"darkoob_fanout_errors_total", "Total branch write errors in a fanout.", s.Errors},
-	)
+	return f.metrics("fanout", f.name, "Total branch dispatches from a fanout.")
 }

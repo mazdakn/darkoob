@@ -57,16 +57,16 @@ func ValidateClientConfig(label, remoteAddr string, usePacketDst bool, sessionTi
 		}
 	}
 	if sessionTimeout < 0 {
-		return fmt.Errorf("session timeout must be positive, got %v", sessionTimeout)
+		return fmt.Errorf("session timeout must be non-negative, got %v", sessionTimeout)
 	}
 	if maxSessions < 0 {
 		return fmt.Errorf("max sessions must be non-negative, got %d", maxSessions)
 	}
-	if readBuf < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", readBuf)
+	if err := netutil.ValidateOptionalRange("", "read buffer size", readBuf, 1, netutil.MaxReadBufferSize); err != nil {
+		return err
 	}
-	if replyBuf < 0 {
-		return fmt.Errorf("reply buffer size must be positive, got %d", replyBuf)
+	if err := netutil.ValidateOptionalRange("", "reply buffer size", replyBuf, 1, netutil.MaxQueueBufferSize); err != nil {
+		return err
 	}
 	return nil
 }
@@ -136,12 +136,21 @@ func NewBufferPool(size int) *BufferPool {
 	}
 }
 
-// Get returns a byte slice of length size and a release function that returns
-// it to the pool when it matches the pool's fixed size.
-func (p *BufferPool) Get(size int) (buf []byte, release func()) {
+// Get returns a pointer to a byte slice of length size. Call Put with the
+// returned pointer when done; slices whose length differs from the pool's
+// fixed size are allocated directly and ignored by Put.
+func (p *BufferPool) Get(size int) *[]byte {
 	if size != p.size {
-		return make([]byte, size), func() {}
+		b := make([]byte, size)
+		return &b
 	}
-	bp := p.pool.Get().(*[]byte)
-	return *bp, func() { p.pool.Put(bp) }
+	return p.pool.Get().(*[]byte)
+}
+
+// Put returns bp to the pool when its slice length matches the pool's fixed
+// size.
+func (p *BufferPool) Put(bp *[]byte) {
+	if bp != nil && len(*bp) == p.size {
+		p.pool.Put(bp)
+	}
 }

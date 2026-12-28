@@ -151,17 +151,17 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 		if p.pkt.IP == nil {
 			return starlark.None, nil
 		}
-		return newIPHeaderView(p.pkt.IP), nil
+		return ipHeaderView{hdr: p.pkt.IP}, nil
 	case "tcp":
 		if p.pkt.TCP == nil {
 			return starlark.None, nil
 		}
-		return newTCPHeaderView(p.pkt.TCP), nil
+		return tcpHeaderView{hdr: p.pkt.TCP}, nil
 	case "icmp":
 		if p.pkt.ICMP == nil {
 			return starlark.None, nil
 		}
-		return newICMPHeaderView(p.pkt.ICMP), nil
+		return icmpHeaderView{hdr: p.pkt.ICMP}, nil
 	case "flow":
 		if p.pkt.Flow == nil {
 			return starlark.None, nil

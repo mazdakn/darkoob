@@ -106,15 +106,16 @@ func registerIO[C validatable, M any](e *scriptEnv, fn *starlark.Builtin, name s
 	})
 }
 
-func (e *scriptEnv) addTransform(fn *starlark.Builtin, name string, tx engine.Transformer, err error) (starlark.Value, error) {
-	if err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
-	}
+func (e *scriptEnv) registerTransform(fn *starlark.Builtin, name string, build func() (engine.Transformer, error)) (starlark.Value, error) {
 	if name == "" {
 		return nil, fmt.Errorf("transform name must not be empty")
 	}
 	if _, exists := e.txNames[name]; exists {
 		return nil, fmt.Errorf("transform %q is already defined", name)
+	}
+	tx, err := build()
+	if err != nil {
+		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), name, err)
 	}
 	e.txNames[name] = struct{}{}
 	return &transformHandle{tx: tx}, nil
@@ -223,7 +224,7 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"tcp_timeout?", optDur(&cfg.TCPTimeout),
 		"icmp_timeout?", optDur(&cfg.ICMPTimeout),
 		"closing_timeout?", optDur(&cfg.ClosingTimeout),
-		"enabled?", &enabled,
+		"enabled?", optBool(&enabled),
 		"on_create?", optParse(&cfg.OnCreate, compileFlowHooks(e, "on_create", dkstar.OnCreate)),
 		"on_established?", optParse(&cfg.OnEstablished, compileFlowHooks(e, "on_established", dkstar.OnEstablished)),
 		"on_expire?", optParse(&cfg.OnExpire, compileFlowHooks(e, "on_expire", dkstar.OnExpire)),
@@ -282,8 +283,8 @@ func clientArgPairs(
 	return []any{
 		"name", name,
 		"remote?", optString(remote),
-		"use_packet_dst?", usePacketDst,
-		"bidirectional?", bidirectional,
+		"use_packet_dst?", optBool(usePacketDst),
+		"bidirectional?", optBool(bidirectional),
 		"session_timeout?", optDur(sessionTimeout),
 		"max_sessions?", optNonNegInt(maxSessions),
 		"read_buffer_size?", optPosInt(readBuf),
@@ -364,7 +365,7 @@ func (e *scriptEnv) builtinPCAP(_ *starlark.Thread, fn *starlark.Builtin, args s
 			cfg.HasLinkType = true
 			return nil
 		}),
-		"sync?", &cfg.Sync,
+		"sync?", optBool(&cfg.Sync),
 		"max_packets?", optNonNegInt(&cfg.MaxPackets),
 	); err != nil {
 		return nil, err
@@ -378,7 +379,7 @@ func (e *scriptEnv) builtinPCAPReader(_ *starlark.Thread, fn *starlark.Builtin, 
 		"name", &cfg.Name,
 		"path", &cfg.Path,
 		"max_packets?", optNonNegInt(&cfg.MaxPackets),
-		"realtime?", &cfg.Realtime,
+		"realtime?", optBool(&cfg.Realtime),
 	); err != nil {
 		return nil, err
 	}
@@ -403,7 +404,7 @@ func (e *scriptEnv) builtinTUN(_ *starlark.Thread, fn *starlark.Builtin, args st
 		"iface?", optString(&cfg.Interface),
 		"mtu?", optPosInt(&cfg.MTU),
 		"address?", optString(&cfg.Address),
-		"up?", &cfg.Up,
+		"up?", optBool(&cfg.Up),
 	); err != nil {
 		return nil, err
 	}
@@ -454,7 +455,9 @@ func (e *scriptEnv) builtinEcho(_ *starlark.Thread, fn *starlark.Builtin, args s
 	); err != nil {
 		return nil, err
 	}
-	return e.addTransform(fn, cfg.Name, echo.New(cfg), nil)
+	return e.registerTransform(fn, cfg.Name, func() (engine.Transformer, error) {
+		return echo.New(cfg), nil
+	})
 }
 
 func (e *scriptEnv) builtinInspect(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -462,12 +465,13 @@ func (e *scriptEnv) builtinInspect(_ *starlark.Thread, fn *starlark.Builtin, arg
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"protocols?", optStrings(&cfg.Protocols),
-		"tag_flow?", &cfg.TagFlow,
+		"tag_flow?", optBool(&cfg.TagFlow),
 	); err != nil {
 		return nil, err
 	}
-	tx, err := inspect.New(cfg)
-	return e.addTransform(fn, cfg.Name, tx, err)
+	return e.registerTransform(fn, cfg.Name, func() (engine.Transformer, error) {
+		return inspect.New(cfg)
+	})
 }
 
 func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -476,11 +480,12 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
 		return nil, err
 	}
-	if err := e.loadScriptOptions(&opts); err != nil {
-		return nil, fmt.Errorf("%s(%q): %w", fn.Name(), opts.Name, err)
-	}
-	tx, err := dkstar.NewTransformer(opts)
-	return e.addTransform(fn, opts.Name, tx, err)
+	return e.registerTransform(fn, opts.Name, func() (engine.Transformer, error) {
+		if err := e.loadScriptOptions(&opts); err != nil {
+			return nil, err
+		}
+		return dkstar.NewTransformer(opts)
+	})
 }
 
 func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -489,20 +494,21 @@ func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &cfg.Name,
 		"default_action?", optString(&defaultAction),
-		"trace?", &cfg.Trace,
+		"trace?", optBool(&cfg.Trace),
 		"rules?", optOpaqueList(&cfg.Rules, "rule"),
 	); err != nil {
 		return nil, err
 	}
-	if defaultAction != "" {
-		act, err := filter.ParseAction(defaultAction)
-		if err != nil {
-			return nil, fmt.Errorf("%s(%q): invalid default_action: %w", fn.Name(), cfg.Name, err)
+	return e.registerTransform(fn, cfg.Name, func() (engine.Transformer, error) {
+		if defaultAction != "" {
+			act, err := filter.ParseAction(defaultAction)
+			if err != nil {
+				return nil, fmt.Errorf("invalid default_action: %w", err)
+			}
+			cfg.DefaultAction = act
 		}
-		cfg.DefaultAction = act
-	}
-	tx, err := filter.New(cfg)
-	return e.addTransform(fn, cfg.Name, tx, err)
+		return filter.New(cfg)
+	})
 }
 
 func unpackPort(v starlark.Value) (uint16, error) {

@@ -32,11 +32,6 @@ func listenUDPConns(listenAddr string, workers int) ([]*net.UDPConn, error) {
 	}
 
 	conns := make([]*net.UDPConn, 0, workers)
-	closeAll := func() {
-		for _, c := range conns {
-			_ = c.Close()
-		}
-	}
 
 	// Bind worker 0 first so ephemeral ":0" ports resolve once and all remaining
 	// workers bind to the exact same local address:port.
@@ -44,13 +39,13 @@ func listenUDPConns(listenAddr string, workers int) ([]*net.UDPConn, error) {
 	for i := range workers {
 		pc, err := lc.ListenPacket(context.Background(), "udp", bindAddr)
 		if err != nil {
-			closeAll()
+			_ = closeUDPConns(conns)
 			return nil, fmt.Errorf("listen udp %q (worker %d): %w", bindAddr, i, err)
 		}
 		udpConn, ok := pc.(*net.UDPConn)
 		if !ok {
 			_ = pc.Close()
-			closeAll()
+			_ = closeUDPConns(conns)
 			return nil, fmt.Errorf("listen udp %q: unexpected packet conn type %T", bindAddr, pc)
 		}
 		if i == 0 {

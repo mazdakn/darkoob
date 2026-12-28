@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/net/packet"
 )
@@ -37,10 +36,7 @@ type Router struct {
 	controlBranches []int
 	route           RouteFunc
 
-	packetsIn  atomic.Uint64
-	dispatched atomic.Uint64
-	dropped    atomic.Uint64
-	errors     atomic.Uint64
+	dispatchCounters
 }
 
 var (
@@ -128,22 +124,17 @@ func (r *Router) WriteControl(ctx context.Context, pkt *packet.Packet) error {
 
 // Stats returns a point-in-time snapshot of the Router's counters.
 func (r *Router) Stats() RouterStats {
+	in, dispatched, dropped, errs := r.load()
 	return RouterStats{
 		Name:       r.name,
-		PacketsIn:  r.packetsIn.Load(),
-		Dispatched: r.dispatched.Load(),
-		Dropped:    r.dropped.Load(),
-		Errors:     r.errors.Load(),
+		PacketsIn:  in,
+		Dispatched: dispatched,
+		Dropped:    dropped,
+		Errors:     errs,
 	}
 }
 
 // Metrics implements MetricsReporter, exposing per-router packet counters.
 func (r *Router) Metrics() []Metric {
-	s := r.Stats()
-	return counterMetrics("router", r.name,
-		counterSample{"darkoob_router_packets_in_total", "Total packets entering a router.", s.PacketsIn},
-		counterSample{"darkoob_router_dispatched_total", "Total packets dispatched by a router.", s.Dispatched},
-		counterSample{"darkoob_router_dropped_total", "Total packets dropped by a router.", s.Dropped},
-		counterSample{"darkoob_router_errors_total", "Total branch write errors in a router.", s.Errors},
-	)
+	return r.metrics("router", r.name, "Total packets dispatched by a router.")
 }

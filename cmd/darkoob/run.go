@@ -18,10 +18,14 @@ import (
 	"github.com/mazdakn/darkoob/starlark/config"
 )
 
+type scriptFlags struct {
+	configPath string
+	vars       []string
+	varFiles   []string
+}
+
 type runConfig struct {
-	configPath  string
-	vars        []string
-	varFiles    []string
+	scriptFlags
 	metricsAddr string
 }
 
@@ -33,7 +37,7 @@ func newRunCmd(logLevel *string) *cobra.Command {
 		Short: "Run a darkoob pipeline from a Starlark configuration script",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
+			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg.scriptFlags, cfg.metricsAddr, *logLevel)
 			if err != nil {
 				return err
 			}
@@ -49,20 +53,20 @@ func newRunCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
+	addConfigFlags(cmd, &cfg.scriptFlags)
 	cmd.Flags().StringVar(&cfg.metricsAddr, "metrics-addr", "", "Optional HTTP listen address for /metrics, /debug/flows, and /healthz")
 	return cmd
 }
 
 func newValidateCmd(logLevel *string) *cobra.Command {
-	var cfg runConfig
+	var sf scriptFlags
 
 	cmd := &cobra.Command{
 		Use:   "validate [config.star]",
 		Short: "Statically validate a Starlark configuration script without opening sockets or files",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
+			path, loadCfg, err := prepareLoadConfig(cmd, args, sf, "", *logLevel)
 			if err != nil {
 				return err
 			}
@@ -74,12 +78,12 @@ func newValidateCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
+	addConfigFlags(cmd, &sf)
 	return cmd
 }
 
 func newGraphCmd(logLevel *string) *cobra.Command {
-	var cfg runConfig
+	var sf scriptFlags
 	var format string
 
 	cmd := &cobra.Command{
@@ -87,7 +91,7 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 		Short: "Render a Starlark pipeline topology as a Mermaid or Graphviz DOT diagram",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path, loadCfg, err := prepareLoadConfig(cmd, args, cfg, *logLevel)
+			path, loadCfg, err := prepareLoadConfig(cmd, args, sf, "", *logLevel)
 			if err != nil {
 				return err
 			}
@@ -100,13 +104,13 @@ func newGraphCmd(logLevel *string) *cobra.Command {
 		},
 	}
 
-	addConfigFlags(cmd, &cfg.configPath, &cfg.vars, &cfg.varFiles)
+	addConfigFlags(cmd, &sf)
 	cmd.Flags().StringVarP(&format, "format", "f", "mermaid", "Output diagram format (mermaid|dot)")
 	return cmd
 }
 
-func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLevel string) (string, config.LoadConfig, error) {
-	path, err := resolveConfigPath(cfg.configPath, args)
+func prepareLoadConfig(cmd *cobra.Command, args []string, sf scriptFlags, metricsAddr, logLevel string) (string, config.LoadConfig, error) {
+	path, err := resolveConfigPath(sf.configPath, args)
 	if err != nil {
 		return "", config.LoadConfig{}, err
 	}
@@ -114,7 +118,7 @@ func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLeve
 	if err != nil {
 		return "", config.LoadConfig{}, err
 	}
-	vars, err := loadVars(cfg.varFiles, cfg.vars)
+	vars, err := loadVars(sf.varFiles, sf.vars)
 	if err != nil {
 		return "", config.LoadConfig{}, err
 	}
@@ -124,7 +128,7 @@ func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLeve
 		Print: func(msg string) {
 			loadLogger.Debug("starlark print", "msg", msg)
 		},
-		MetricsAddr: cfg.metricsAddr,
+		MetricsAddr: metricsAddr,
 	}
 	if cmd.Flags().Changed("log-level") {
 		loadCfg.LogLevel = logLevel
@@ -132,11 +136,11 @@ func prepareLoadConfig(cmd *cobra.Command, args []string, cfg runConfig, logLeve
 	return path, loadCfg, nil
 }
 
-func addConfigFlags(cmd *cobra.Command, configPath *string, vars, varFiles *[]string) {
+func addConfigFlags(cmd *cobra.Command, sf *scriptFlags) {
 	f := cmd.Flags()
-	f.StringVarP(configPath, "config", "c", "", "Path to a Starlark pipeline configuration script")
-	f.StringArrayVar(vars, "var", nil, "Config script variable in key=value form (repeatable)")
-	f.StringArrayVar(varFiles, "var-file", nil, "Path to a file of key=value config variables (repeatable; safer than --var for secrets)")
+	f.StringVarP(&sf.configPath, "config", "c", "", "Path to a Starlark pipeline configuration script")
+	f.StringArrayVar(&sf.vars, "var", nil, "Config script variable in key=value form (repeatable)")
+	f.StringArrayVar(&sf.varFiles, "var-file", nil, "Path to a file of key=value config variables (repeatable; safer than --var for secrets)")
 }
 
 func resolveConfigPath(flagPath string, args []string) (string, error) {

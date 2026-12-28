@@ -60,7 +60,7 @@ func RunRawIPLoop(ctx context.Context, emit engine.EmitFunc, cfg RawIPLoopConfig
 			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			if errors.Is(err, os.ErrDeadlineExceeded) {
+			if IsReadTimeout(err) {
 				if cfg.ResetDeadline != nil {
 					cfg.ResetDeadline()
 				}

@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
@@ -42,35 +41,25 @@ type CreateEvent struct {
 	Tuple   Tuple
 	Payload []byte
 	Size    int
-	meta    map[string]any
+	meta    cappedMeta
 }
 
 // GetMeta returns a deep-cloned copy of the initial metadata value under key.
 func (e *CreateEvent) GetMeta(key string) (any, bool) {
-	if e == nil || e.meta == nil {
+	if e == nil {
 		return nil, false
 	}
-	v, ok := e.meta[key]
-	if !ok {
-		return nil, false
-	}
-	return util.CloneValue(v), true
+	return e.meta.get(key)
 }
 
 // SetMeta stores a deep-cloned initial metadata value that will be attached to
 // the newly created Flow if admitted. New keys beyond the per-flow cap are
 // ignored.
 func (e *CreateEvent) SetMeta(key string, val any) {
-	if e == nil || key == "" {
+	if e == nil {
 		return
 	}
-	if e.meta == nil {
-		e.meta = make(map[string]any)
-	}
-	if _, exists := e.meta[key]; !exists && len(e.meta) >= maxFlowMetaKeys {
-		return
-	}
-	e.meta[key] = util.CloneValue(val)
+	e.meta.set(key, val)
 }
 
 // DelMeta removes key from the prospective flow's initial metadata.
@@ -78,16 +67,16 @@ func (e *CreateEvent) DelMeta(key string) {
 	if e == nil {
 		return
 	}
-	delete(e.meta, key)
+	e.meta.del(key)
 }
 
 // Meta returns a deep-cloned snapshot of the prospective flow's initial
 // metadata (or nil when empty).
 func (e *CreateEvent) Meta() map[string]any {
-	if e == nil || len(e.meta) == 0 {
+	if e == nil {
 		return nil
 	}
-	return util.CloneMap(e.meta)
+	return e.meta.clone()
 }
 
 // ExpireEvent carries lifecycle details passed to ExpireHook callbacks after a
@@ -144,7 +133,7 @@ func (c TableConfig) Validate() error {
 		{"reap_interval", c.ReapInterval},
 	} {
 		if tc.val < 0 {
-			return fmt.Errorf("flow %s must be positive, got %v", tc.name, tc.val)
+			return fmt.Errorf("flow %s must be non-negative, got %v", tc.name, tc.val)
 		}
 	}
 	for _, fn := range c.OnCreate {
@@ -820,7 +809,7 @@ func (t *Table) runCreateHooks(ctx context.Context, id ID, orig Tuple, packetByt
 			return false, nil, nil
 		}
 	}
-	return true, ev.meta, nil
+	return true, ev.meta.m, nil
 }
 
 func (t *Table) runEstablishedHooks(ctx context.Context, f *Flow) {

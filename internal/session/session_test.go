@@ -317,6 +317,20 @@ func TestClientHelpers(t *testing.T) {
 	if msg, attrs := session.ClientStatus("active", staticRemote, false); msg != "active" || attrs[0].Value.String() != staticRemote.String() {
 		t.Fatalf("ClientStatus static = (%q, %v)", msg, attrs)
 	}
+
+	// BufferPool Get/Put for fixed and non-default sizes.
+	pool := session.NewBufferPool(1024)
+	bp := pool.Get(1024)
+	if len(*bp) != 1024 {
+		t.Fatalf("BufferPool.Get(1024) len = %d; want 1024", len(*bp))
+	}
+	pool.Put(bp)
+	custom := pool.Get(2048)
+	if len(*custom) != 2048 {
+		t.Fatalf("BufferPool.Get(2048) len = %d; want 2048", len(*custom))
+	}
+	pool.Put(custom)
+	pool.Put(nil)
 }
 
 func TestShardedReplyInputPreservesPerSessionFIFO(t *testing.T) {

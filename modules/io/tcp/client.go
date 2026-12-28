@@ -43,7 +43,7 @@ func (c ClientConfig) Validate() error {
 		return err
 	}
 	if c.DialTimeout < 0 {
-		return fmt.Errorf("dial timeout must be positive, got %v", c.DialTimeout)
+		return fmt.Errorf("dial timeout must be non-negative, got %v", c.DialTimeout)
 	}
 	return nil
 }

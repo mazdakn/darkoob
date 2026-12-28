@@ -48,8 +48,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("afpacket iface: %w", err)
 		}
 	}
-	if c.SnapLen < 0 {
-		return fmt.Errorf("afpacket snaplen must be positive, got %d", c.SnapLen)
+	if err := netutil.ValidateOptionalRange("afpacket", "snaplen", c.SnapLen, 1, netutil.MaxReadBufferSize); err != nil {
+		return err
 	}
 	if c.MaxPackets < 0 {
 		return fmt.Errorf("afpacket max_packets must be non-negative, got %d", c.MaxPackets)

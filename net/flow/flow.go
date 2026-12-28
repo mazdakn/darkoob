@@ -155,6 +155,42 @@ type Stats struct {
 	Rejected uint64
 }
 
+type cappedMeta struct {
+	m map[string]any
+}
+
+func (c *cappedMeta) get(key string) (any, bool) {
+	if c.m == nil {
+		return nil, false
+	}
+	v, ok := c.m[key]
+	if !ok {
+		return nil, false
+	}
+	return util.CloneValue(v), true
+}
+
+func (c *cappedMeta) set(key string, val any) {
+	if key == "" {
+		return
+	}
+	if c.m == nil {
+		c.m = make(map[string]any)
+	}
+	if _, exists := c.m[key]; !exists && len(c.m) >= maxFlowMetaKeys {
+		return
+	}
+	c.m[key] = util.CloneValue(val)
+}
+
+func (c *cappedMeta) del(key string) {
+	delete(c.m, key)
+}
+
+func (c *cappedMeta) clone() map[string]any {
+	return util.CloneMap(c.m)
+}
+
 // Flow tracks bidirectional state, counters, and shared metadata for a network
 // session across forward and reverse pipeline chains. All methods are safe for
 // concurrent use.
@@ -173,7 +209,7 @@ type Flow struct {
 
 	mu      sync.RWMutex
 	aliases []Tuple
-	meta    map[string]any
+	meta    cappedMeta
 }
 
 func newFlow(owner *Table, id ID, orig Tuple, now time.Time, initialMeta map[string]any) *Flow {
@@ -182,7 +218,7 @@ func newFlow(owner *Table, id ID, orig Tuple, now time.Time, initialMeta map[str
 		id:        id,
 		origTuple: orig,
 		createdAt: now,
-		meta:      initialMeta,
+		meta:      cappedMeta{m: initialMeta},
 	}
 	f.lastSeenOff.Store(0)
 	f.state.Store(uint32(StateNew))
@@ -304,10 +340,7 @@ func (f *Flow) GetMeta(key string) (any, bool) {
 		return nil, false
 	}
 	f.mu.RLock()
-	v, ok := f.meta[key]
-	if ok {
-		v = util.CloneValue(v)
-	}
+	v, ok := f.meta.get(key)
 	f.mu.RUnlock()
 	return v, ok
 }
@@ -319,7 +352,7 @@ func (f *Flow) MatchMeta(key string, fn func(val any) bool) bool {
 		return false
 	}
 	f.mu.RLock()
-	v, ok := f.meta[key]
+	v, ok := f.meta.m[key]
 	if !ok {
 		f.mu.RUnlock()
 		return false
@@ -337,14 +370,7 @@ func (f *Flow) SetMeta(key string, val any) {
 		return
 	}
 	f.mu.Lock()
-	if f.meta == nil {
-		f.meta = make(map[string]any)
-	}
-	if _, exists := f.meta[key]; !exists && len(f.meta) >= maxFlowMetaKeys {
-		f.mu.Unlock()
-		return
-	}
-	f.meta[key] = util.CloneValue(val)
+	f.meta.set(key, val)
 	f.mu.Unlock()
 }
 
@@ -354,7 +380,7 @@ func (f *Flow) DelMeta(key string) {
 		return
 	}
 	f.mu.Lock()
-	delete(f.meta, key)
+	f.meta.del(key)
 	f.mu.Unlock()
 }
 
@@ -364,7 +390,7 @@ func (f *Flow) Meta() map[string]any {
 		return nil
 	}
 	f.mu.RLock()
-	cp := util.CloneMap(f.meta)
+	cp := f.meta.clone()
 	f.mu.RUnlock()
 	return cp
 }

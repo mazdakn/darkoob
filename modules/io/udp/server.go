@@ -47,11 +47,11 @@ func (c ServerConfig) Validate() error {
 	if err := netutil.ValidateHostPort(c.ListenAddr, true, true); err != nil {
 		return fmt.Errorf("udp server listen: %w", err)
 	}
-	if c.ReadBufferSize < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
+	if err := netutil.ValidateOptionalRange("", "read buffer size", c.ReadBufferSize, 1, netutil.MaxReadBufferSize); err != nil {
+		return err
 	}
-	if c.Workers < 0 {
-		return fmt.Errorf("workers must be positive, got %d", c.Workers)
+	if err := netutil.ValidateOptionalRange("", "workers", c.Workers, 1, netutil.MaxWorkers); err != nil {
+		return err
 	}
 	return nil
 }
@@ -212,8 +212,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit engine.Em
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			if netutil.IsReadTimeout(err) {
 				_ = conn.SetReadDeadline(time.Time{})
 				continue
 			}
@@ -250,15 +249,21 @@ func (s *Server) ReplyOutput() engine.Output {
 	return netutil.ReplyOutput[*Server]{Parent: s}
 }
 
+func closeUDPConns(conns []*net.UDPConn) error {
+	var firstErr error
+	for _, c := range conns {
+		if err := c.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // Close closes the underlying UDP socket(s). Safe to call multiple times.
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
-		for _, c := range s.conns {
-			if closeErr := c.Close(); closeErr != nil && err == nil {
-				err = closeErr
-			}
-		}
+		err = closeUDPConns(s.conns)
 	})
 	return err
 }

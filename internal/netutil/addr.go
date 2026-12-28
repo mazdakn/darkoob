@@ -91,19 +91,52 @@ func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
 	return nil
 }
 
+// IsReadTimeout reports whether err represents a read or accept deadline
+// timeout (os.ErrDeadlineExceeded or net.Error.Timeout).
+func IsReadTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // maxIfaceNameLen matches Linux IFNAMSIZ (16) minus the trailing NUL terminator.
 const (
-	maxIfaceNameLen = 15
-	MinMTU          = 68
-	MaxMTU          = 65535
+	maxIfaceNameLen    = 15
+	MinMTU             = 68
+	MaxMTU             = 65535
+	MaxReadBufferSize  = 16 << 20 // 16 MiB
+	MaxQueueBufferSize = 1_000_000
+	MaxWorkers         = 1024
 )
+
+// ValidateOptionalRange checks that a non-zero integer setting falls within
+// [minVal, maxVal] (when maxVal > 0) or >= minVal (when maxVal <= 0). Zero is
+// always accepted to mean "use default".
+func ValidateOptionalRange(label, field string, val, minVal, maxVal int) error {
+	if val == 0 {
+		return nil
+	}
+	name := field
+	if label != "" {
+		name = label + " " + field
+	}
+	if maxVal > 0 {
+		if val < minVal || val > maxVal {
+			return fmt.Errorf("%s must be in [%d, %d], got %d", name, minVal, maxVal, val)
+		}
+		return nil
+	}
+	if val < minVal {
+		return fmt.Errorf("%s must be non-negative, got %d", name, val)
+	}
+	return nil
+}
 
 // ValidateMTU checks that a non-zero MTU falls within [MinMTU, MaxMTU].
 func ValidateMTU(label string, mtu int) error {
-	if mtu != 0 && (mtu < MinMTU || mtu > MaxMTU) {
-		return fmt.Errorf("%s mtu must be in [%d, %d], got %d", label, MinMTU, MaxMTU, mtu)
-	}
-	return nil
+	return ValidateOptionalRange(label, "mtu", mtu, MinMTU, MaxMTU)
 }
 
 // ValidateIfaceName checks that name is a syntactically valid Linux network

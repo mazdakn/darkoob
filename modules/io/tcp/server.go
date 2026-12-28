@@ -79,14 +79,14 @@ func (c ServerConfig) Validate() error {
 	if err := netutil.ValidateHostPort(c.ListenAddr, true, true); err != nil {
 		return fmt.Errorf("tcp server listen: %w", err)
 	}
-	if c.ReadBufferSize < 0 {
-		return fmt.Errorf("read buffer size must be positive, got %d", c.ReadBufferSize)
+	if err := netutil.ValidateOptionalRange("", "read buffer size", c.ReadBufferSize, 1, netutil.MaxReadBufferSize); err != nil {
+		return err
 	}
 	if c.MaxConnections < 0 {
 		return fmt.Errorf("max connections must be non-negative, got %d", c.MaxConnections)
 	}
 	if c.IdleTimeout < 0 {
-		return fmt.Errorf("idle timeout must be positive, got %v", c.IdleTimeout)
+		return fmt.Errorf("idle timeout must be non-negative, got %v", c.IdleTimeout)
 	}
 	return nil
 }
@@ -237,8 +237,7 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 			if runCtx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			if netutil.IsReadTimeout(err) {
 				_ = s.ln.SetDeadline(time.Time{})
 				continue
 			}
@@ -305,8 +304,9 @@ func readTCPStream(
 	onChunk func(*packet.Packet) bool,
 	onErr func(error),
 ) streamOutcome {
-	buf, releaseBuf := tcpReadBufPool.Get(bufSize)
-	defer releaseBuf()
+	bp := tcpReadBufPool.Get(bufSize)
+	defer tcpReadBufPool.Put(bp)
+	buf := *bp
 	for {
 		n, err := tc.conn.Read(buf)
 		if n > 0 {

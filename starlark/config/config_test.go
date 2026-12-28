@@ -1639,3 +1639,76 @@ chain("c", input = srv)
 		t.Fatal("expected nil flow table after flows(enabled = False)")
 	}
 }
+
+func TestStrictOptionalBoolUnpackingAndPreValidatedTransformNames(t *testing.T) {
+	cases := []struct {
+		name    string
+		script  string
+		wantErr string
+	}{
+		{
+			name: "flows_enabled_string_rejected",
+			script: `
+flows(enabled = "false")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`,
+			wantErr: "must be a bool",
+		},
+		{
+			name: "udp_client_bidirectional_string_rejected",
+			script: `
+up = io.udp_client("up", remote = "127.0.0.1:9001", bidirectional = "false")
+`,
+			wantErr: "must be a bool",
+		},
+		{
+			name: "filter_trace_string_rejected",
+			script: `
+f = transform.filter("f", trace = "false")
+`,
+			wantErr: "must be a bool",
+		},
+		{
+			name: "inspect_tag_flow_string_rejected",
+			script: `
+i = transform.inspect("i", tag_flow = "false")
+`,
+			wantErr: "must be a bool",
+		},
+		{
+			name: "duplicate_transform_rejected_before_compile",
+			script: `
+t1 = transform.echo("dup")
+t2 = transform.starlark("dup", code = "this is not valid python %%%")
+`,
+			wantErr: `transform "dup" is already defined`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := config.Validate(tc.name+".star", tc.script, config.LoadConfig{})
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %q; want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+
+	// flows(enabled = None) keeps default enabled = True.
+	noneScript := `
+flows(enabled = None)
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	res, err := config.Load("flows_none.star", noneScript, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load(flows_none): %v", err)
+	}
+	defer func() { _ = res.Close() }()
+	if res.Flows == nil {
+		t.Fatal("expected flows(enabled = None) to preserve default enabled = True")
+	}
+}

@@ -178,9 +178,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		for range n {
 			conn, err := net.ListenUDP(network, nil)
 			if err != nil {
-				for _, prev := range conns {
-					_ = prev.Close()
-				}
+				_ = closeUDPConns(conns)
 				return nil, fmt.Errorf("open udp client socket: %w", err)
 			}
 			conns = append(conns, conn)
@@ -276,11 +274,7 @@ func (c *Client) ReplyInput() engine.Input {
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		for _, conn := range c.conns {
-			if err := conn.Close(); err != nil && closeErr == nil {
-				closeErr = err
-			}
-		}
+		closeErr = closeUDPConns(c.conns)
 		if err := c.sessions.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
@@ -315,8 +309,9 @@ func isTransientReadErr(err error) bool {
 var udpReadBufPool = session.NewBufferPool(defaultReadBufferSize)
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*udpConn]) {
-	buf, releaseBuf := udpReadBufPool.Get(c.readBuf)
-	defer releaseBuf()
+	bp := udpReadBufPool.Get(c.readBuf)
+	defer udpReadBufPool.Put(bp)
+	buf := *bp
 	for {
 		n, remoteAddr, err := sess.Value.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {

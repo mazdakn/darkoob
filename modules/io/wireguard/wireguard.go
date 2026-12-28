@@ -102,11 +102,11 @@ func (c Config) validateSettings() error {
 			return fmt.Errorf("wireguard uapi interface: %w", err)
 		}
 	}
-	if c.OutboundBufferSize < 0 {
-		return fmt.Errorf("wireguard outbound_buffer_size must be positive, got %d", c.OutboundBufferSize)
+	if err := netutil.ValidateOptionalRange("wireguard", "outbound_buffer_size", c.OutboundBufferSize, 1, netutil.MaxQueueBufferSize); err != nil {
+		return err
 	}
-	if c.ReplyBufferSize < 0 {
-		return fmt.Errorf("wireguard reply_buffer_size must be positive, got %d", c.ReplyBufferSize)
+	if err := netutil.ValidateOptionalRange("wireguard", "reply_buffer_size", c.ReplyBufferSize, 1, netutil.MaxQueueBufferSize); err != nil {
+		return err
 	}
 	return nil
 }
@@ -213,9 +213,11 @@ func New(cfg Config) (*Tunnel, error) {
 	}
 
 	boundPort := cfg.ListenPort
-	if status, err := dev.IpcGet(); err == nil {
-		if p, ok := parseListenPort(status); ok {
-			boundPort = p
+	if boundPort == 0 {
+		if status, err := dev.IpcGet(); err == nil {
+			if p, ok := parseListenPort(status); ok {
+				boundPort = p
+			}
 		}
 	}
 

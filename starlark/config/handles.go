@@ -52,14 +52,7 @@ func (e *endpointHandle) Hash() (uint32, error) {
 func (e *endpointHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
 	other := y.(*endpointHandle)
 	eq := e.kind == other.kind && e.module == other.module && e.reply == other.reply
-	switch op {
-	case syntax.EQL:
-		return eq, nil
-	case syntax.NEQ:
-		return !eq, nil
-	default:
-		return false, fmt.Errorf("endpoint does not support %s", op)
-	}
+	return compareEq(op, eq, "endpoint")
 }
 
 func (e *endpointHandle) Attr(name string) (starlark.Value, error) {
@@ -104,14 +97,17 @@ func (t *transformHandle) Hash() (uint32, error) { return hashString("transform:
 
 func (t *transformHandle) CompareSameType(op syntax.Token, y starlark.Value, _ int) (bool, error) {
 	other := y.(*transformHandle)
-	eq := t.tx.Name() == other.tx.Name()
+	return compareEq(op, t.tx.Name() == other.tx.Name(), "transform")
+}
+
+func compareEq(op syntax.Token, eq bool, typ string) (bool, error) {
 	switch op {
 	case syntax.EQL:
 		return eq, nil
 	case syntax.NEQ:
 		return !eq, nil
 	default:
-		return false, fmt.Errorf("transform does not support %s", op)
+		return false, fmt.Errorf("%s does not support %s", typ, op)
 	}
 }
 
@@ -326,25 +322,25 @@ func optNonEmptyString(dst *string, name string) starlark.Unpacker {
 	})
 }
 
+func unpackBool(v starlark.Value) (bool, error) {
+	b, ok := v.(starlark.Bool)
+	if !ok {
+		return false, fmt.Errorf("must be a bool, got %s", v.Type())
+	}
+	return bool(b), nil
+}
+
 func optBool(dst *bool) starlark.Unpacker {
-	return optUnpacker(func(v starlark.Value) error {
-		b, ok := v.(starlark.Bool)
-		if !ok {
-			return fmt.Errorf("must be a bool, got %s", v.Type())
-		}
-		*dst = bool(b)
-		return nil
-	})
+	return optParse(dst, unpackBool)
 }
 
 func optBoolPtr(dst **bool) starlark.Unpacker {
 	return optUnpacker(func(v starlark.Value) error {
-		b, ok := v.(starlark.Bool)
-		if !ok {
-			return fmt.Errorf("must be a bool, got %s", v.Type())
+		b, err := unpackBool(v)
+		if err != nil {
+			return err
 		}
-		val := bool(b)
-		*dst = &val
+		*dst = &b
 		return nil
 	})
 }

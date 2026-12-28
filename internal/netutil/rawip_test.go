@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"net/netip"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -354,6 +356,31 @@ func TestValidateHostPort(t *testing.T) {
 			t.Errorf("ValidateHostPort(%q, %v, %v) err = %v; wantErr=%v",
 				tc.addr, tc.allowEmptyHost, tc.allowZeroPort, err, tc.wantErr)
 		}
+	}
+}
+
+func TestValidateOptionalRangeAndIsReadTimeout(t *testing.T) {
+	if err := netutil.ValidateOptionalRange("udp", "workers", 0, 1, 1024); err != nil {
+		t.Fatalf("zero value should be allowed: %v", err)
+	}
+	if err := netutil.ValidateOptionalRange("udp", "workers", 4, 1, 1024); err != nil {
+		t.Fatalf("in-range value should be allowed: %v", err)
+	}
+	if err := netutil.ValidateOptionalRange("udp", "workers", -1, 1, 1024); err == nil {
+		t.Fatal("negative value should fail")
+	}
+	if err := netutil.ValidateOptionalRange("udp", "workers", 1025, 1, 1024); err == nil {
+		t.Fatal("above-max value should fail")
+	}
+	if err := netutil.ValidateOptionalRange("", "count", -1, 1, 0); err == nil {
+		t.Fatal("negative value with unbounded max should fail")
+	}
+
+	if !netutil.IsReadTimeout(os.ErrDeadlineExceeded) {
+		t.Fatal("IsReadTimeout(os.ErrDeadlineExceeded) = false; want true")
+	}
+	if netutil.IsReadTimeout(io.EOF) {
+		t.Fatal("IsReadTimeout(io.EOF) = true; want false")
 	}
 }
 
