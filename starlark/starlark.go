@@ -95,15 +95,54 @@ func UnpackProto(name string, v starlark.Value) (proto.Proto, error) {
 // string, []any, map[string]any). Cyclic containers, excessive nesting depth,
 // and oversized container expansions return an error.
 func ToGo(v starlark.Value) (any, error) {
-	st := toGoState{
-		active: make(map[any]struct{}),
+	if v == nil {
+		return nil, fmt.Errorf("nil starlark value")
 	}
+	if val, ok, err := scalarToGo(v); ok || err != nil {
+		return val, err
+	}
+	var st toGoState
 	return st.convert(v, 0)
+}
+
+func scalarToGo(v starlark.Value) (any, bool, error) {
+	switch x := v.(type) {
+	case starlark.NoneType:
+		return nil, true, nil
+	case starlark.Bool:
+		return bool(x), true, nil
+	case starlark.Int:
+		i, ok := x.Int64()
+		if !ok || i < math.MinInt || i > math.MaxInt {
+			return nil, true, fmt.Errorf("integer %s out of int range", x.String())
+		}
+		return int(i), true, nil
+	case starlark.Float:
+		return float64(x), true, nil
+	case starlark.String:
+		return string(x), true, nil
+	default:
+		return nil, false, nil
+	}
 }
 
 type toGoState struct {
 	active map[any]struct{}
 	nodes  int
+}
+
+func (s *toGoState) checkContainerSize(n int) error {
+	if n > maxToGoNodes-s.nodes {
+		return fmt.Errorf("starlark value exceeds maximum conversion size (%d nodes)", maxToGoNodes)
+	}
+	return nil
+}
+
+func (s *toGoState) markActive(container any) {
+	if s.active == nil {
+		s.active = make(map[any]struct{})
+	}
+	s.active[container] = struct{}{}
 }
 
 func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
@@ -118,26 +157,19 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 		return nil, fmt.Errorf("starlark value exceeds maximum conversion size (%d nodes)", maxToGoNodes)
 	}
 
+	if val, ok, err := scalarToGo(v); ok || err != nil {
+		return val, err
+	}
+
 	switch x := v.(type) {
-	case starlark.NoneType:
-		return nil, nil
-	case starlark.Bool:
-		return bool(x), nil
-	case starlark.Int:
-		i, ok := x.Int64()
-		if !ok || i < math.MinInt || i > math.MaxInt {
-			return nil, fmt.Errorf("integer %s out of int range", x.String())
-		}
-		return int(i), nil
-	case starlark.Float:
-		return float64(x), nil
-	case starlark.String:
-		return string(x), nil
 	case *starlark.List:
 		if _, seen := s.active[x]; seen {
 			return nil, fmt.Errorf("cyclic starlark list")
 		}
-		s.active[x] = struct{}{}
+		if err := s.checkContainerSize(x.Len()); err != nil {
+			return nil, err
+		}
+		s.markActive(x)
 		defer delete(s.active, x)
 
 		out := make([]any, x.Len())
@@ -150,6 +182,9 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 		}
 		return out, nil
 	case starlark.Tuple:
+		if err := s.checkContainerSize(len(x)); err != nil {
+			return nil, err
+		}
 		out := make([]any, len(x))
 		for i, item := range x {
 			elem, err := s.convert(item, depth+1)
@@ -163,7 +198,10 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 		if _, seen := s.active[x]; seen {
 			return nil, fmt.Errorf("cyclic starlark dict")
 		}
-		s.active[x] = struct{}{}
+		if err := s.checkContainerSize(x.Len()); err != nil {
+			return nil, err
+		}
+		s.markActive(x)
 		defer delete(s.active, x)
 
 		out := make(map[string]any, x.Len())

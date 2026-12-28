@@ -198,3 +198,20 @@ func TestFromGo(t *testing.T) {
 		})
 	}
 }
+
+func TestToGoScalarFastPathAndPreallocationGuard(t *testing.T) {
+	// Scalar ToGo must not allocate a cycle-tracking map.
+	if allocs := testing.AllocsPerRun(50, func() {
+		_, _ = dkstar.ToGo(starlark.True)
+		_, _ = dkstar.ToGo(starlark.None)
+		_, _ = dkstar.ToGo(starlark.MakeInt(42))
+	}); allocs != 0 {
+		t.Fatalf("scalar ToGo allocs = %v; want 0", allocs)
+	}
+
+	// Oversized list must fail before preallocating the output []any slice.
+	big := starlark.NewList(make([]starlark.Value, 100_005))
+	if _, err := dkstar.ToGo(big); err == nil || !strings.Contains(err.Error(), "maximum conversion size") {
+		t.Fatalf("ToGo(oversized list) err = %v; want maximum conversion size error", err)
+	}
+}
