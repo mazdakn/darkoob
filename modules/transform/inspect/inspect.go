@@ -347,6 +347,33 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 	return sni, alpn, true
 }
 
+func lowercaseASCII(b []byte) string {
+	hasUpper := false
+	for _, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return string(b)
+	}
+	var stack [256]byte
+	var dst []byte
+	if len(b) <= len(stack) {
+		dst = stack[:len(b)]
+	} else {
+		dst = make([]byte, len(b))
+	}
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return string(dst)
+}
+
 func parseSNIExtension(ext []byte) string {
 	listLen, ok := readUint16(&ext)
 	if !ok {
@@ -360,7 +387,7 @@ func parseSNIExtension(ext []byte) string {
 			return ""
 		}
 		if nameType == 0 && len(name) > 0 {
-			return strings.ToLower(string(name))
+			return lowercaseASCII(name)
 		}
 	}
 	return ""
@@ -436,7 +463,7 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 			break
 		}
 		if len(line) >= 5 && bytes.EqualFold(line[:5], []byte("host:")) {
-			h := strings.ToLower(string(bytes.TrimSpace(line[5:])))
+			h := lowercaseASCII(bytes.TrimSpace(line[5:]))
 			if seenHost && h != host {
 				return "", "", "", false
 			}
