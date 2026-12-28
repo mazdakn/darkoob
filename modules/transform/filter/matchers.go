@@ -61,41 +61,59 @@ func (s flagSet[T]) match(flags T) bool {
 	return false
 }
 
-// valueSet is an immutable map-backed set for comparable matcher values.
-type valueSet[T comparable] map[T]struct{}
+const smallValueSetMax = 8
 
-func newValueSet[T comparable](vals []T) valueSet[T] {
+// valueSet is an immutable set for comparable matcher values using a compact
+// slice for small sets (<= 8 elements) and a hash map for larger sets.
+type valueSet[T comparable] struct {
+	small []T
+	set   map[T]struct{}
+}
+
+func newValueSet[T comparable](vals []T) *valueSet[T] {
 	if len(vals) == 0 {
 		return nil
 	}
-	s := make(valueSet[T], len(vals))
+	if len(vals) <= smallValueSetMax {
+		small := make([]T, 0, len(vals))
+		for _, v := range vals {
+			if !slices.Contains(small, v) {
+				small = append(small, v)
+			}
+		}
+		return &valueSet[T]{small: small}
+	}
+	s := make(map[T]struct{}, len(vals))
 	for _, v := range vals {
 		s[v] = struct{}{}
 	}
-	return s
+	return &valueSet[T]{set: s}
 }
 
-func parseValueSet[In any, K comparable](vals []In, parse func(In) (K, error)) (valueSet[K], error) {
+func parseValueSet[In any, K comparable](vals []In, parse func(In) (K, error)) (*valueSet[K], error) {
 	if len(vals) == 0 {
 		return nil, nil
 	}
-	s := make(valueSet[K], len(vals))
-	for _, raw := range vals {
+	parsed := make([]K, len(vals))
+	for i, raw := range vals {
 		k, err := parse(raw)
 		if err != nil {
 			return nil, err
 		}
-		s[k] = struct{}{}
+		parsed[i] = k
 	}
-	return s, nil
+	return newValueSet(parsed), nil
 }
 
-func (s valueSet[T]) match(v T) bool {
-	_, ok := s[v]
-	return ok
+func (s *valueSet[T]) match(v T) bool {
+	if s.set != nil {
+		_, ok := s.set[v]
+		return ok
+	}
+	return slices.Contains(s.small, v)
 }
 
-func newIfaceSet(ifaces []string) (valueSet[string], error) {
+func newIfaceSet(ifaces []string) (*valueSet[string], error) {
 	return parseValueSet(ifaces, func(name string) (string, error) {
 		return name, netutil.ValidateIfaceName(name)
 	})
@@ -261,7 +279,7 @@ func (s *ipSet) match(ip netip.Addr) bool {
 // ipPortSet is an immutable set of exact ip:port endpoints.
 type ipPortSet valueSet[netip.AddrPort]
 
-func newIPPortSet(entries []string) (ipPortSet, error) {
+func newIPPortSet(entries []string) (*ipPortSet, error) {
 	s, err := parseValueSet(entries, func(raw string) (netip.AddrPort, error) {
 		ap, err := netip.ParseAddrPort(raw)
 		if err != nil {
@@ -269,14 +287,14 @@ func newIPPortSet(entries []string) (ipPortSet, error) {
 		}
 		return netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()), nil
 	})
-	return ipPortSet(s), err
+	return (*ipPortSet)(s), err
 }
 
-func (s ipPortSet) match(ap netip.AddrPort) bool {
+func (s *ipPortSet) match(ap netip.AddrPort) bool {
 	if !ap.IsValid() {
 		return false
 	}
-	return valueSet[netip.AddrPort](s).match(netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()))
+	return (*valueSet[netip.AddrPort])(s).match(netip.AddrPortFrom(normalizeAddr(ap.Addr()), ap.Port()))
 }
 
 type metaEntry struct {
