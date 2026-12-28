@@ -161,12 +161,13 @@ func (c *Capture) Run(ctx context.Context, emit engine.EmitFunc) error {
 		Logger:        c.logger,
 		ResetDeadline: c.src.ResetDeadline,
 		Wake:          c.src.Wake,
-		Read: func(buf []byte) (int, uint32, string, error) {
+		Read: func(buf []byte) (int, uint32, string, time.Time, error) {
 			capLen, origLen, ifIndex, err := c.src.readPacket(buf)
 			if err != nil || capLen <= 0 {
-				return capLen, origLen, "", err
+				return capLen, origLen, "", time.Time{}, err
 			}
-			return capLen, origLen, c.resolveIface(ifIndex), nil
+			now := time.Now()
+			return capLen, origLen, c.resolveIfaceAt(ifIndex, now), now, nil
 		},
 	})
 }
@@ -181,13 +182,16 @@ func (c *Capture) Close() error {
 }
 
 func (c *Capture) resolveIface(ifIndex int) string {
+	return c.resolveIfaceAt(ifIndex, time.Now())
+}
+
+func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 	if c.iface != defaultInterface {
 		return c.iface
 	}
 	if ifIndex <= 0 {
 		return ""
 	}
-	now := time.Now()
 	c.ifaceCacheMu.Lock()
 	if entry, ok := c.ifaceCache[ifIndex]; ok && now.Before(entry.expiresAt) {
 		c.ifaceCacheMu.Unlock()

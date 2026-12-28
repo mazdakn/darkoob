@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/internal/netutil"
@@ -180,9 +181,9 @@ func (d *Device) Run(ctx context.Context, emit engine.EmitFunc) error {
 		Logger:        d.logger,
 		ResetDeadline: d.dev.ResetDeadline,
 		Wake:          d.dev.Wake,
-		Read: func(buf []byte) (int, uint32, string, error) {
+		Read: func(buf []byte) (int, uint32, string, time.Time, error) {
 			n, err := d.dev.readPacket(buf)
-			return n, uint32(max(n, 0)), d.iface, err
+			return n, uint32(max(n, 0)), d.iface, time.Time{}, err
 		},
 	})
 }

@@ -30,7 +30,7 @@ type RawIPLoopConfig struct {
 	Logger        *slog.Logger
 	ResetDeadline func()
 	Wake          func()
-	Read          func(buf []byte) (capLen int, origLen uint32, iface string, err error)
+	Read          func(buf []byte) (capLen int, origLen uint32, iface string, ts time.Time, err error)
 }
 
 // RunRawIPLoop runs the standard raw IPv4/IPv6 read-decode-emit loop until
@@ -55,7 +55,7 @@ func RunRawIPLoop(ctx context.Context, emit engine.EmitFunc, cfg RawIPLoopConfig
 			return nil
 		}
 
-		capLen, origLen, iface, err := cfg.Read(buf)
+		capLen, origLen, iface, ts, err := cfg.Read(buf)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
 				return nil
@@ -71,8 +71,11 @@ func RunRawIPLoop(ctx context.Context, emit engine.EmitFunc, cfg RawIPLoopConfig
 		if capLen <= 0 {
 			continue
 		}
+		if ts.IsZero() {
+			ts = time.Now()
+		}
 
-		pkt, ok := DecodeRawIP(buf[:capLen], origLen, iface, time.Now())
+		pkt, ok := DecodeRawIP(buf[:capLen], origLen, iface, ts)
 		if !ok {
 			continue
 		}
