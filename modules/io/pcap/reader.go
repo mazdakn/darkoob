@@ -120,7 +120,7 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 		}
 	}()
 
-	br := bufio.NewReader(src)
+	br := bufio.NewReaderSize(src, defaultWriteBuf)
 	var hdr [globalHeaderSize]byte
 	if _, err := io.ReadFull(br, hdr[:]); err != nil {
 		return nil, fmt.Errorf("pcap reader %q: read global header: %w", cfg.Name, err)
