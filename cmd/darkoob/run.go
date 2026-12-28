@@ -39,7 +39,13 @@ func newRunCmd(logLevel *string) *cobra.Command {
 			}
 			reloadCh, stopReload := notifyReload()
 			defer stopReload()
-			return runConfigFileWithReload(cmd.Context(), path, loadCfg, reloadCh, nil)
+			var readVars func() (map[string]string, error)
+			if len(cfg.varFiles) > 0 {
+				readVars = func() (map[string]string, error) {
+					return loadVars(cfg.varFiles, cfg.vars)
+				}
+			}
+			return runConfigFileWithReload(cmd.Context(), path, loadCfg, readVars, reloadCh, nil)
 		},
 	}
 
@@ -166,6 +172,7 @@ func runConfigFileWithReload(
 	ctx context.Context,
 	configPath string,
 	loadCfg config.LoadConfig,
+	readVars func() (map[string]string, error),
 	reloadCh <-chan os.Signal,
 	onStart func(res *config.Result, metricsAddr string),
 ) error {
@@ -180,7 +187,7 @@ func runConfigFileWithReload(
 
 	for {
 		logger := res.Logger
-		nextSnap, reload, runErr := runLoadedPipeline(ctx, configPath, loadCfg, res, adminSrv, reloadCh, onStart)
+		nextSnap, reload, runErr := runLoadedPipeline(ctx, configPath, loadCfg, readVars, res, adminSrv, reloadCh, onStart)
 		if !reload || ctx.Err() != nil {
 			return runErr
 		}
@@ -205,6 +212,7 @@ func runLoadedPipeline(
 	ctx context.Context,
 	configPath string,
 	loadCfg config.LoadConfig,
+	readVars func() (map[string]string, error),
 	res *config.Result,
 	adminSrv *admin.Server,
 	reloadCh <-chan os.Signal,
@@ -251,7 +259,16 @@ func runLoadedPipeline(
 		case runErr := <-doneCh:
 			return config.ScriptSnapshot{}, false, runErr
 		case <-reloadCh:
-			snap, err := config.ReadFile(configPath, loadCfg)
+			nextCfg := loadCfg
+			if readVars != nil {
+				vars, err := readVars()
+				if err != nil {
+					res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
+					continue
+				}
+				nextCfg.Vars = vars
+			}
+			snap, err := config.ReadFile(configPath, nextCfg)
 			if err != nil {
 				res.Logger.Error("reload failed; keeping active pipeline", "config", configPath, "err", err)
 				continue

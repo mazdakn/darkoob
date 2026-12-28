@@ -327,7 +327,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 		errCh <- runConfigFileWithReload(ctx, cfgPath, config.LoadConfig{
 			MetricsAddr: "127.0.0.1:0",
 			LogLevel:    "error",
-		}, reloadCh, func(res *config.Result, metricsAddr string) {
+		}, nil, reloadCh, func(res *config.Result, metricsAddr string) {
 			srv := res.IO["edge"].(*udp.Server)
 			started <- startInfo{udpAddr: srv.Addr().String(), metricsAddr: metricsAddr}
 		})
@@ -450,7 +450,7 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 	go func() {
 		errCh <- runConfigFileWithReload(ctx, cfgPath, config.LoadConfig{
 			LogLevel: "error",
-		}, reloadCh, func(res *config.Result, _ string) {
+		}, nil, reloadCh, func(res *config.Result, _ string) {
 			started <- res.IO["edge"].(*udp.Server).Addr().String()
 		})
 	}()
@@ -572,5 +572,83 @@ chain("main", input = srv, transforms = [tx], output = srv.reply)
 	}
 	if _, err := loadVars([]string{dir}, nil); err == nil {
 		t.Fatal("expected error for directory --var-file")
+	}
+}
+
+func TestRunConfigReloadReReadsVarFiles(t *testing.T) {
+	dir := t.TempDir()
+	vf := filepath.Join(dir, "secrets.vars")
+	cfgPath := filepath.Join(dir, "pipeline.star")
+
+	if err := os.WriteFile(vf, []byte("prefix=v1:\n"), 0o600); err != nil {
+		t.Fatalf("write var file: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+tx  = transform.echo("ec", prefix = var("prefix"))
+chain("main", input = srv, transforms = [tx], output = srv.reply)
+`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	initVars, err := loadVars([]string{vf}, nil)
+	if err != nil {
+		t.Fatalf("loadVars: %v", err)
+	}
+	started := make(chan string, 4)
+	reloadCh := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runConfigFileWithReload(
+			ctx,
+			cfgPath,
+			config.LoadConfig{Vars: initVars, LogLevel: "error"},
+			func() (map[string]string, error) { return loadVars([]string{vf}, nil) },
+			reloadCh,
+			func(res *config.Result, _ string) {
+				started <- res.IO["edge"].(*udp.Server).Addr().String()
+			},
+		)
+	}()
+
+	probe := func(addr, msg string) string {
+		t.Helper()
+		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("ListenUDP: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		dst, _ := net.ResolveUDPAddr("udp", addr)
+		_, _ = c.WriteToUDP([]byte(msg), dst)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 128)
+		n, _, err := c.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("read echo: %v", err)
+		}
+		return string(buf[:n])
+	}
+
+	addr1 := <-started
+	if got := probe(addr1, "hi"); got != "v1:hi" {
+		t.Fatalf("v1 reply = %q; want v1:hi", got)
+	}
+
+	if err := os.WriteFile(vf, []byte("prefix=rotated:\n"), 0o600); err != nil {
+		t.Fatalf("rotate var file: %v", err)
+	}
+	reloadCh <- os.Interrupt
+
+	addr2 := <-started
+	if got := probe(addr2, "hi"); got != "rotated:hi" {
+		t.Fatalf("rotated reply = %q; want rotated:hi", got)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("runConfigFileWithReload: %v", err)
 	}
 }
