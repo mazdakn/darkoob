@@ -52,6 +52,7 @@ type replyItem struct {
 
 type serverConn struct {
 	*tcpConn
+	replyMu sync.Mutex
 	replyCh chan replyItem
 }
 
@@ -103,6 +104,9 @@ type Server struct {
 	logger      *slog.Logger
 
 	conns        *session.Table[*serverConn]
+	writeMu      sync.RWMutex
+	writeStopped bool
+	writeWG      sync.WaitGroup
 	rejectLog    util.LogThrottle
 	acceptErrLog util.LogThrottle
 	onceCls      sync.Once
@@ -207,11 +211,19 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 	)
 	defer stopWake()
 
+	s.writeMu.Lock()
+	s.writeStopped = false
+	s.writeMu.Unlock()
+
 	var connWG sync.WaitGroup
 	defer func() {
 		cancelRun()
 		s.conns.CloseAll()
 		connWG.Wait()
+		s.writeMu.Lock()
+		s.writeStopped = true
+		s.writeMu.Unlock()
+		s.writeWG.Wait()
 	}()
 
 	var backoff time.Duration
@@ -256,7 +268,6 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
 		sc := &serverConn{
 			tcpConn: &tcpConn{conn: conn},
-			replyCh: make(chan replyItem, defaultReplyQueueSize),
 		}
 		sess, err := s.conns.Add(remoteAP, s.localAddr, sc)
 		if err != nil {
@@ -272,9 +283,6 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 
 		connWG.Go(func() {
 			s.readConnLoop(runCtx, sess, emit)
-		})
-		connWG.Go(func() {
-			s.writeConnLoop(sess)
 		})
 	}
 }
@@ -373,13 +381,13 @@ func (s *Server) readConnLoop(ctx context.Context, sess *session.Session[*server
 	}
 }
 
-func (s *Server) writeConnLoop(sess *session.Session[*serverConn]) {
+func (s *Server) writeConnLoop(sess *session.Session[*serverConn], replyCh <-chan replyItem) {
 	sc := sess.Value
 	for {
 		select {
 		case <-sess.Closed():
 			return
-		case item := <-sc.replyCh:
+		case item := <-replyCh:
 			if item.eof {
 				bothClosed, err := sc.closeWrite()
 				if bothClosed || err != nil {
@@ -511,6 +519,37 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 	return nil
 }
 
+func (s *Server) ensureReplyCh(sess *session.Session[*serverConn]) (chan replyItem, error) {
+	sc := sess.Value
+	sc.replyMu.Lock()
+	if sc.replyCh != nil {
+		ch := sc.replyCh
+		sc.replyMu.Unlock()
+		return ch, nil
+	}
+	s.writeMu.RLock()
+	if s.writeStopped {
+		s.writeMu.RUnlock()
+		sc.replyMu.Unlock()
+		return nil, fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
+	}
+	select {
+	case <-sess.Closed():
+		s.writeMu.RUnlock()
+		sc.replyMu.Unlock()
+		return nil, fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
+	default:
+	}
+	ch := make(chan replyItem, defaultReplyQueueSize)
+	sc.replyCh = ch
+	s.writeWG.Go(func() {
+		s.writeConnLoop(sess, ch)
+	})
+	s.writeMu.RUnlock()
+	sc.replyMu.Unlock()
+	return ch, nil
+}
+
 func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], item replyItem) error {
 	if sess.Value.writeClosed() {
 		return fmt.Errorf("tcp server %q reply: write half closed for %s", s.name, sess.Key)
@@ -520,10 +559,14 @@ func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*server
 		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
 	default:
 	}
+	replyCh, err := s.ensureReplyCh(sess)
+	if err != nil {
+		return err
+	}
 	select {
 	case <-sess.Closed():
 		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
-	case sess.Value.replyCh <- item:
+	case replyCh <- item:
 		return nil
 	default:
 	}
@@ -540,7 +583,7 @@ func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*server
 		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
 	case <-ctxDone:
 		return ctx.Err()
-	case sess.Value.replyCh <- item:
+	case replyCh <- item:
 		return nil
 	case <-timer.C:
 		s.conns.Remove(sess)
