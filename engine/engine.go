@@ -115,10 +115,21 @@ func (e *Engine) AddChain(c *Chain) error {
 		return fmt.Errorf("chain %q already exists", c.name)
 	}
 	e.chains[c.name] = c
+	e.invalidateGraphLocked()
+	return nil
+}
+
+func (e *Engine) invalidateGraphLocked() {
 	e.graph = nil
 	e.graphErr = nil
 	e.modulesClosed = false
-	return nil
+}
+
+func (e *Engine) fanInBufSize(ch *Chain) int {
+	if ch.bufSize > 0 {
+		return ch.bufSize
+	}
+	return e.defaultBufSize
 }
 
 // Bind connects one or more Inputs to a registered Chain. A single Input runs
@@ -157,33 +168,22 @@ func (e *Engine) Bind(chainName string, inputs ...Input) error {
 		if e.bindings[i].chainName == chainName {
 			e.bindings[i].inputs = append(e.bindings[i].inputs, inputs...)
 			if e.bindings[i].bufSize <= 0 {
-				bufSize := ch.bufSize
-				if bufSize <= 0 {
-					bufSize = e.defaultBufSize
-				}
-				e.bindings[i].bufSize = bufSize
+				e.bindings[i].bufSize = e.fanInBufSize(ch)
 			}
-			e.graph = nil
-			e.graphErr = nil
-			e.modulesClosed = false
+			e.invalidateGraphLocked()
 			return nil
 		}
 	}
 	bufSize := 0
 	if len(inputs) > 1 || ch.fanIn {
-		bufSize = ch.bufSize
-		if bufSize <= 0 {
-			bufSize = e.defaultBufSize
-		}
+		bufSize = e.fanInBufSize(ch)
 	}
 	e.bindings = append(e.bindings, inputBinding{
 		inputs:    slices.Clone(inputs),
 		chainName: chainName,
 		bufSize:   bufSize,
 	})
-	e.graph = nil
-	e.graphErr = nil
-	e.modulesClosed = false
+	e.invalidateGraphLocked()
 	return nil
 }
 

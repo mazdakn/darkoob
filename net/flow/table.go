@@ -227,7 +227,7 @@ type Table struct {
 
 	nextID          atomic.Uint64
 	active          atomic.Int64
-	inFlight        atomic.Int64
+	reserved        atomic.Int64 // active + in-flight capacity slots when MaxFlows > 0
 	created         atomic.Uint64
 	expired         atomic.Uint64
 	denied          atomic.Uint64
@@ -387,31 +387,35 @@ func (t *Table) tryInlineEvict(ctx context.Context, now time.Time) bool {
 	return t.ReapExpired(ctx, now) > 0
 }
 
-func (t *Table) tryReserveFlow() error {
+func (t *Table) tryReserveSlot() bool {
 	if t.cfg.MaxFlows <= 0 {
-		t.active.Add(1)
-		return nil
+		return true
 	}
 	maxF := int64(t.cfg.MaxFlows)
 	for {
-		cur := t.active.Load()
+		cur := t.reserved.Load()
 		if cur >= maxF {
-			t.rejected.Add(1)
-			return t.maxFlowsErr
+			return false
 		}
-		if t.active.CompareAndSwap(cur, cur+1) {
-			return nil
+		if t.reserved.CompareAndSwap(cur, cur+1) {
+			return true
 		}
 	}
 }
 
-func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes int, now time.Time, initialMeta map[string]any, onInserted func()) (*Flow, Direction, bool, error) {
+func (t *Table) releaseSlot() {
+	if t.cfg.MaxFlows > 0 {
+		t.reserved.Add(-1)
+	}
+}
+
+func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes int, now time.Time, initialMeta map[string]any, preReserved bool, onInserted func(inserted bool)) (*Flow, Direction, bool, error) {
 	f := newFlow(t, id, norm, now, initialMeta)
 	f.recordPacket(DirForward, packetBytes, now)
 
-	existing, err := t.insertNewFlow(norm, f)
+	existing, err := t.insertNewFlow(norm, f, preReserved)
 	if onInserted != nil {
-		onInserted()
+		onInserted(existing == nil && err == nil)
 	}
 	if err != nil {
 		return nil, DirForward, false, err
@@ -423,33 +427,16 @@ func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes in
 	return f, DirForward, true, nil
 }
 
-func (t *Table) tryReserveInFlight() bool {
-	if t.cfg.MaxFlows <= 0 {
-		t.inFlight.Add(1)
-		return true
-	}
-	maxF := int64(t.cfg.MaxFlows)
-	for {
-		inf := t.inFlight.Load()
-		if t.active.Load()+inf >= maxF {
-			return false
-		}
-		if t.inFlight.CompareAndSwap(inf, inf+1) {
-			return true
-		}
-	}
-}
-
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
-		if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
+		if t.cfg.MaxFlows > 0 && t.reserved.Load() >= int64(t.cfg.MaxFlows) {
 			t.tryInlineEvict(ctx, now)
-			if t.active.Load() >= int64(t.cfg.MaxFlows) {
+			if t.reserved.Load() >= int64(t.cfg.MaxFlows) {
 				t.rejected.Add(1)
 				return nil, DirForward, false, t.maxFlowsErr
 			}
 		}
-		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
+		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, false, nil)
 	}
 
 	var ctxDone <-chan struct{}
@@ -484,7 +471,7 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 				return nil, DirForward, false, ctx.Err()
 			}
 		}
-		if !t.tryReserveInFlight() {
+		if !t.tryReserveSlot() {
 			cs.mu.Unlock()
 			if t.tryInlineEvict(ctx, now) {
 				continue
@@ -501,8 +488,11 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		break
 	}
 
-	// Always release waiting goroutines if hooks deny, error, or panic.
+	// Always release waiting goroutines and un-committed capacity slots if
+	// hooks deny, error, or panic.
+	slotCommitted := false
 	released := false
+	csLocked := false
 	release := func() {
 		if released {
 			return
@@ -512,7 +502,9 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 			cs.creating = make(map[Tuple]*pendingFlow)
 			cs.peak = 0
 		}
-		t.inFlight.Add(-1)
+		if !slotCommitted {
+			t.releaseSlot()
+		}
 		released = true
 		close(pending.done)
 	}
@@ -520,7 +512,9 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		if released {
 			return
 		}
-		cs.mu.Lock()
+		if !csLocked {
+			cs.mu.Lock()
+		}
 		release()
 		cs.mu.Unlock()
 	}()
@@ -536,13 +530,16 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	}
 
 	cs.mu.Lock()
-	return t.admitFlow(ctx, id, norm, packetBytes, now, initialMeta, func() {
+	csLocked = true
+	return t.admitFlow(ctx, id, norm, packetBytes, now, initialMeta, true, func(inserted bool) {
+		slotCommitted = inserted
 		release()
+		csLocked = false
 		cs.mu.Unlock()
 	})
 }
 
-func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
+func (t *Table) insertNewFlow(norm Tuple, f *Flow, preReserved bool) (*tupleEntry, error) {
 	idx1 := t.tupleShard(norm)
 	reply := norm.reverseNormalized()
 	hasReply := reply != norm
@@ -569,8 +566,9 @@ func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
 	if existing, exists := t.shards[idx1].entries[norm]; exists && existing.flow.State() != StateClosed {
 		return &existing, nil
 	}
-	if err := t.tryReserveFlow(); err != nil {
-		return nil, err
+	if !preReserved && !t.tryReserveSlot() {
+		t.rejected.Add(1)
+		return nil, t.maxFlowsErr
 	}
 
 	t.shards[idx1].setEntry(norm, tupleEntry{flow: f, dir: DirForward})
@@ -579,6 +577,7 @@ func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
 			t.shards[idx2].setEntry(reply, tupleEntry{flow: f, dir: DirReverse})
 		}
 	}
+	t.active.Add(1)
 	t.created.Add(1)
 	return nil, nil
 }
@@ -837,6 +836,7 @@ func (t *Table) claimFlowClose(f *Flow, now time.Time, checkIdle bool) (State, b
 		}
 		if f.state.CompareAndSwap(uint32(cur), uint32(StateClosed)) {
 			t.active.Add(-1)
+			t.releaseSlot()
 			t.expired.Add(1)
 			return cur, true
 		}

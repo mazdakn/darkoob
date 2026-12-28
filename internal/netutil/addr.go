@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -34,6 +35,127 @@ func (d *DeadlineFile) SetWriteDeadline(t time.Time) error { return d.File.SetWr
 func (d *DeadlineFile) Close() error {
 	d.Wake()
 	return d.File.Close()
+}
+
+const writeCancelPoll = 200 * time.Millisecond
+
+// DeadlineWriteTarget is an io.Writer whose blocking writes can be bounded by
+// SetWriteDeadline (such as *net.TCPConn or a TUN device wrapper).
+type DeadlineWriteTarget interface {
+	io.Writer
+	SetWriteDeadline(time.Time) error
+}
+
+// DeadlineWriter serializes writes and caches the active write deadline across
+// calls to avoid per-packet SetWriteDeadline timer churn while keeping
+// blocking writes responsive to context cancellation.
+type DeadlineWriter struct {
+	mu         sync.Mutex
+	deadlineAt time.Time
+	target     DeadlineWriteTarget
+}
+
+// Init attaches target to w. Must be called before concurrent use.
+func (w *DeadlineWriter) Init(target DeadlineWriteTarget) {
+	w.target = target
+}
+
+// Ready reports whether Init has attached a non-nil target.
+func (w *DeadlineWriter) Ready() bool {
+	return w.target != nil
+}
+
+// Lock acquires w's internal write mutex (e.g., to serialize half-close with
+// in-flight writes).
+func (w *DeadlineWriter) Lock() { w.mu.Lock() }
+
+// Unlock releases w's internal write mutex.
+func (w *DeadlineWriter) Unlock() { w.mu.Unlock() }
+
+// Write writes all of p to w's target in bounded deadline slices so blocking
+// writes wake periodically to observe ctx cancellation or timeout (when > 0).
+func (w *DeadlineWriter) Write(ctx context.Context, p []byte, timeout time.Duration) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if len(p) == 0 {
+		return nil
+	}
+
+	hasCtx := ctx != nil && ctx.Done() != nil
+	if timeout <= 0 && !hasCtx {
+		if !w.deadlineAt.IsZero() {
+			_ = w.target.SetWriteDeadline(time.Time{})
+			w.deadlineAt = time.Time{}
+		}
+		for len(p) > 0 {
+			n, err := w.target.Write(p)
+			p = p[n:]
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return io.ErrShortWrite
+			}
+		}
+		return nil
+	}
+
+	now := time.Now()
+	var totalDL time.Time
+	if timeout > 0 {
+		totalDL = now.Add(timeout)
+	}
+	if ctx != nil {
+		if ctxDL, ok := ctx.Deadline(); ok && (totalDL.IsZero() || ctxDL.Before(totalDL)) {
+			totalDL = ctxDL
+		}
+	}
+
+	step := writeCancelPoll
+	if timeout > 0 && (!hasCtx || timeout < step) {
+		step = timeout
+	}
+
+	for len(p) > 0 {
+		dl := now.Add(step)
+		if !totalDL.IsZero() && dl.After(totalDL) {
+			dl = totalDL
+		}
+		if w.deadlineAt.IsZero() || w.deadlineAt.After(dl) || w.deadlineAt.Sub(now) < step/2 {
+			_ = w.target.SetWriteDeadline(dl)
+			w.deadlineAt = dl
+		}
+
+		n, err := w.target.Write(p)
+		p = p[n:]
+		if err == nil {
+			if len(p) == 0 {
+				return nil
+			}
+			if n == 0 {
+				return io.ErrShortWrite
+			}
+			continue
+		}
+		if IsReadTimeout(err) {
+			w.deadlineAt = time.Time{}
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			now = time.Now()
+			if totalDL.IsZero() || now.Before(totalDL) {
+				continue
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // WakeOnCancel clears any prior read deadline via reset, then schedules wake to

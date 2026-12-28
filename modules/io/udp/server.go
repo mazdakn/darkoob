@@ -19,7 +19,6 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/mazdakn/darkoob/engine"
@@ -216,7 +215,7 @@ func (s *Server) readLoop(ctx context.Context, conn *net.UDPConn, emit engine.Em
 				_ = conn.SetReadDeadline(time.Time{})
 				continue
 			}
-			if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ECONNRESET) {
+			if isTransientReadErr(err) {
 				s.logger.Debug("udp server transient read error", "module", s.name, "err", err)
 				continue
 			}

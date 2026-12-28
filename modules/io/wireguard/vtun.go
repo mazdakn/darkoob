@@ -54,17 +54,12 @@ func newVirtualTUN(name string, mtu, outBuf, inBuf int) *virtualTUN {
 	return v
 }
 
-func (v *virtualTUN) getOutBuf(n int) *[]byte {
-	bp := v.outPool.Get().(*[]byte)
-	if cap(*bp) < n {
-		b := make([]byte, n)
-		return &b
-	}
-	return bp
+func (v *virtualTUN) getOutBuf() *[]byte {
+	return v.outPool.Get().(*[]byte)
 }
 
 func (v *virtualTUN) putOutBuf(bp *[]byte) {
-	if bp != nil && cap(*bp) == v.mtu {
+	if bp != nil {
 		v.outPool.Put(bp)
 	}
 }

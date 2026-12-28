@@ -259,16 +259,12 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 		if !control && f.backpressure == BackpressureDropNewest {
 			select {
 			case <-run.stopCh:
-				if trackStats {
-					f.dropped.Add(uint64(count - pos))
-				}
+				f.dropped.Add(uint64(count - pos))
 				return context.Canceled
 			default:
 			}
 			if len(ch) == cap(ch) {
-				if trackStats {
-					f.dropped.Add(1)
-				}
+				f.dropped.Add(1)
 				continue
 			}
 			outPkt := pkt
@@ -277,18 +273,12 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 			}
 			select {
 			case <-run.stopCh:
-				if trackStats {
-					f.dropped.Add(uint64(count - pos))
-				}
+				f.dropped.Add(uint64(count - pos))
 				return context.Canceled
 			case ch <- outPkt:
-				if trackStats {
-					f.dispatched.Add(1)
-				}
+				f.dispatched.Add(1)
 			default:
-				if trackStats {
-					f.dropped.Add(1)
-				}
+				f.dropped.Add(1)
 			}
 			continue
 		}

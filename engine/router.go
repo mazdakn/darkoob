@@ -28,12 +28,17 @@ type RouterConfig struct {
 	Route    RouteFunc
 }
 
+type controlBranch struct {
+	name string
+	out  ControlOutput
+}
+
 // Router implements Output and synchronously dispatches each packet to a single
 // downstream branch selected by Route, without spawning goroutines or channels.
 type Router struct {
 	name            string
 	branches        []Output
-	controlBranches []int
+	controlBranches []controlBranch
 	route           RouteFunc
 
 	dispatchCounters
@@ -54,10 +59,16 @@ func NewRouter(cfg RouterConfig) (*Router, error) {
 		return nil, fmt.Errorf("router %q: route function must not be nil", cfg.Name)
 	}
 	branches := slices.Clone(cfg.Branches)
+	var ctrlBranches []controlBranch
+	for _, b := range branches {
+		if co, ok := b.(ControlOutput); ok {
+			ctrlBranches = append(ctrlBranches, controlBranch{name: b.Name(), out: co})
+		}
+	}
 	return &Router{
 		name:            cfg.Name,
 		branches:        branches,
-		controlBranches: controlBranchIndices(branches),
+		controlBranches: ctrlBranches,
 		route:           cfg.Route,
 	}, nil
 }
@@ -103,19 +114,17 @@ func (r *Router) WriteControl(ctx context.Context, pkt *packet.Packet) error {
 	}
 	last := len(r.controlBranches) - 1
 	var firstErr error
-	for pos, idx := range r.controlBranches {
-		br := r.branches[idx]
-		co := br.(ControlOutput)
+	for pos, cb := range r.controlBranches {
 		outPkt := pkt
 		if pos < last {
 			outPkt = pkt.Clone()
 		}
-		if err := co.WriteControl(ctx, outPkt); err != nil {
+		if err := cb.out.WriteControl(ctx, outPkt); err != nil {
 			if isCtxDone(err) {
-				return fmt.Errorf("router %q branch %q: %w", r.name, br.Name(), err)
+				return fmt.Errorf("router %q branch %q: %w", r.name, cb.name, err)
 			}
 			if firstErr == nil {
-				firstErr = fmt.Errorf("router %q branch %q: %w", r.name, br.Name(), err)
+				firstErr = fmt.Errorf("router %q branch %q: %w", r.name, cb.name, err)
 			}
 		}
 	}

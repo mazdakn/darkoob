@@ -6,6 +6,7 @@ package tun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -76,6 +77,22 @@ type tunDevice interface {
 	Close() error
 }
 
+type tunWriteTarget struct {
+	dev tunDevice
+	wd  interface{ SetWriteDeadline(time.Time) error }
+}
+
+func (t tunWriteTarget) Write(p []byte) (int, error) {
+	if err := t.dev.writePacket(p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (t tunWriteTarget) SetWriteDeadline(dl time.Time) error {
+	return t.wd.SetWriteDeadline(dl)
+}
+
 // Device is a Linux L3 TUN Input I/O module with a paired ReplyOutput() for
 // injecting return IPv4/IPv6 packets back into the kernel.
 type Device struct {
@@ -85,6 +102,7 @@ type Device struct {
 	address string
 	logger  *slog.Logger
 	dev     tunDevice
+	writer  netutil.DeadlineWriter
 
 	closeOnce sync.Once
 }
@@ -130,14 +148,18 @@ func New(cfg Config) (*Device, error) {
 		addrStr = addr.String()
 	}
 
-	return &Device{
+	d := &Device{
 		name:    cfg.Name,
 		iface:   actualIface,
 		mtu:     cfg.MTU,
 		address: addrStr,
 		logger:  cfg.Logger,
 		dev:     dev,
-	}, nil
+	}
+	if wd, ok := dev.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		d.writer.Init(tunWriteTarget{dev: dev, wd: wd})
+	}
+	return d, nil
 }
 
 // Name returns the module name.
@@ -186,8 +208,6 @@ func (d *Device) Close() error {
 	return err
 }
 
-const writeCancelPoll = 200 * time.Millisecond
-
 // WriteReply writes a raw L3 IP packet back into the TUN device.
 func (d *Device) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if ctx != nil {
@@ -199,31 +219,17 @@ func (d *Device) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if err != nil {
 		return fmt.Errorf("tun %q reply: %w", d.name, err)
 	}
-	wd, hasWD := d.dev.(interface{ SetWriteDeadline(time.Time) error })
-	if !hasWD || ctx == nil || ctx.Done() == nil {
-		if err := d.dev.writePacket(raw); err != nil {
+	if d.writer.Ready() {
+		if err := d.writer.Write(ctx, raw, 0); err != nil {
+			if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return err
+			}
 			return fmt.Errorf("tun %q write: %w", d.name, err)
 		}
 		return nil
 	}
-	ctxDL, hasDL := ctx.Deadline()
-	defer func() { _ = wd.SetWriteDeadline(time.Time{}) }()
-	for {
-		dl := time.Now().Add(writeCancelPoll)
-		if hasDL && ctxDL.Before(dl) {
-			dl = ctxDL
-		}
-		_ = wd.SetWriteDeadline(dl)
-		err := d.dev.writePacket(raw)
-		if err == nil {
-			return nil
-		}
-		if netutil.IsReadTimeout(err) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			continue
-		}
+	if err := d.dev.writePacket(raw); err != nil {
 		return fmt.Errorf("tun %q write: %w", d.name, err)
 	}
+	return nil
 }

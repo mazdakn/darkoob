@@ -60,6 +60,17 @@ func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
 	return ReadScript(f, path, maxBytes)
 }
 
+// ReadScriptFromRoot opens relPath inside root without blocking on FIFOs,
+// verifies it is a regular file, and reads at most maxBytes bytes.
+func ReadScriptFromRoot(root *os.Root, relPath, displayPath string, maxBytes int64) ([]byte, error) {
+	f, err := openRootScriptFile(root, relPath)
+	if err != nil {
+		return nil, fmt.Errorf("path %q: %w", displayPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	return ReadScript(f, displayPath, maxBytes)
+}
+
 // ScriptConfig configures CompileScript.
 type ScriptConfig struct {
 	Name          string

@@ -54,81 +54,33 @@ const (
 )
 
 type tcpConn struct {
-	conn            *net.TCPConn
-	writeMu         sync.Mutex
-	writeDeadlineAt time.Time
-	closed          atomic.Uint32
-	eofOnce         sync.Once
+	conn    *net.TCPConn
+	writer  netutil.DeadlineWriter
+	closed  atomic.Uint32
+	eofOnce sync.Once
 }
 
-const writeCancelPoll = 200 * time.Millisecond
+func newTCPConn(conn *net.TCPConn) *tcpConn {
+	tc := &tcpConn{conn: conn}
+	tc.writer.Init(conn)
+	return tc
+}
 
 func (tc *tcpConn) write(ctx context.Context, payload []byte, timeout time.Duration) error {
-	tc.writeMu.Lock()
-	defer tc.writeMu.Unlock()
-
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	now := time.Now()
-	totalDL := now.Add(timeout)
-	hasCtx := ctx != nil && ctx.Done() != nil
-	if ctx != nil {
-		if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(totalDL) {
-			totalDL = ctxDL
-		}
-	}
-
-	step := timeout
-	if hasCtx && step > writeCancelPoll {
-		step = writeCancelPoll
-	}
-
-	remaining := payload
-	for len(remaining) > 0 {
-		dl := now.Add(step)
-		if dl.After(totalDL) {
-			dl = totalDL
-		}
-		if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.After(dl) || tc.writeDeadlineAt.Sub(now) < step/2 {
-			_ = tc.conn.SetWriteDeadline(dl)
-			tc.writeDeadlineAt = dl
-		}
-
-		n, err := tc.conn.Write(remaining)
-		remaining = remaining[n:]
-		if err == nil {
-			return nil
-		}
-		if netutil.IsReadTimeout(err) {
-			tc.writeDeadlineAt = time.Time{}
-			if ctx != nil && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			now = time.Now()
-			if now.Before(totalDL) {
-				continue
-			}
-		}
-		return err
-	}
-	return nil
+	return tc.writer.Write(ctx, payload, timeout)
 }
 
 // closeWrite sends a TCP FIN on the write half of the connection (at most
 // once) and reports whether both read and write halves are now closed.
 func (tc *tcpConn) closeWrite() (bothClosed bool, err error) {
-	tc.writeMu.Lock()
+	tc.writer.Lock()
 	if tc.closed.Load()&tcpWriteClosed != 0 {
-		tc.writeMu.Unlock()
+		tc.writer.Unlock()
 		return tc.closed.Load()&tcpReadClosed != 0, nil
 	}
 	err = tc.conn.CloseWrite()
 	old := tc.closed.Or(tcpWriteClosed)
-	tc.writeMu.Unlock()
+	tc.writer.Unlock()
 	return old&tcpReadClosed != 0, err
 }
 
@@ -318,7 +270,7 @@ func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*tcpConn, 
 	if err != nil {
 		return nil, fmt.Errorf("tcp client %q dial %s: %w", c.name, target, err)
 	}
-	return &tcpConn{conn: conn.(*net.TCPConn)}, nil
+	return newTCPConn(conn.(*net.TCPConn)), nil
 }
 
 func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload []byte) error {

@@ -266,7 +266,7 @@ func (s *Server) Run(ctx context.Context, emit engine.EmitFunc) error {
 
 		remoteAP := netutil.NormalizeAddrPort(conn.RemoteAddr().(*net.TCPAddr).AddrPort())
 		sc := &serverConn{
-			tcpConn: &tcpConn{conn: conn},
+			tcpConn: newTCPConn(conn),
 		}
 		sess, err := s.conns.Add(remoteAP, s.localAddr, sc)
 		if err != nil {
@@ -459,7 +459,7 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	return s.enqueueReply(ctx, sess, replyItem{payload: pkt.Payload})
+	return s.enqueueReply(ctx, sess, pkt.Payload)
 }
 
 func validateControlPacket(label, name string, ctx context.Context, pkt *packet.Packet) (bool, error) {
@@ -544,15 +544,12 @@ func (s *Server) ensureReplyCh(sess *session.Session[*serverConn]) (chan replyIt
 	return ch, nil
 }
 
-func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], item replyItem) error {
+func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], payload []byte) error {
 	replyCh, err := s.ensureReplyCh(sess)
 	if err != nil {
 		return err
 	}
-	if len(item.payload) > 0 {
-		item.payload = bytes.Clone(item.payload)
-	}
-	return s.sendReplyItem(ctx, sess, replyCh, item)
+	return s.sendReplyItem(ctx, sess, replyCh, replyItem{payload: bytes.Clone(payload)})
 }
 
 func (s *Server) sendReplyItem(ctx context.Context, sess *session.Session[*serverConn], replyCh chan replyItem, item replyItem) error {

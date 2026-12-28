@@ -292,7 +292,7 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 
 	msg := outboundMsg{data: raw}
 	if !owned {
-		bp := t.vtun.getOutBuf(len(raw))
+		bp := t.vtun.getOutBuf()
 		buf := (*bp)[:len(raw)]
 		copy(buf, raw)
 		msg = outboundMsg{data: buf, poolBuf: bp}

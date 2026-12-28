@@ -382,12 +382,7 @@ func (e *scriptEnv) readSandboxedFile(relPath string) ([]byte, error) {
 	if filepath.IsAbs(relPath) {
 		return nil, fmt.Errorf("absolute paths are not allowed: %q", relPath)
 	}
-	f, err := openSandboxedFile(e.loadRoot, filepath.Clean(filepath.FromSlash(relPath)))
-	if err != nil {
-		return nil, fmt.Errorf("path %q: %w", relPath, err)
-	}
-	defer func() { _ = f.Close() }()
-	return dkstar.ReadScript(f, relPath, dkstar.MaxScriptBytes)
+	return dkstar.ReadScriptFromRoot(e.loadRoot, filepath.Clean(filepath.FromSlash(relPath)), relPath, dkstar.MaxScriptBytes)
 }
 
 type reachableSet struct {
