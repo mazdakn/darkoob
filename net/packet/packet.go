@@ -141,43 +141,87 @@ func (p *Packet) Clone() *Packet {
 		return &cp
 	}
 
-	// Allocate Packet and any attached header/capture structs in a single slab
-	// to minimize heap allocations during fan-out cloning.
-	var slab struct {
-		pkt     Packet
-		ip      IPHeader
-		tcp     TCPHeader
-		icmp    ICMPHeader
-		capture CaptureMeta
-	}
-	slab.pkt = *p
-	slab.pkt.Meta = util.CloneMap(p.Meta)
-	if p.IP != nil {
+	var cp *Packet
+	switch {
+	case p.IP != nil && p.Capture != nil && p.TCP == nil && p.ICMP == nil:
+		var slab struct {
+			pkt     Packet
+			ip      IPHeader
+			capture CaptureMeta
+		}
+		slab.pkt = *p
 		slab.ip = *p.IP
 		slab.pkt.IP = &slab.ip
-	}
-	if p.TCP != nil {
-		slab.tcp = *p.TCP
-		slab.pkt.TCP = &slab.tcp
-	}
-	if p.ICMP != nil {
-		slab.icmp = *p.ICMP
-		slab.pkt.ICMP = &slab.icmp
-	}
-	if p.Capture != nil {
-		slab.capture = *p.Capture
-		slab.capture.Raw = bytes.Clone(p.Capture.Raw)
-		slab.pkt.Capture = &slab.capture
-		if off, ok := subsliceOffset(p.Capture.Raw, p.Payload); ok {
-			end := off + len(p.Payload)
-			slab.pkt.Payload = slab.capture.Raw[off:end:end]
-		} else {
-			slab.pkt.Payload = bytes.Clone(p.Payload)
+		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
+		cp = &slab.pkt
+	case p.IP != nil && p.TCP != nil && p.Capture != nil && p.ICMP == nil:
+		var slab struct {
+			pkt     Packet
+			ip      IPHeader
+			tcp     TCPHeader
+			capture CaptureMeta
 		}
-	} else {
-		slab.pkt.Payload = bytes.Clone(p.Payload)
+		slab.pkt = *p
+		slab.ip = *p.IP
+		slab.tcp = *p.TCP
+		slab.pkt.IP = &slab.ip
+		slab.pkt.TCP = &slab.tcp
+		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
+		cp = &slab.pkt
+	case p.IP != nil && p.ICMP != nil && p.Capture != nil && p.TCP == nil:
+		var slab struct {
+			pkt     Packet
+			ip      IPHeader
+			icmp    ICMPHeader
+			capture CaptureMeta
+		}
+		slab.pkt = *p
+		slab.ip = *p.IP
+		slab.icmp = *p.ICMP
+		slab.pkt.IP = &slab.ip
+		slab.pkt.ICMP = &slab.icmp
+		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
+		cp = &slab.pkt
+	default:
+		var slab struct {
+			pkt     Packet
+			ip      IPHeader
+			tcp     TCPHeader
+			icmp    ICMPHeader
+			capture CaptureMeta
+		}
+		slab.pkt = *p
+		if p.IP != nil {
+			slab.ip = *p.IP
+			slab.pkt.IP = &slab.ip
+		}
+		if p.TCP != nil {
+			slab.tcp = *p.TCP
+			slab.pkt.TCP = &slab.tcp
+		}
+		if p.ICMP != nil {
+			slab.icmp = *p.ICMP
+			slab.pkt.ICMP = &slab.icmp
+		}
+		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
+		cp = &slab.pkt
 	}
-	return &slab.pkt
+	cp.Meta = util.CloneMap(p.Meta)
+	return cp
+}
+
+func clonePayloadAndCapture(dst, src *Packet, capDst *CaptureMeta) {
+	if src.Capture != nil {
+		*capDst = *src.Capture
+		capDst.Raw = bytes.Clone(src.Capture.Raw)
+		dst.Capture = capDst
+		if off, ok := subsliceOffset(src.Capture.Raw, src.Payload); ok {
+			end := off + len(src.Payload)
+			dst.Payload = capDst.Raw[off:end:end]
+			return
+		}
+	}
+	dst.Payload = bytes.Clone(src.Payload)
 }
 
 func subsliceOffset(outer, inner []byte) (int, bool) {
