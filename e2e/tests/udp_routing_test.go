@@ -1,11 +1,11 @@
-package scenarios
+package tests
 
 import (
 	"context"
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestUDPRouting verifies darkoob's router dispatching packets to
@@ -15,7 +15,7 @@ func TestUDPRouting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netRoute, err := topo.CreateNetwork(ctx, "net-udp-route", "172.30.30.0/24", "172.30.30.1")
 	if err != nil {

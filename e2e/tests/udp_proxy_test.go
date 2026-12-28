@@ -1,4 +1,4 @@
-package scenarios
+package tests
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestUDPProxyAndFilter verifies darkoob acting as a multi-homed
@@ -28,7 +28,7 @@ func TestUDPProxyAndFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netFront, err := topo.CreateNetwork(ctx, "net-udp-front", "172.30.10.0/24", "172.30.10.1")
 	if err != nil {

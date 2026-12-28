@@ -1,4 +1,4 @@
-package scenarios
+package tests
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestTCPInspectRoutingAndAdmin verifies an end-to-end L4 TCP L7-aware
@@ -21,7 +21,7 @@ func TestTCPInspectRoutingAndAdmin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netTCP, err := topo.CreateNetwork(ctx, "net-tcp-l7", "172.30.50.0/24", "172.30.50.1")
 	if err != nil {

@@ -1,4 +1,4 @@
-package scenarios
+package tests
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestWireGuardInlineFilter verifies a full darkoob Starlark pipeline
@@ -19,7 +19,7 @@ func TestWireGuardInlineFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netWG, err := topo.CreateNetwork(ctx, "net-wg-filter", "172.29.10.0/24", "172.29.10.1")
 	if err != nil {
@@ -35,11 +35,11 @@ func TestWireGuardInlineFilter(t *testing.T) {
 		t.Fatalf("create dk-wg-peer-b: %v", err)
 	}
 
-	keyA, err := lab.GenerateWGKeyPair()
+	keyA, err := e2e.GenerateWGKeyPair()
 	if err != nil {
 		t.Fatalf("generate key pair A: %v", err)
 	}
-	keyB, err := lab.GenerateWGKeyPair()
+	keyB, err := e2e.GenerateWGKeyPair()
 	if err != nil {
 		t.Fatalf("generate key pair B: %v", err)
 	}

@@ -1,4 +1,4 @@
-package scenarios
+package tests
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestPCAPReplay verifies end-to-end across Docker containers:
@@ -17,7 +17,7 @@ func TestPCAPReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netReplay, err := topo.CreateNetwork(ctx, "net-pcap-replay", "172.30.60.0/24", "172.30.60.1")
 	if err != nil {

@@ -1,4 +1,4 @@
-package lab
+package e2e
 
 import (
 	"fmt"
@@ -22,13 +22,13 @@ var (
 func buildDarkoobBinary() (string, error) {
 	darkoobBuildOnce.Do(func() {
 		_, thisFile, _, _ := runtime.Caller(0)
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), ".."))
 
 		baseDir, err := os.UserCacheDir()
 		if err != nil || baseDir == "" {
 			baseDir = os.TempDir()
 		}
-		binDir := filepath.Join(baseDir, "darkoob-fv")
+		binDir := filepath.Join(baseDir, "darkoob-e2e")
 		if err := os.MkdirAll(binDir, 0o700); err != nil {
 			darkoobBuildErr = fmt.Errorf("create darkoob binary dir: %w", err)
 			return

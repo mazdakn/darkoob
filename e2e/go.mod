@@ -1,4 +1,4 @@
-module github.com/mazdakn/darkoob/fv
+module github.com/mazdakn/darkoob/e2e
 
 go 1.27.4
 

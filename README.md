@@ -151,16 +151,16 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 | [`modules/io/udp`](docs/reference.md#modulesioudp) | UDP `Server` `Input` (`io.udp_server`, `ReplyOutput()`) and `Client` `Output` (`io.udp_client`, `ReplyInput()`) |
 | [`modules/io/wireguard`](docs/reference.md#modulesiowireguard) | Pure-Go userspace WireGuard `Output` and `ReplyInput()` (in-memory virtual TUN + optional UAPI socket) |
 | `cmd/darkoob` | CLI binary (`run`, `validate`, `graph`, `wg`, `version`) |
-| [`fv`](fv/README.md) | Docker-based functional verification lab (`fv/lab`, `fv/scenarios`) |
+| [`e2e`](e2e/README.md) | Docker-based end-to-end test lab (`e2e`, `e2e/tests`) |
 
 ## Testing & Verification
 
 ```sh
 make all
-make fv
+make e2e
 ```
 
-`make all` runs `go vet`, `golangci-lint`, unit tests (`-vet=all -race -cover`) across root and `fv/lab`, and builds `bin/darkoob`. `make fv` runs the Docker-based container networking scenarios in `fv/scenarios`.
+`make all` runs `go vet`, `golangci-lint`, unit tests (`-vet=all -race -cover`) across root and `e2e`, and builds `bin/darkoob`. `make e2e` runs the Docker-based container networking tests in `e2e/tests`.
 
 ## License
 

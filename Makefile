@@ -3,7 +3,7 @@ COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || true)
 LDFLAGS  := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 FUZZTIME ?= 10s
 
-.PHONY: build static-check test fuzz fv clean all
+.PHONY: build static-check test fuzz e2e clean all
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/darkoob ./cmd/darkoob
@@ -11,11 +11,11 @@ build:
 static-check:
 	go vet ./...
 	golangci-lint run
-	cd fv && go vet ./... && golangci-lint run ./...
+	cd e2e && go vet ./... && golangci-lint run ./...
 
 test: static-check
 	go test ./... -vet=all -race -cover -coverprofile=coverage.out
-	cd fv && go test ./lab/... -vet=all -race
+	cd e2e && go test . -vet=all -race
 
 fuzz: static-check
 	@set -e; \
@@ -33,8 +33,8 @@ fuzz: static-check
 		go test -run=^$$ -fuzz=^$$fn$$ -fuzztime=$(FUZZTIME) $$pkg; \
 	done
 
-fv: static-check
-	cd fv && go test -v -race ./scenarios/...
+e2e: static-check
+	cd e2e && go test -v -race ./tests/...
 
 clean:
 	rm -rf bin/ coverage.out

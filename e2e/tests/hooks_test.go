@@ -1,11 +1,11 @@
-package scenarios
+package tests
 
 import (
 	"context"
 	"testing"
 	"time"
 
-	"github.com/mazdakn/darkoob/fv/lab"
+	"github.com/mazdakn/darkoob/e2e"
 )
 
 // TestStarlarkHooks verifies end-to-end Starlark flow admission and
@@ -18,7 +18,7 @@ func TestStarlarkHooks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	topo := lab.New(t)
+	topo := e2e.New(t)
 
 	netHooks, err := topo.CreateNetwork(ctx, "net-udp-hooks", "172.30.40.0/24", "172.30.40.1")
 	if err != nil {

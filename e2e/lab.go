@@ -1,4 +1,4 @@
-package lab
+package e2e
 
 import (
 	"context"
@@ -29,10 +29,10 @@ const (
 	// Neither wireguard-tools nor tcpdump are required inside the image.
 	defaultImage = "alpine:latest"
 
-	labelManagedBy   = "org.darkoob.fv.managed"
-	labelTestName    = "org.darkoob.fv.test"
-	labelNetworkName = "org.darkoob.fv.network"
-	labelNodeName    = "org.darkoob.fv.node"
+	labelManagedBy   = "org.darkoob.e2e.managed"
+	labelTestName    = "org.darkoob.e2e.test"
+	labelNetworkName = "org.darkoob.e2e.network"
+	labelNodeName    = "org.darkoob.e2e.node"
 
 	containerDarkoobPath = "/tmp/darkoob"
 )
