@@ -163,20 +163,22 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case s.flowsSem <- struct{}{}:
-		defer func() { <-s.flowsSem }()
 	default:
 		http.Error(w, "too many concurrent flow snapshot requests", http.StatusTooManyRequests)
 		return
 	}
 
 	var snaps []flow.Snapshot
-	if tbl := s.eng.FlowTable(); tbl != nil {
-		if includeMeta {
-			snaps = tbl.Snapshot(limit)
-		} else {
-			snaps = tbl.SnapshotWithoutMeta(limit)
+	func() {
+		defer func() { <-s.flowsSem }()
+		if tbl := s.eng.FlowTable(); tbl != nil {
+			if includeMeta {
+				snaps = tbl.Snapshot(limit)
+			} else {
+				snaps = tbl.SnapshotWithoutMeta(limit)
+			}
 		}
-	}
+	}()
 	if snaps == nil {
 		snaps = []flow.Snapshot{}
 	}

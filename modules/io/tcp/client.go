@@ -234,7 +234,9 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	if err := sess.Value.write(ctx, pkt.Payload, c.sessionTimeout); err != nil {
-		c.emitReplyEOF(sess)
+		if ctx == nil || ctx.Err() == nil {
+			c.tryEmitReplyEOF(sess)
+		}
 		c.sessions.Remove(sess)
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
 	}
@@ -313,6 +315,17 @@ func (c *Client) Close() error {
 func (c *Client) emitReplyEOF(sess *session.Session[*tcpConn]) {
 	sess.Value.eofOnce.Do(func() {
 		c.sessions.EmitReply(sess, &packet.Packet{
+			Src:   sess.Target,
+			Dst:   sess.Key,
+			Proto: proto.TCP,
+			EOF:   true,
+		})
+	})
+}
+
+func (c *Client) tryEmitReplyEOF(sess *session.Session[*tcpConn]) {
+	sess.Value.eofOnce.Do(func() {
+		c.sessions.TryEmitReply(sess, &packet.Packet{
 			Src:   sess.Target,
 			Dst:   sess.Key,
 			Proto: proto.TCP,

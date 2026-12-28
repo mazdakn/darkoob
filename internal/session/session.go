@@ -414,6 +414,28 @@ func (t *Table[T]) EmitReply(sess *Session[T], pkt *packet.Packet) bool {
 	}
 }
 
+// TryEmitReply attempts to deliver pkt to the session's reply shard without
+// blocking, returning false if the shard is full, replies are disabled, or
+// either sess or the table has been closed.
+func (t *Table[T]) TryEmitReply(sess *Session[T], pkt *packet.Packet) bool {
+	if len(t.replyShards) == 0 {
+		return false
+	}
+	select {
+	case <-sess.closed:
+		return false
+	case <-t.done:
+		return false
+	default:
+	}
+	select {
+	case t.replyShards[sess.replyShard] <- pkt:
+		return true
+	default:
+		return false
+	}
+}
+
 // CloseAll closes and removes all currently active sessions without closing
 // the Table itself.
 func (t *Table[T]) CloseAll() {

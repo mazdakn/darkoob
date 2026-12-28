@@ -1752,3 +1752,38 @@ chain("c1", input = srv)
 		t.Fatalf("expected Mermaid HTML escaping, got:\n%s", mmd)
 	}
 }
+
+func TestBufferSizeUpperBoundRejected(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+	}{
+		{
+			name:   "engine default_buffer_size",
+			script: `engine(default_buffer_size = 1000000000)`,
+		},
+		{
+			name: "fanout buffer_size",
+			script: `
+s = io.udp_server("s", listen = "127.0.0.1:0")
+c = io.udp_client("c", remote = "127.0.0.1:9")
+f = fanout("f", branches = [c], buffer_size = 1000000000)
+chain("ch", input = s, output = f)
+`,
+		},
+		{
+			name: "chain buffer_size",
+			script: `
+s = io.udp_server("s", listen = "127.0.0.1:0")
+chain("ch", input = s, fan_in = True, buffer_size = 1000000000)
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := config.Validate("buf.star", tc.script, config.LoadConfig{}); err == nil {
+				t.Fatalf("expected Validate to reject oversized buffer_size for %s", tc.name)
+			}
+		})
+	}
+}

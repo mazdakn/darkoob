@@ -1,6 +1,7 @@
 package tcp_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -972,5 +973,83 @@ func TestOneWayClientReapsPeerClosedConnWithoutDroppingNextWrite(t *testing.T) {
 	}
 	if got := <-received; got != "second" {
 		t.Fatalf("second received = %q; want second", got)
+	}
+}
+
+func TestBidirectionalWriteErrorDoesNotBlockOnFullReplyQueue(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	// Upstream floods replies so the unattached 1-slot reply shard fills up,
+	// then resets the connection so subsequent writes fail.
+	serverReady := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		tc := conn.(*net.TCPConn)
+		_ = tc.SetLinger(0)
+		_, _ = tc.Write([]byte("fill-1"))
+		time.Sleep(10 * time.Millisecond)
+		_, _ = tc.Write([]byte("fill-2"))
+		time.Sleep(10 * time.Millisecond)
+		close(serverReady)
+		// Keep connection open long enough for reply shard to fill, then RST.
+		time.Sleep(30 * time.Millisecond)
+	}()
+
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:            "bi-full-reply",
+		RemoteAddr:      ln.Addr().String(),
+		Bidirectional:   true,
+		ReplyBufferSize: 1,
+		SessionTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	src := netip.MustParseAddrPort("10.0.0.9:12345")
+	if err := cli.Write(context.Background(), &packet.Packet{
+		Src:     src,
+		Proto:   proto.TCP,
+		Payload: []byte("init"),
+	}); err != nil {
+		t.Fatalf("initial Write: %v", err)
+	}
+	<-serverReady
+	time.Sleep(60 * time.Millisecond)
+
+	// Force a write failure (broken pipe / RST or canceled ctx) without any ReplyInput() reader.
+	done := make(chan error, 1)
+	go func() {
+		var writeErr error
+		for range 5 {
+			writeErr = cli.Write(context.Background(), &packet.Packet{
+				Src:     src,
+				Proto:   proto.TCP,
+				Payload: bytes.Repeat([]byte("x"), 1024),
+			})
+			if writeErr != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		done <- writeErr
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected write error after upstream RST")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Client.Write deadlocked on full reply queue during write error")
 	}
 }

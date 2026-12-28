@@ -12,6 +12,7 @@ import (
 	"go.starlark.net/starlarkstruct"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/internal/netutil"
 	"github.com/mazdakn/darkoob/modules/io/afpacket"
 	"github.com/mazdakn/darkoob/modules/io/pcap"
 	"github.com/mazdakn/darkoob/modules/io/tcp"
@@ -138,7 +139,7 @@ func (e *scriptEnv) builtinVar(_ *starlark.Thread, fn *starlark.Builtin, args st
 
 func (e *scriptEnv) builtinEngine(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
-		"default_buffer_size?", optNonNegInt(&e.defaultBufSize),
+		"default_buffer_size?", optBounded(&e.defaultBufSize, 0, netutil.MaxQueueBufferSize),
 		"log_level?", optUnpacker(func(v starlark.Value) error {
 			s, err := unpackString(v)
 			if err != nil {
@@ -648,7 +649,7 @@ func (e *scriptEnv) builtinFanOut(_ *starlark.Thread, fn *starlark.Builtin, args
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
 		"name", &def.name,
 		"branches", optList(&def.branches, unpackEndpoint),
-		"buffer_size?", optNonNegInt(&def.bufSize),
+		"buffer_size?", optBounded(&def.bufSize, 0, netutil.MaxQueueBufferSize),
 		"backpressure?", optString(&backpressure),
 	); err != nil {
 		return nil, err
@@ -706,7 +707,7 @@ func chainFieldPairs(def *chainDef, inputSet *bool) []any {
 		"transforms?", optList(&def.transforms, unpackTransform),
 		"output?", optParse(&def.to, unpackEndpoint),
 		"fan_in?", optBool(&def.fanIn),
-		"buffer_size?", optNonNegInt(&def.fanInBufSize),
+		"buffer_size?", optBounded(&def.fanInBufSize, 0, netutil.MaxQueueBufferSize),
 		"enabled?", optBool(&def.enabled),
 		"track_flows?", optBool(&def.trackFlows),
 	}
