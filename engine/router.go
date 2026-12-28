@@ -32,9 +32,10 @@ type RouterConfig struct {
 // Router implements Output and synchronously dispatches each packet to a single
 // downstream branch selected by Route, without spawning goroutines or channels.
 type Router struct {
-	name     string
-	branches []Output
-	route    RouteFunc
+	name            string
+	branches        []Output
+	controlBranches []int
+	route           RouteFunc
 
 	packetsIn  atomic.Uint64
 	dispatched atomic.Uint64
@@ -56,10 +57,12 @@ func NewRouter(cfg RouterConfig) (*Router, error) {
 	if cfg.Route == nil {
 		return nil, fmt.Errorf("router %q: route function must not be nil", cfg.Name)
 	}
+	branches := slices.Clone(cfg.Branches)
 	return &Router{
-		name:     cfg.Name,
-		branches: slices.Clone(cfg.Branches),
-		route:    cfg.Route,
+		name:            cfg.Name,
+		branches:        branches,
+		controlBranches: controlBranchIndices(branches),
+		route:           cfg.Route,
 	}, nil
 }
 
@@ -99,31 +102,24 @@ func (r *Router) WriteControl(ctx context.Context, pkt *packet.Packet) error {
 	if pkt == nil {
 		return fmt.Errorf("router %q: nil packet", r.name)
 	}
-	lastControl := -1
-	for i, b := range r.branches {
-		if _, ok := b.(ControlOutput); ok {
-			lastControl = i
-		}
-	}
-	if lastControl < 0 {
+	if len(r.controlBranches) == 0 {
 		return nil
 	}
+	last := len(r.controlBranches) - 1
 	var firstErr error
-	for i := 0; i <= lastControl; i++ {
-		co, ok := r.branches[i].(ControlOutput)
-		if !ok {
-			continue
-		}
+	for pos, idx := range r.controlBranches {
+		br := r.branches[idx]
+		co := br.(ControlOutput)
 		outPkt := pkt
-		if i < lastControl {
+		if pos < last {
 			outPkt = pkt.Clone()
 		}
 		if err := co.WriteControl(ctx, outPkt); err != nil {
 			if isCtxDone(err) {
-				return fmt.Errorf("router %q branch %q: %w", r.name, r.branches[i].Name(), err)
+				return fmt.Errorf("router %q branch %q: %w", r.name, br.Name(), err)
 			}
 			if firstErr == nil {
-				firstErr = fmt.Errorf("router %q branch %q: %w", r.name, r.branches[i].Name(), err)
+				firstErr = fmt.Errorf("router %q branch %q: %w", r.name, br.Name(), err)
 			}
 		}
 	}
@@ -144,11 +140,10 @@ func (r *Router) Stats() RouterStats {
 // Metrics implements MetricsReporter, exposing per-router packet counters.
 func (r *Router) Metrics() []Metric {
 	s := r.Stats()
-	lbl := map[string]string{"router": r.name}
-	return []Metric{
-		{Name: "darkoob_router_packets_in_total", Help: "Total packets entering a router.", Type: "counter", Labels: lbl, Value: float64(s.PacketsIn)},
-		{Name: "darkoob_router_dispatched_total", Help: "Total packets dispatched by a router.", Type: "counter", Labels: lbl, Value: float64(s.Dispatched)},
-		{Name: "darkoob_router_dropped_total", Help: "Total packets dropped by a router.", Type: "counter", Labels: lbl, Value: float64(s.Dropped)},
-		{Name: "darkoob_router_errors_total", Help: "Total branch write errors in a router.", Type: "counter", Labels: lbl, Value: float64(s.Errors)},
-	}
+	return counterMetrics("router", r.name,
+		counterSample{"darkoob_router_packets_in_total", "Total packets entering a router.", s.PacketsIn},
+		counterSample{"darkoob_router_dispatched_total", "Total packets dispatched by a router.", s.Dispatched},
+		counterSample{"darkoob_router_dropped_total", "Total packets dropped by a router.", s.Dropped},
+		counterSample{"darkoob_router_errors_total", "Total branch write errors in a router.", s.Errors},
+	)
 }

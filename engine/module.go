@@ -118,3 +118,24 @@ type Metric struct {
 type MetricsReporter interface {
 	Metrics() []Metric
 }
+
+type counterSample struct {
+	name  string
+	help  string
+	value uint64
+}
+
+func counterMetrics(labelKey, labelVal string, samples ...counterSample) []Metric {
+	lbl := map[string]string{labelKey: labelVal}
+	out := make([]Metric, len(samples))
+	for i, s := range samples {
+		out[i] = Metric{
+			Name:   s.name,
+			Help:   s.help,
+			Type:   "counter",
+			Labels: lbl,
+			Value:  float64(s.value),
+		}
+	}
+	return out
+}

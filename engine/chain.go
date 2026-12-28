@@ -177,11 +177,10 @@ func (c *Chain) Stats() ChainStats {
 // Metrics implements MetricsReporter, exposing per-chain packet counters.
 func (c *Chain) Metrics() []Metric {
 	s := c.Stats()
-	lbl := map[string]string{"chain": c.name}
-	return []Metric{
-		{Name: "darkoob_chain_packets_in_total", Help: "Total packets entering a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsIn)},
-		{Name: "darkoob_chain_packets_out_total", Help: "Total packets exiting a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsOut)},
-		{Name: "darkoob_chain_packets_dropped_total", Help: "Total packets dropped inside a chain.", Type: "counter", Labels: lbl, Value: float64(s.PacketsDropped)},
-		{Name: "darkoob_chain_errors_total", Help: "Total processing errors inside a chain.", Type: "counter", Labels: lbl, Value: float64(s.Errors)},
-	}
+	return counterMetrics("chain", c.name,
+		counterSample{"darkoob_chain_packets_in_total", "Total packets entering a chain.", s.PacketsIn},
+		counterSample{"darkoob_chain_packets_out_total", "Total packets exiting a chain.", s.PacketsOut},
+		counterSample{"darkoob_chain_packets_dropped_total", "Total packets dropped inside a chain.", s.PacketsDropped},
+		counterSample{"darkoob_chain_errors_total", "Total processing errors inside a chain.", s.Errors},
+	)
 }
