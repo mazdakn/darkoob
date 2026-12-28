@@ -799,23 +799,33 @@ type (
 	replyOutputter interface{ ReplyOutput() engine.Output }
 )
 
-func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
-	inst, ok := b.ioInsts[ep.module]
+func resolveIO[T any, R any](
+	ioInsts map[string]any,
+	ep *endpointHandle,
+	unknownLabel, replyLabel, kindLabel string,
+	getReply func(R) T,
+) (T, error) {
+	var zero T
+	inst, ok := ioInsts[ep.module]
 	if !ok {
-		return nil, fmt.Errorf("unknown io module %q", ep.module)
+		return zero, fmt.Errorf("unknown %s %q", unknownLabel, ep.module)
 	}
 	if ep.reply {
-		ri, ok := inst.(replyInputter)
+		r, ok := inst.(R)
 		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose a reply input", ep.module)
+			return zero, fmt.Errorf("io module %q does not expose a %s", ep.module, replyLabel)
 		}
-		return ri.ReplyInput(), nil
+		return getReply(r), nil
 	}
-	in, ok := inst.(engine.Input)
+	t, ok := inst.(T)
 	if !ok {
-		return nil, fmt.Errorf("io module %q is not an Input", ep.module)
+		return zero, fmt.Errorf("io module %q is not an %s", ep.module, kindLabel)
 	}
-	return in, nil
+	return t, nil
+}
+
+func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
+	return resolveIO(b.ioInsts, ep, "io module", "reply input", "Input", replyInputter.ReplyInput)
 }
 
 func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
@@ -827,20 +837,5 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	case kindRouter:
 		return b.buildRouter(ep.module)
 	}
-	inst, ok := b.ioInsts[ep.module]
-	if !ok {
-		return nil, fmt.Errorf("unknown output target %q", ep.module)
-	}
-	if ep.reply {
-		ro, ok := inst.(replyOutputter)
-		if !ok {
-			return nil, fmt.Errorf("io module %q does not expose a reply output", ep.module)
-		}
-		return ro.ReplyOutput(), nil
-	}
-	out, ok := inst.(engine.Output)
-	if !ok {
-		return nil, fmt.Errorf("io module %q is not an Output", ep.module)
-	}
-	return out, nil
+	return resolveIO(b.ioInsts, ep, "output target", "reply output", "Output", replyOutputter.ReplyOutput)
 }
