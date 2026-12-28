@@ -134,8 +134,8 @@ func TestCaptureRunAndMaxPackets(t *testing.T) {
 	}
 	defer func() { _ = capIn.Close() }()
 
-	if capIn.Name() != "wg-cap" || capIn.Interface() != "wg0" || capIn.SnapLen() != 1500 {
-		t.Fatalf("unexpected getters: name=%q iface=%q snap=%d", capIn.Name(), capIn.Interface(), capIn.SnapLen())
+	if capIn.Name() != "wg-cap" || capIn.iface != "wg0" || capIn.snapLen != 1500 {
+		t.Fatalf("unexpected capture attrs: name=%q iface=%q snap=%d", capIn.Name(), capIn.iface, capIn.snapLen)
 	}
 
 	if err := capIn.Run(context.Background(), nil); err == nil {
@@ -229,17 +229,13 @@ func TestCaptureIfaceCacheBoundsAndExpiry(t *testing.T) {
 	// Pre-populate beyond maxIfaceCacheEntries with expired entries; resolving
 	// loopback (ifindex 1) must evict stale entries and stay within bounds.
 	past := time.Now().Add(-time.Minute)
-	capIn.ifaceCacheMu.Lock()
 	for i := 1000; i < 1000+maxIfaceCacheEntries; i++ {
 		capIn.ifaceCache[i] = ifaceCacheEntry{name: "stale", expiresAt: past}
 	}
-	capIn.ifaceCacheMu.Unlock()
 
 	_ = capIn.resolveIfaceAt(1, time.Now())
 
-	capIn.ifaceCacheMu.Lock()
 	n := len(capIn.ifaceCache)
-	capIn.ifaceCacheMu.Unlock()
 	if n > maxIfaceCacheEntries {
 		t.Fatalf("ifaceCache size = %d; exceeded max %d", n, maxIfaceCacheEntries)
 	}

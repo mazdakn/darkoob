@@ -74,8 +74,8 @@ func TestReaderWriterRoundTripRawIP(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 
-	if r.Name() != "replay" || r.Path() != pcapPath || r.LinkType() != LinkTypeRaw || r.SnapLen() != defaultSnapLen {
-		t.Fatalf("unexpected reader attrs: name=%q path=%q lt=%d snap=%d", r.Name(), r.Path(), r.LinkType(), r.SnapLen())
+	if r.Name() != "replay" || r.path != pcapPath || r.LinkType() != LinkTypeRaw {
+		t.Fatalf("unexpected reader attrs: name=%q path=%q lt=%d", r.Name(), r.path, r.LinkType())
 	}
 	if msg, attrs := r.Status(); msg == "" || len(attrs) == 0 {
 		t.Fatalf("unexpected Status: (%q, %v)", msg, attrs)

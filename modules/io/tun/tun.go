@@ -145,21 +145,6 @@ func (d *Device) Name() string {
 	return d.name
 }
 
-// Interface returns the kernel TUN interface name.
-func (d *Device) Interface() string {
-	return d.iface
-}
-
-// MTU returns the configured MTU in bytes.
-func (d *Device) MTU() int {
-	return d.mtu
-}
-
-// Address returns the configured IPv4 CIDR address, or empty if unset.
-func (d *Device) Address() string {
-	return d.address
-}
-
 // Status returns the device's startup log message and attributes.
 func (d *Device) Status() (string, []slog.Attr) {
 	return "tun interface active", []slog.Attr{

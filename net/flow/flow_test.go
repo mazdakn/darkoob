@@ -108,8 +108,8 @@ func TestTableSymmetricBidirectionalTracking(t *testing.T) {
 	if !ok || got != f1 || dir != flow.DirReverse || f1.RevPackets() != 1 {
 		t.Fatalf("Lookup(rev) = (%p, %v, %v), revPkts=%d", got, dir, ok, f1.RevPackets())
 	}
-	if tbl.Len() != 1 {
-		t.Fatalf("Len() = %d; want 1", tbl.Len())
+	if tbl.Stats().Active != 1 {
+		t.Fatalf("Active = %d; want 1", tbl.Stats().Active)
 	}
 }
 
@@ -147,13 +147,13 @@ func TestTableAsymmetricNATReplyTuple(t *testing.T) {
 		t.Fatalf("GetMeta(client_tier) = (%v, %v); want gold", tier, ok)
 	}
 
-	// Explicit removal cleans up both primary and alias entries.
-	tbl.Remove(ctx, f)
-	if tbl.Len() != 0 {
-		t.Fatalf("Len() after Remove = %d; want 0", tbl.Len())
+	// Reaping cleans up both primary and alias entries.
+	reaped := tbl.ReapExpired(ctx, time.Now().Add(2*time.Minute))
+	if reaped != 1 || tbl.Stats().Active != 0 {
+		t.Fatalf("ReapExpired = %d, Active = %d; want 1, 0", reaped, tbl.Stats().Active)
 	}
 	if _, _, ok := tbl.Lookup(upstreamToClient); ok {
-		t.Fatal("alias tuple should be removed after Remove")
+		t.Fatal("alias tuple should be removed after ReapExpired")
 	}
 }
 
@@ -202,8 +202,8 @@ func TestTableLifecycleHooks(t *testing.T) {
 	if err != nil || allowed || f != nil {
 		t.Fatalf("expected denied flow, got (%v, %v, %v)", f, allowed, err)
 	}
-	if tbl.Stats().Denied != 1 || tbl.Len() != 0 {
-		t.Fatalf("unexpected stats after deny: %+v", tbl.Stats())
+	if stats := tbl.Stats(); stats.Denied != 1 || stats.Active != 0 {
+		t.Fatalf("unexpected stats after deny: %+v", stats)
 	}
 
 	// Admitted flow: create -> established -> expire.
@@ -229,8 +229,8 @@ func TestTableLifecycleHooks(t *testing.T) {
 
 	// Reap expired flows using a future timestamp.
 	reaped := tbl.ReapExpired(ctx, time.Now().Add(time.Second))
-	if reaped != 1 || tbl.Len() != 0 {
-		t.Fatalf("ReapExpired = %d, Len = %d; want 1, 0", reaped, tbl.Len())
+	if reaped != 1 || tbl.Stats().Active != 0 {
+		t.Fatalf("ReapExpired = %d, Active = %d; want 1, 0", reaped, tbl.Stats().Active)
 	}
 	if expCount.Load() != 1 || lastExpFwd.Load() != 1 || lastExpRev.Load() != 2 || lastExpTag.Load() != "vip" {
 		t.Fatalf("unexpected expire hook data: count=%d fwd=%d rev=%d tag=%v",
@@ -281,8 +281,8 @@ func TestTableMaxFlowsAndTimeouts(t *testing.T) {
 	// Marking f1 as Closing gives it the shorter closing timeout.
 	f1.SetState(flow.StateClosing)
 	reaped := tbl.ReapExpired(ctx, time.Now().Add(80*time.Millisecond))
-	if reaped != 1 || tbl.Len() != 1 {
-		t.Fatalf("reaped=%d len=%d; want 1, 1", reaped, tbl.Len())
+	if reaped != 1 || tbl.Stats().Active != 1 {
+		t.Fatalf("reaped=%d active=%d; want 1, 1", reaped, tbl.Stats().Active)
 	}
 }
 
@@ -325,8 +325,8 @@ func TestTableConcurrentAccess(t *testing.T) {
 	if err := tbl.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if tbl.Len() != 0 {
-		t.Fatalf("Len after Close = %d; want 0", tbl.Len())
+	if tbl.Stats().Active != 0 {
+		t.Fatalf("Active after Close = %d; want 0", tbl.Stats().Active)
 	}
 }
 
@@ -343,20 +343,22 @@ func TestFlowSetStateRejectsClosedAndInvalid(t *testing.T) {
 		t.Fatalf("Track: (%v, %v, %v)", f, allowed, err)
 	}
 
-	// Setting StateClosed directly must be ignored so Table.Remove / Close can
-	// still evict the flow and decrement active count.
+	// Setting StateClosed directly must be ignored so Table.Close can still
+	// evict the flow and decrement active count.
 	f.SetState(flow.StateClosed)
 	f.SetState(flow.State(99))
 	if f.State() != flow.StateNew {
 		t.Fatalf("State after invalid SetState = %v; want StateNew", f.State())
 	}
 
-	tbl.Remove(context.Background(), f)
-	if f.State() != flow.StateClosed {
-		t.Fatalf("State after Remove = %v; want StateClosed", f.State())
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
-	if tbl.Len() != 0 || tbl.Stats().Expired != 1 {
-		t.Fatalf("after Remove: len=%d stats=%+v; want len=0 expired=1", tbl.Len(), tbl.Stats())
+	if f.State() != flow.StateClosed {
+		t.Fatalf("State after Close = %v; want StateClosed", f.State())
+	}
+	if stats := tbl.Stats(); stats.Active != 0 || stats.Expired != 1 {
+		t.Fatalf("after Close: stats=%+v; want active=0 expired=1", stats)
 	}
 }
 
@@ -478,9 +480,6 @@ func TestTableMaxFlowsStrictUnderConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 
-	if tbl.Len() > limit {
-		t.Fatalf("active flows = %d; exceeded maxFlows=%d", tbl.Len(), limit)
-	}
 	stats := tbl.Stats()
 	if stats.Created != limit || stats.Active != limit {
 		t.Fatalf("unexpected stats: %+v; want created=%d active=%d", stats, limit, limit)
@@ -564,16 +563,14 @@ func TestForeignFlowIgnoredByOtherTable(t *testing.T) {
 	if _, _, ok := t2.Lookup(alias); ok {
 		t.Fatalf("t2.BindReplyTuple registered foreign flow alias")
 	}
-
-	t2.Remove(ctx, f)
 	if stats := t2.Stats(); stats.Active != 0 || stats.Expired != 0 {
-		t.Fatalf("t2.Remove mutated stats for foreign flow: %+v", stats)
+		t.Fatalf("t2 stats mutated for foreign flow: %+v", stats)
 	}
 	if got, _, ok := t1.Lookup(tup); !ok || got != f {
-		t.Fatalf("t2.Remove affected flow in owning table t1")
+		t.Fatalf("t2 affected flow in owning table t1")
 	}
 	if f.State() == flow.StateClosed {
-		t.Fatalf("t2.Remove closed foreign flow")
+		t.Fatalf("foreign flow unexpectedly closed")
 	}
 }
 
@@ -651,8 +648,8 @@ func TestTableConcurrentCreateRunsOnCreateOnce(t *testing.T) {
 	if got := createCalls.Load(); got != 1 {
 		t.Fatalf("OnCreate called %d times; want 1", got)
 	}
-	if tbl.Stats().Created != 1 || tbl.Len() != 1 {
-		t.Fatalf("stats=%+v len=%d; want created=1 len=1", tbl.Stats(), tbl.Len())
+	if stats := tbl.Stats(); stats.Created != 1 || stats.Active != 1 {
+		t.Fatalf("stats=%+v; want created=1 active=1", stats)
 	}
 	base := flows[0]
 	if base == nil {
@@ -723,8 +720,8 @@ func TestTableMaxFlowsCountsInFlightCreateHooks(t *testing.T) {
 	close(releaseHook)
 	wg.Wait()
 
-	if tbl.Len() != 2 || tbl.Stats().Rejected != 1 {
-		t.Fatalf("len=%d stats=%+v; want len=2 rejected=1", tbl.Len(), tbl.Stats())
+	if stats := tbl.Stats(); stats.Active != 2 || stats.Rejected != 1 {
+		t.Fatalf("stats=%+v; want active=2 rejected=1", stats)
 	}
 }
 

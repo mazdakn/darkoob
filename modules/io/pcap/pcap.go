@@ -237,16 +237,6 @@ func (w *Writer) Name() string {
 	return w.name
 }
 
-// Path returns the configured output file path.
-func (w *Writer) Path() string {
-	return w.path
-}
-
-// SnapLen returns the configured snapshot length.
-func (w *Writer) SnapLen() uint32 {
-	return w.snapLen
-}
-
 // LinkType returns the configured libpcap LINKTYPE/DLT identifier.
 func (w *Writer) LinkType() uint32 {
 	return w.linkType
@@ -362,19 +352,6 @@ func encodeRecordHeader(dst []byte, tsSec, tsUsec, inclLen, origLen uint32) {
 	binary.LittleEndian.PutUint32(dst[4:8], tsUsec)
 	binary.LittleEndian.PutUint32(dst[8:12], inclLen)
 	binary.LittleEndian.PutUint32(dst[12:16], origLen)
-}
-
-// Flush flushes any buffered PCAP data to the underlying output file.
-func (w *Writer) Flush() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed.Load() {
-		return fmt.Errorf("pcap %q: writer is closed", w.name)
-	}
-	if w.buf != nil {
-		return w.buf.Flush()
-	}
-	return nil
 }
 
 // Close flushes and closes the underlying file (if opened via Path).

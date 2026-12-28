@@ -96,12 +96,6 @@ var ipFlagTable = []flagEntry[IPFlags]{
 	{IPFlagEvil, "EVIL"},
 }
 
-// Has reports whether all flag bits in flag are set in f.
-func (f IPFlags) Has(flag IPFlags) bool { return f&flag == flag }
-
-// HasAny reports whether any flag bit in flag is set in f.
-func (f IPFlags) HasAny(flag IPFlags) bool { return f&flag != 0 }
-
 // String returns a canonical comma-separated list of set IP flags (e.g. "DF,MF"),
 // or "" when no flags are set.
 func (f IPFlags) String() string { return formatFlags(f, ipFlagTable) }
@@ -155,9 +149,6 @@ var tcpFlagTable = []flagEntry[TCPFlags]{
 	{TCPFlagECE, "ECE"},
 	{TCPFlagCWR, "CWR"},
 }
-
-// Has reports whether all flag bits in flag are set in f.
-func (f TCPFlags) Has(flag TCPFlags) bool { return f&flag == flag }
 
 // HasAny reports whether any flag bit in flag is set in f.
 func (f TCPFlags) HasAny(flag TCPFlags) bool { return f&flag != 0 }

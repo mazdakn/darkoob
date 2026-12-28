@@ -16,16 +16,6 @@ import (
 // tracing is enabled via Config.Trace.
 const TraceMetaKey = "filter.trace"
 
-// Result is the outcome of evaluating a packet with Filter.Evaluate.
-type Result struct {
-	// Verdict is the final decision (Accept or Drop), or Undecided if no rule
-	// matched.
-	Verdict Action
-	// Trace lists every rule inspected during evaluation, in the order
-	// evaluated, regardless of whether each one matched.
-	Trace []*Rule
-}
-
 // Config configures an immutable Filter. Zero values default to Name "filter"
 // and DefaultAction Accept.
 type Config struct {
@@ -106,14 +96,6 @@ func (f *Filter) Name() string {
 	return f.name
 }
 
-// Rules returns a snapshot copy of the filter's ordered rules.
-func (f *Filter) Rules() []*Rule {
-	if len(f.rules) == 0 {
-		return nil
-	}
-	return slices.Clone(f.rules)
-}
-
 // Metrics implements engine.MetricsReporter, exposing per-rule packet and byte
 // match counters.
 func (f *Filter) Metrics() []engine.Metric {
@@ -149,16 +131,6 @@ func (f *Filter) Metrics() []engine.Metric {
 		)
 	}
 	return out
-}
-
-// Evaluate inspects pkt against every rule in ascending Order until a rule
-// with Accept or Drop matches.
-func (f *Filter) Evaluate(pkt *packet.Packet) (*Result, error) {
-	if pkt == nil {
-		return nil, fmt.Errorf("filter %q: nil packet", f.name)
-	}
-	verdict, trace := f.evaluate(pkt, true)
-	return &Result{Verdict: verdict, Trace: trace}, nil
 }
 
 // Process implements engine.Transformer. It evaluates pkt against the rule list,

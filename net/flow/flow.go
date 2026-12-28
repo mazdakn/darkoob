@@ -249,9 +249,8 @@ func (f *Flow) State() State {
 
 // SetState updates the flow's lifecycle state to a live state (StateNew,
 // StateEstablished, or StateClosing) unless the flow is already StateClosed.
-// Transitioning a flow to StateClosed must go through Table.Remove,
-// Table.ReapExpired, or Table.Close so table entries and counters stay
-// consistent.
+// Transitioning a flow to StateClosed must go through Table.ReapExpired or
+// Table.Close so table entries and counters stay consistent.
 func (f *Flow) SetState(s State) {
 	if f == nil || (s != StateNew && s != StateEstablished && s != StateClosing) {
 		return

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/modules/transform/filter"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
@@ -34,7 +35,8 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine, err := filter.New(filter.Config{
+	flt, err := filter.New(filter.Config{
+		Trace: true,
 		Rules: []*filter.Rule{allowAPIKey, dropAll},
 	})
 	if err != nil {
@@ -57,30 +59,8 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		Payload: []byte("GET /v1/data HTTP/1.1"),
 	}
 
-	allowedResult, err := engine.Evaluate(allowed)
-	if err != nil {
-		t.Fatalf("Evaluate(allowed) unexpected error: %v", err)
-	}
-	blockedResult, err := engine.Evaluate(blocked)
-	if err != nil {
-		t.Fatalf("Evaluate(blocked) unexpected error: %v", err)
-	}
-
-	expectMatchResult(t, allowedResult, accept, "allow-api-key")
-	if len(allowedResult.Trace) != 1 {
-		t.Fatalf("len(allowedResult.Trace) = %d; want 1", len(allowedResult.Trace))
-	}
-	if allowedResult.Trace[0].Name() != "allow-api-key" {
-		t.Errorf("allowedResult.Trace[0].Name() = %q; want allow-api-key", allowedResult.Trace[0].Name())
-	}
-
-	expectMatchResult(t, blockedResult, filter.Drop, "drop-all")
-	if len(blockedResult.Trace) != 2 {
-		t.Fatalf("len(blockedResult.Trace) = %d; want 2", len(blockedResult.Trace))
-	}
-	if blockedResult.Trace[1].Name() != "drop-all" {
-		t.Errorf("blockedResult.Trace[1].Name() = %q; want drop-all", blockedResult.Trace[1].Name())
-	}
+	expectProcessResult(t, flt, allowed, engine.Continue, "allow-api-key", 1)
+	expectProcessResult(t, flt, blocked, engine.Drop, "drop-all", 2)
 
 	if got := allowAPIKey.PacketCount(); got != 1 {
 		t.Errorf("allowAPIKey.PacketCount() = %d; want 1", got)

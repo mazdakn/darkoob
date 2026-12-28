@@ -6,23 +6,11 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
-
-func expectMatchResult(t *testing.T, result *Result, expectedVerdict Action, expectedRule string) {
-	t.Helper()
-	if result.Verdict != expectedVerdict {
-		t.Errorf("expected verdict %v, got %v", expectedVerdict, result.Verdict)
-	}
-	if len(result.Trace) == 0 {
-		t.Fatal("expected non-empty trace")
-	}
-	if last := result.Trace[len(result.Trace)-1].Name(); last != expectedRule {
-		t.Errorf("expected last trace rule %q, got %q", expectedRule, last)
-	}
-}
 
 func newRule(cfg RuleConfig) *Rule {
 	r, err := NewRule(cfg)
@@ -42,12 +30,12 @@ func mustNewFilter(t *testing.T, cfg Config) *Filter {
 }
 
 func TestNew(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-	if engine == nil {
-		t.Fatal("New() returned nil engine")
+	flt := mustNewFilter(t, Config{})
+	if flt == nil {
+		t.Fatal("New() returned nil filter")
 	}
-	if rules := engine.Rules(); rules != nil {
-		t.Errorf("engine.Rules() = %v; want nil", rules)
+	if len(flt.rules) != 0 {
+		t.Errorf("flt.rules = %v; want empty", flt.rules)
 	}
 }
 
@@ -62,26 +50,26 @@ func TestNewRulesSortAscending(t *testing.T) {
 	rule2 := newRule(RuleConfig{Name: "rule2", Order: 30, Action: Accept})
 	rule3 := newRule(RuleConfig{Name: "rule3", Order: 20, Action: Accept})
 
-	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2, rule3}})
+	input := []*Rule{rule1, rule2, rule3}
+	flt := mustNewFilter(t, Config{Rules: input})
 
-	rules := engine.Rules()
-	if len(rules) != 3 {
-		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
+	if len(flt.rules) != 3 {
+		t.Fatalf("len(flt.rules) = %d; want 3", len(flt.rules))
 	}
-	if rules[0].Order() != 10 {
-		t.Errorf("rules[0].Order() = %d; want 10", rules[0].Order())
+	if flt.rules[0].order != 10 {
+		t.Errorf("rules[0].order = %d; want 10", flt.rules[0].order)
 	}
-	if rules[1].Order() != 20 {
-		t.Errorf("rules[1].Order() = %d; want 20", rules[1].Order())
+	if flt.rules[1].order != 20 {
+		t.Errorf("rules[1].order = %d; want 20", flt.rules[1].order)
 	}
-	if rules[2].Order() != 30 {
-		t.Errorf("rules[2].Order() = %d; want 30", rules[2].Order())
+	if flt.rules[2].order != 30 {
+		t.Errorf("rules[2].order = %d; want 30", flt.rules[2].order)
 	}
 
-	// Mutating the returned snapshot must not affect the filter.
-	rules[0] = nil
-	if engine.Rules()[0] == nil {
-		t.Error("mutating Rules() snapshot affected Filter internal slice")
+	// Mutating the caller's slice must not affect the filter.
+	input[0] = nil
+	if flt.rules[0] == nil {
+		t.Error("mutating caller Rules slice affected Filter internal slice")
 	}
 }
 
@@ -90,20 +78,19 @@ func TestNewRulesSortStableForEqualOrders(t *testing.T) {
 	rule2 := newRule(RuleConfig{Name: "rule2", Action: Drop})
 	rule3 := newRule(RuleConfig{Name: "rule3", Action: Accept})
 
-	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2, rule3}})
+	flt := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2, rule3}})
 
-	rules := engine.Rules()
-	if len(rules) != 3 {
-		t.Fatalf("len(engine.Rules()) = %d; want 3", len(rules))
+	if len(flt.rules) != 3 {
+		t.Fatalf("len(flt.rules) = %d; want 3", len(flt.rules))
 	}
-	if rules[0].Name() != "rule1" {
-		t.Errorf("rules[0].Name() = %q; want rule1", rules[0].Name())
+	if flt.rules[0].Name() != "rule1" {
+		t.Errorf("rules[0].Name() = %q; want rule1", flt.rules[0].Name())
 	}
-	if rules[1].Name() != "rule2" {
-		t.Errorf("rules[1].Name() = %q; want rule2", rules[1].Name())
+	if flt.rules[1].Name() != "rule2" {
+		t.Errorf("rules[1].Name() = %q; want rule2", flt.rules[1].Name())
 	}
-	if rules[2].Name() != "rule3" {
-		t.Errorf("rules[2].Name() = %q; want rule3", rules[2].Name())
+	if flt.rules[2].Name() != "rule3" {
+		t.Errorf("rules[2].Name() = %q; want rule3", flt.rules[2].Name())
 	}
 }
 
@@ -133,24 +120,13 @@ func TestNewAllowsRepeatedAnonymousRules(t *testing.T) {
 	rule1 := newRule(RuleConfig{Action: Accept})
 	rule2 := newRule(RuleConfig{Action: Drop})
 
-	engine := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2}})
-	if len(engine.Rules()) != 2 {
-		t.Errorf("len(engine.Rules()) = %d; want 2", len(engine.Rules()))
+	flt := mustNewFilter(t, Config{Rules: []*Rule{rule1, rule2}})
+	if len(flt.rules) != 2 {
+		t.Errorf("len(flt.rules) = %d; want 2", len(flt.rules))
 	}
 }
 
-func TestEvaluateNilPacketFails(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
-	result, err := engine.Evaluate(nil)
-	if err == nil {
-		t.Fatal("Evaluate(nil) expected error, got nil")
-	}
-	if result != nil {
-		t.Errorf("Evaluate(nil) expected nil result, got %v", result)
-	}
-}
-
-func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
+func TestProcessUsesAscendingRuleOrder(t *testing.T) {
 	highOrderDrop := newRule(RuleConfig{
 		Name:   "high-drop",
 		Order:  100,
@@ -164,25 +140,26 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 		Match:  Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}},
 	})
 
-	engine := mustNewFilter(t, Config{Rules: []*Rule{highOrderDrop, lowOrderAccept}})
+	flt := mustNewFilter(t, Config{Trace: true, Rules: []*Rule{highOrderDrop, lowOrderAccept}})
 
 	pkt := &packet.Packet{
 		Src:   netip.MustParseAddrPort("10.0.0.1:12345"),
 		Dst:   netip.MustParseAddrPort("1.1.1.1:80"),
 		Proto: proto.TCP,
 	}
-	result, err := engine.Evaluate(pkt)
-	if err != nil {
-		t.Fatalf("engine.Evaluate unexpected error: %v", err)
+	out, act, err := flt.Process(context.Background(), pkt)
+	if err != nil || act != engine.Continue || out != pkt {
+		t.Fatalf("Process = (%v, %v, %v); want (pkt, Continue, nil)", out, act, err)
 	}
-	expectMatchResult(t, result, Accept, "low-accept")
-	if len(result.Trace) != 1 {
-		t.Fatalf("len(result.Trace) = %d; want 1", len(result.Trace))
+	trace, _ := pkt.GetMeta(TraceMetaKey)
+	rules := trace.([]*Rule)
+	if len(rules) != 1 || rules[0].Name() != "low-accept" {
+		t.Fatalf("trace = %v; want [low-accept]", rules)
 	}
 }
 
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
-	engine := mustNewFilter(t, Config{
+	flt := mustNewFilter(t, Config{
 		Rules: []*Rule{newRule(RuleConfig{
 			Name:   "allow-https",
 			Match:  Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{443}},
@@ -195,33 +172,27 @@ func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 		Dst:   netip.MustParseAddrPort("1.1.1.1:80"),
 		Proto: proto.TCP,
 	}
-	result, err := engine.Evaluate(pkt)
-	if err != nil {
-		t.Fatalf("Evaluate unexpected error: %v", err)
+	verdict, trace := flt.evaluate(pkt, true)
+	if verdict != Undecided {
+		t.Errorf("verdict = %v; want %v", verdict, Undecided)
 	}
-	if result.Verdict != Undecided {
-		t.Errorf("result.Verdict = %v; want %v", result.Verdict, Undecided)
-	}
-	if len(result.Trace) != 1 || result.Trace[0].Name() != "allow-https" {
-		t.Errorf("result.Trace = %v; want [allow-https]", result.Trace)
+	if len(trace) != 1 || trace[0].Name() != "allow-https" {
+		t.Errorf("trace = %v; want [allow-https]", trace)
 	}
 }
 
-func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
-	engine := mustNewFilter(t, Config{})
+func TestEvaluateEmptyFilterReturnsUndecided(t *testing.T) {
+	flt := mustNewFilter(t, Config{})
 	pkt := &packet.Packet{
 		Src: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), 0),
 		Dst: netip.AddrPortFrom(netip.MustParseAddr("1.1.1.1"), 0),
 	}
-	result, err := engine.Evaluate(pkt)
-	if err != nil {
-		t.Fatalf("Evaluate unexpected error: %v", err)
+	verdict, trace := flt.evaluate(pkt, true)
+	if verdict != Undecided {
+		t.Errorf("verdict = %v; want %v", verdict, Undecided)
 	}
-	if result.Verdict != Undecided {
-		t.Errorf("result.Verdict = %v; want %v", result.Verdict, Undecided)
-	}
-	if len(result.Trace) != 0 {
-		t.Errorf("len(result.Trace) = %d; want 0", len(result.Trace))
+	if len(trace) != 0 {
+		t.Errorf("len(trace) = %d; want 0", len(trace))
 	}
 }
 
@@ -276,14 +247,14 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 		t.Fatalf("Track fwd: %v", err)
 	}
 
-	// Untracked packet does not match stateful rules -> Undecided.
+	// Untracked packet does not match stateful rules -> falls through to DefaultAction (Drop).
 	untracked := &packet.Packet{
 		Proto: proto.UDP,
 		Src:   netip.MustParseAddrPort("10.0.0.1:50000"),
 		Dst:   netip.MustParseAddrPort("10.0.0.2:53"),
 	}
-	if res, err := flt.Evaluate(untracked); err != nil || res.Verdict != Undecided {
-		t.Fatalf("untracked verdict = (%v, %v); want (Undecided, nil)", res.Verdict, err)
+	if _, act, err := flt.Process(ctx, untracked); err != nil || act != engine.Drop {
+		t.Fatalf("untracked action = (%v, %v); want (Drop, nil)", act, err)
 	}
 
 	// Tracked new forward DNS query matches allow-new-dns.
@@ -294,8 +265,8 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 		Flow:      f,
 		Direction: dir,
 	}
-	if res, err := flt.Evaluate(fwdPkt); err != nil || res.Verdict != Accept {
-		t.Fatalf("fwd new verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
+	if _, act, err := flt.Process(ctx, fwdPkt); err != nil || act != engine.Continue {
+		t.Fatalf("fwd new action = (%v, %v); want (Continue, nil)", act, err)
 	}
 
 	// Reverse packet transitions flow to StateEstablished and matches allow-est-rev.
@@ -310,7 +281,7 @@ func TestStatefulFilterFlowStateAndDirection(t *testing.T) {
 		Flow:      fRev,
 		Direction: dirRev,
 	}
-	if res, err := flt.Evaluate(revPkt); err != nil || res.Verdict != Accept {
-		t.Fatalf("rev established verdict = (%v, %v); want (Accept, nil)", res.Verdict, err)
+	if _, act, err := flt.Process(ctx, revPkt); err != nil || act != engine.Continue {
+		t.Fatalf("rev established action = (%v, %v); want (Continue, nil)", act, err)
 	}
 }

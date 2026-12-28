@@ -88,8 +88,8 @@ func TestDeviceReadAndReplyOutput(t *testing.T) {
 	}
 	defer func() { _ = dev.Close() }()
 
-	if dev.Name() != "wg0-tun" || dev.Interface() != "wg0" || dev.MTU() != 1420 {
-		t.Fatalf("unexpected device metadata: name=%q iface=%q mtu=%d", dev.Name(), dev.Interface(), dev.MTU())
+	if dev.Name() != "wg0-tun" || dev.iface != "wg0" || dev.mtu != 1420 {
+		t.Fatalf("unexpected device metadata: name=%q iface=%q mtu=%d", dev.Name(), dev.iface, dev.mtu)
 	}
 
 	raw := buildRawIPv4UDP(
@@ -151,7 +151,7 @@ func TestDeviceValidation(t *testing.T) {
 		t.Fatalf("New with address/up error: %v", err)
 	}
 	defer func() { _ = dev.Close() }()
-	if dev.Address() != "10.100.0.1/24" {
-		t.Fatalf("Address() = %q, want 10.100.0.1/24", dev.Address())
+	if dev.address != "10.100.0.1/24" {
+		t.Fatalf("address = %q, want 10.100.0.1/24", dev.address)
 	}
 }

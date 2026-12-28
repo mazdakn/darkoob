@@ -437,13 +437,12 @@ func (e *scriptEnv) validateOutputEndpoint(ep *endpointHandle) error {
 			return fmt.Errorf("references disabled chain %q", ep.module)
 		}
 		return nil
-	case kindFanOut, kindRouter:
-		return nil
 	case kindIO:
 		return e.validateIOEndpoint(ep, false)
-	default:
-		return fmt.Errorf("unsupported output kind %q", ep.kind)
+	case kindFanOut, kindRouter:
+		return nil
 	}
+	return nil
 }
 
 func (e *scriptEnv) validate() error {

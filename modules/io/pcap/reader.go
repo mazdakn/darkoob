@@ -61,7 +61,6 @@ type readDeadliner interface {
 type Reader struct {
 	name       string
 	path       string
-	snapLen    uint32
 	linkType   uint32
 	byteOrder  binary.ByteOrder
 	nanoSec    bool
@@ -127,7 +126,6 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 		return nil, fmt.Errorf("pcap reader %q: %w", cfg.Name, err)
 	}
 
-	snapLen := order.Uint32(hdr[16:20])
 	linkType := order.Uint32(hdr[20:24])
 
 	dl, _ := src.(readDeadliner)
@@ -136,7 +134,6 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 	return &Reader{
 		name:       cfg.Name,
 		path:       cfg.Path,
-		snapLen:    snapLen,
 		linkType:   linkType,
 		byteOrder:  order,
 		nanoSec:    nano,
@@ -166,12 +163,6 @@ func parseMagic(b []byte) (binary.ByteOrder, bool, error) {
 
 // Name returns the module name.
 func (r *Reader) Name() string { return r.name }
-
-// Path returns the configured input file path (empty when constructed with Reader).
-func (r *Reader) Path() string { return r.path }
-
-// SnapLen returns the snapshot length declared in the pcap global header.
-func (r *Reader) SnapLen() uint32 { return r.snapLen }
 
 // LinkType returns the libpcap LINKTYPE/DLT declared in the pcap global header.
 func (r *Reader) LinkType() uint32 { return r.linkType }

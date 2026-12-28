@@ -20,7 +20,7 @@ type Packet struct {
 
 	// Payload holds the packet's L4 payload bytes (or raw frame bytes for
 	// non-IP captures). For decoded L3 packets, Payload may sub-slice
-	// Capture.Raw; treat its backing array as read-only and use SetPayload or
+	// Capture.Raw; treat its backing array as read-only and use
 	// SetPayloadOwned when modifying payload contents so stale raw capture
 	// bytes are invalidated.
 	Payload []byte
@@ -102,19 +102,10 @@ func (p *Packet) InvalidateCaptureRaw() {
 	p.Capture.OrigLen = 0
 }
 
-// SetPayload replaces p.Payload with a copy of payload, adjusts p.Size to
-// reflect the length change while preserving header overhead when p.Size > 0,
-// and invalidates any cached raw capture bytes.
-func (p *Packet) SetPayload(payload []byte) {
-	if p == nil {
-		return
-	}
-	p.SetPayloadOwned(bytes.Clone(payload))
-}
-
 // SetPayloadOwned replaces p.Payload with payload without copying, taking
-// ownership of the slice. It adjusts p.Size and invalidates cached raw capture
-// bytes identically to SetPayload.
+// ownership of the slice, adjusts p.Size to reflect the length change while
+// preserving header overhead when p.Size > 0, and invalidates any cached raw
+// capture bytes.
 func (p *Packet) SetPayloadOwned(payload []byte) {
 	if p == nil {
 		return

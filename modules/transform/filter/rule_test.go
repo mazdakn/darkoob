@@ -413,13 +413,13 @@ func TestRuleByteCounter(t *testing.T) {
 
 func TestRuleAccessors(t *testing.T) {
 	ruleNoName := mustNew(RuleConfig{Action: Accept, Match: Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}}})
-	if ruleNoName.Name() != "" || ruleNoName.Order() != 0 || ruleNoName.Action() != Accept {
-		t.Errorf("got (%q, %d, %v); want (\"\", 0, Accept)", ruleNoName.Name(), ruleNoName.Order(), ruleNoName.Action())
+	if ruleNoName.Name() != "" || ruleNoName.order != 0 || ruleNoName.action != Accept {
+		t.Errorf("got (%q, %d, %v); want (\"\", 0, Accept)", ruleNoName.Name(), ruleNoName.order, ruleNoName.action)
 	}
 
 	ruleWithName := mustNew(RuleConfig{Action: Drop, Order: 42, Match: Criteria{Protos: []proto.Proto{proto.TCP}, DstPorts: []uint16{80}}, Name: "block-http"})
-	if ruleWithName.Name() != "block-http" || ruleWithName.Order() != 42 || ruleWithName.Action() != Drop {
-		t.Errorf("got (%q, %d, %v); want (block-http, 42, Drop)", ruleWithName.Name(), ruleWithName.Order(), ruleWithName.Action())
+	if ruleWithName.Name() != "block-http" || ruleWithName.order != 42 || ruleWithName.action != Drop {
+		t.Errorf("got (%q, %d, %v); want (block-http, 42, Drop)", ruleWithName.Name(), ruleWithName.order, ruleWithName.action)
 	}
 }
 

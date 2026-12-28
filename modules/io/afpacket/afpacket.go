@@ -73,9 +73,8 @@ type Capture struct {
 	logger     *slog.Logger
 	src        packetSource
 
-	ifaceCacheMu sync.Mutex
-	ifaceCache   map[int]ifaceCacheEntry
-	closeOnce    sync.Once
+	ifaceCache map[int]ifaceCacheEntry
+	closeOnce  sync.Once
 }
 
 var (
@@ -128,16 +127,6 @@ func (c *Capture) Name() string {
 	return c.name
 }
 
-// Interface returns the configured interface name (or "any").
-func (c *Capture) Interface() string {
-	return c.iface
-}
-
-// SnapLen returns the configured snapshot length in bytes.
-func (c *Capture) SnapLen() int {
-	return c.snapLen
-}
-
 // Status returns the capture's startup log message and attributes.
 func (c *Capture) Status() (string, []slog.Attr) {
 	return "afpacket capture active", []slog.Attr{
@@ -184,19 +173,15 @@ func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 	if ifIndex <= 0 {
 		return ""
 	}
-	c.ifaceCacheMu.Lock()
 	if entry, ok := c.ifaceCache[ifIndex]; ok && now.Before(entry.expiresAt) {
-		c.ifaceCacheMu.Unlock()
 		return entry.name
 	}
-	c.ifaceCacheMu.Unlock()
 
 	iface, err := net.InterfaceByIndex(ifIndex)
 	if err != nil {
 		return ""
 	}
 
-	c.ifaceCacheMu.Lock()
 	if len(c.ifaceCache) >= maxIfaceCacheEntries {
 		for k, v := range c.ifaceCache {
 			if !now.Before(v.expiresAt) {
@@ -211,6 +196,5 @@ func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 		name:      iface.Name,
 		expiresAt: now.Add(ifaceCacheTTL),
 	}
-	c.ifaceCacheMu.Unlock()
 	return iface.Name
 }

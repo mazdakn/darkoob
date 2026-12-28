@@ -312,12 +312,6 @@ type Rule struct {
 // Name returns the rule's optional identifier.
 func (r *Rule) Name() string { return r.name }
 
-// Order returns the rule's ascending evaluation priority.
-func (r *Rule) Order() uint64 { return r.order }
-
-// Action returns the rule's verdict (Accept, Drop, or Undecided).
-func (r *Rule) Action() Action { return r.action }
-
 func (r *Rule) Match(pkt *packet.Packet) bool {
 	if pkt == nil {
 		return false

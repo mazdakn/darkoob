@@ -334,7 +334,7 @@ func (t *Table) Track(ctx context.Context, tuple Tuple, packetBytes int, payload
 			}
 			// Stale entry encountered before the reaper ran: evict only if still
 			// idle so a concurrent packet refresh is not lost.
-			if !t.expireFlowIfIdle(ctx, entry.flow, now, true) && entry.flow.State() != StateClosed {
+			if !t.expireFlowIfIdle(ctx, entry.flow, now) && entry.flow.State() != StateClosed {
 				t.touchExisting(ctx, entry.flow, entry.dir, packetBytes, now)
 				return entry.flow, entry.dir, true, nil
 			}
@@ -546,14 +546,6 @@ func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
 	sh.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
 }
 
-// Remove explicitly removes f from the table and fires on_expire hooks.
-func (t *Table) Remove(ctx context.Context, f *Flow) {
-	if t == nil || f == nil {
-		return
-	}
-	t.expireFlowIfIdle(ctx, f, time.Now(), false)
-}
-
 func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
 	var flows []*Flow
 	for i := range t.shards {
@@ -594,18 +586,6 @@ func (t *Table) RunReaper(ctx context.Context) {
 			t.ReapExpired(ctx, now)
 		}
 	}
-}
-
-// Len returns the current number of active flows in the table.
-func (t *Table) Len() int {
-	if t == nil {
-		return 0
-	}
-	n := t.active.Load()
-	if n < 0 {
-		return 0
-	}
-	return int(n)
 }
 
 // Stats returns a point-in-time snapshot of the table's counters.
@@ -800,8 +780,8 @@ func (t *Table) expireFlowsBatch(ctx context.Context, flows []*Flow, now time.Ti
 	return reaped
 }
 
-func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, checkIdle bool) bool {
-	prevState, claimed := t.claimFlowClose(f, now, checkIdle)
+func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time) bool {
+	prevState, claimed := t.claimFlowClose(f, now, true)
 	if !claimed {
 		return false
 	}

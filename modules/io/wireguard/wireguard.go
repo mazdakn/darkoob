@@ -235,9 +235,6 @@ func New(cfg Config) (*Tunnel, error) {
 // Name returns the module name.
 func (t *Tunnel) Name() string { return t.name }
 
-// MTU returns the configured virtual TUN MTU in bytes.
-func (t *Tunnel) MTU() int { return t.mtu }
-
 // ListenPort returns the active local UDP port bound by WireGuard.
 func (t *Tunnel) ListenPort() int { return t.listenPort }
 

@@ -195,10 +195,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 // Name returns the module name.
 func (c *Client) Name() string { return c.name }
 
-// RemoteAddr returns the configured static upstream address, or an invalid
-// AddrPort when routing dynamically via pkt.Dst.
-func (c *Client) RemoteAddr() netip.AddrPort { return c.remoteAddr }
-
 // Status returns the client's startup log message and attributes.
 func (c *Client) Status() (string, []slog.Attr) {
 	return session.ClientStatus("udp client active", c.remoteAddr, c.bidirectional)

@@ -125,8 +125,8 @@ func TestWriterRawCaptureMetadataAndTruncation(t *testing.T) {
 	}
 	defer func() { _ = w.Close() }()
 
-	if w.Name() != "cap-out" || w.SnapLen() != 16 || w.LinkType() != LinkTypeRaw {
-		t.Fatalf("unexpected getters: name=%q snap=%d lt=%d", w.Name(), w.SnapLen(), w.LinkType())
+	if w.Name() != "cap-out" || w.snapLen != 16 || w.LinkType() != LinkTypeRaw {
+		t.Fatalf("unexpected writer attrs: name=%q snap=%d lt=%d", w.Name(), w.snapLen, w.LinkType())
 	}
 
 	ts := time.Unix(1700000123, 456789000)
@@ -234,8 +234,8 @@ func TestWriterFileMaxPacketsAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if w.Path() != outPath {
-		t.Fatalf("Path = %q; want %q", w.Path(), outPath)
+	if w.path != outPath {
+		t.Fatalf("path = %q; want %q", w.path, outPath)
 	}
 
 	var wg sync.WaitGroup
@@ -511,27 +511,13 @@ func TestWriterBufferedFileFlushAndClose(t *testing.T) {
 	if err := w.Write(context.Background(), pkt); err != nil {
 		t.Fatalf("Write 1: %v", err)
 	}
-	if err := w.Flush(); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-	data, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatalf("ReadFile after Flush: %v", err)
-	}
-	if _, _, recs := parsePcapStream(t, data); len(recs) != 1 {
-		t.Fatalf("records after Flush = %d; want 1", len(recs))
-	}
-
 	if err := w.Write(context.Background(), pkt); err != nil {
 		t.Fatalf("Write 2: %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := w.Flush(); err == nil {
-		t.Fatal("expected Flush on closed writer to fail")
-	}
-	data, err = os.ReadFile(outPath)
+	data, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatalf("ReadFile after Close: %v", err)
 	}

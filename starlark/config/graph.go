@@ -72,10 +72,8 @@ func (e *scriptEnv) renderGraph(format string) string {
 			return nodeID(kindIO, ep.String(), "io: "+ep.String())
 		case kindFanOut, kindRouter:
 			return nodeID(ep.kind, ep.module, string(ep.kind)+": "+ep.module)
-		case kindChain:
-			return nodeID(kindChain, ep.module, e.chainLabel(ep.module))
 		default:
-			return nodeID(ep.kind, ep.String(), ep.String())
+			return nodeID(kindChain, ep.module, e.chainLabel(ep.module))
 		}
 	}
 

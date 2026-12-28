@@ -1,24 +1,43 @@
 package filter_test
 
 import (
+	"context"
 	"net/netip"
 	"testing"
 
+	"github.com/mazdakn/darkoob/engine"
 	"github.com/mazdakn/darkoob/modules/transform/filter"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
 
-func expectMatchResult(t *testing.T, result *filter.Result, expectedVerdict filter.Action, expectedRule string) {
+func expectProcessResult(t *testing.T, flt *filter.Filter, pkt *packet.Packet, wantAction engine.Action, wantRule string, wantTraceLen int) {
 	t.Helper()
-	if result.Verdict != expectedVerdict {
-		t.Errorf("expected verdict %v, got %v", expectedVerdict, result.Verdict)
+	out, act, err := flt.Process(context.Background(), pkt)
+	if err != nil {
+		t.Fatalf("Process(%s) unexpected error: %v", pkt.Name, err)
 	}
-	if len(result.Trace) == 0 {
-		t.Fatal("expected non-empty trace")
+	if act != wantAction {
+		t.Errorf("Process(%s) action = %v; want %v", pkt.Name, act, wantAction)
 	}
-	if last := result.Trace[len(result.Trace)-1].Name(); last != expectedRule {
-		t.Errorf("expected last trace rule %q, got %q", expectedRule, last)
+	if wantAction == engine.Continue && out != pkt {
+		t.Errorf("Process(%s) returned %p; want %p", pkt.Name, out, pkt)
+	}
+	if wantAction == engine.Drop && out != nil {
+		t.Errorf("Process(%s) returned non-nil packet on Drop", pkt.Name)
+	}
+	rawTrace, ok := pkt.GetMeta(filter.TraceMetaKey)
+	if !ok {
+		t.Fatalf("Process(%s): missing trace metadata", pkt.Name)
+	}
+	trace := rawTrace.([]*filter.Rule)
+	if len(trace) != wantTraceLen {
+		t.Fatalf("Process(%s): len(trace) = %d; want %d", pkt.Name, len(trace), wantTraceLen)
+	}
+	if wantRule != "" {
+		if last := trace[len(trace)-1].Name(); last != wantRule {
+			t.Errorf("Process(%s): last trace rule = %q; want %q", pkt.Name, last, wantRule)
+		}
 	}
 }
 
@@ -80,7 +99,8 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine, err := filter.New(filter.Config{
+	flt, err := filter.New(filter.Config{
+		Trace: true,
 		Rules: []*filter.Rule{allowAdminWeb, allowDNS, dropAll},
 	})
 	if err != nil {
@@ -108,33 +128,9 @@ func TestPolicyAcrossPublicPackages(t *testing.T) {
 		Proto:        tcp,
 	}
 
-	requestResult, err := engine.Evaluate(request)
-	if err != nil {
-		t.Fatalf("Evaluate(request) unexpected error: %v", err)
-	}
-	dnsQueryResult, err := engine.Evaluate(dnsQuery)
-	if err != nil {
-		t.Fatalf("Evaluate(dnsQuery) unexpected error: %v", err)
-	}
-	outsiderResult, err := engine.Evaluate(outsider)
-	if err != nil {
-		t.Fatalf("Evaluate(outsider) unexpected error: %v", err)
-	}
-
-	expectMatchResult(t, requestResult, accept, "allow-admin-web")
-	if len(requestResult.Trace) != 1 {
-		t.Fatalf("len(requestResult.Trace) = %d; want 1", len(requestResult.Trace))
-	}
-
-	expectMatchResult(t, dnsQueryResult, accept, "allow-public-dns")
-	if len(dnsQueryResult.Trace) != 2 {
-		t.Fatalf("len(dnsQueryResult.Trace) = %d; want 2", len(dnsQueryResult.Trace))
-	}
-
-	expectMatchResult(t, outsiderResult, drop, "drop-all")
-	if len(outsiderResult.Trace) != 3 {
-		t.Fatalf("len(outsiderResult.Trace) = %d; want 3", len(outsiderResult.Trace))
-	}
+	expectProcessResult(t, flt, request, engine.Continue, "allow-admin-web", 1)
+	expectProcessResult(t, flt, dnsQuery, engine.Continue, "allow-public-dns", 2)
+	expectProcessResult(t, flt, outsider, engine.Drop, "drop-all", 3)
 
 	if got := allowAdminWeb.PacketCount(); got != 1 {
 		t.Errorf("allowAdminWeb.PacketCount() = %d; want 1", got)
@@ -179,43 +175,30 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine, err := filter.New(filter.Config{
-		Rules: []*filter.Rule{dropApp, allowTrustedApp},
+	flt, err := filter.New(filter.Config{
+		DefaultAction: drop,
+		Trace:         true,
+		Rules:         []*filter.Rule{dropApp, allowTrustedApp},
 	})
 	if err != nil {
 		t.Fatalf("filter.New unexpected error: %v", err)
 	}
 
 	trustedPkt := &packet.Packet{
+		Name:  "trusted",
 		Src:   netip.MustParseAddrPort("192.0.2.25:45000"),
 		Dst:   netip.MustParseAddrPort("198.51.100.10:8080"),
 		Proto: tcp,
 	}
 	unmatchedPkt := &packet.Packet{
+		Name:  "unmatched",
 		Src:   netip.MustParseAddrPort("198.51.100.5:45001"),
 		Dst:   netip.MustParseAddrPort("198.51.100.10:9090"),
 		Proto: tcp,
 	}
 
-	trustedResult, err := engine.Evaluate(trustedPkt)
-	if err != nil {
-		t.Fatalf("Evaluate(trustedPkt) unexpected error: %v", err)
-	}
-	expectMatchResult(t, trustedResult, accept, "allow-trusted-app")
-	if len(trustedResult.Trace) != 1 {
-		t.Fatalf("len(trustedResult.Trace) = %d; want 1", len(trustedResult.Trace))
-	}
-
-	unmatchedResult, err := engine.Evaluate(unmatchedPkt)
-	if err != nil {
-		t.Fatalf("Evaluate(unmatchedPkt) unexpected error: %v", err)
-	}
-	if unmatchedResult.Verdict != filter.Undecided {
-		t.Errorf("unmatchedResult.Verdict = %v; want %v", unmatchedResult.Verdict, filter.Undecided)
-	}
-	if len(unmatchedResult.Trace) != 2 {
-		t.Fatalf("len(unmatchedResult.Trace) = %d; want 2", len(unmatchedResult.Trace))
-	}
+	expectProcessResult(t, flt, trustedPkt, engine.Continue, "allow-trusted-app", 1)
+	expectProcessResult(t, flt, unmatchedPkt, engine.Drop, "", 2)
 
 	if got := allowTrustedApp.PacketCount(); got != 1 {
 		t.Errorf("allowTrustedApp.PacketCount() = %d; want 1", got)

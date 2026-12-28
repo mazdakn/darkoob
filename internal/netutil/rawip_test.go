@@ -525,7 +525,7 @@ func TestDecodeRawIPRichHeaders(t *testing.T) {
 		if !ok || pkt.IP == nil {
 			t.Fatalf("DecodeRawIP failed: ok=%v ip=%v", ok, pkt.IP)
 		}
-		if !pkt.IP.Flags.Has(packet.IPFlagMF) || pkt.IP.FragOffset != 0 || !pkt.IP.IsFragment() {
+		if pkt.IP.Flags&packet.IPFlagMF == 0 || pkt.IP.FragOffset != 0 || !pkt.IP.IsFragment() {
 			t.Fatalf("expected initial fragment metadata, got %+v", pkt.IP)
 		}
 	})
