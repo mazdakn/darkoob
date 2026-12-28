@@ -286,7 +286,7 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 		maxReassembledHSLn = 16384
 	)
 	// TLS record header: type(1)=0x16, version(2)=0x03 0x00..0x04, length(2).
-	if len(b) < 5+4 || b[0] != 0x16 || b[1] != 0x03 || b[2] > 0x04 {
+	if len(b) < 6 || b[0] != 0x16 || b[1] != 0x03 || b[2] > 0x04 {
 		return "", "", false
 	}
 	recLen := int(binary.BigEndian.Uint16(b[3:5]))
@@ -296,16 +296,23 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 	recEnd := min(5+recLen, len(b))
 	hs := b[5:recEnd]
 
-	// Handshake header: type(1)=0x01 (ClientHello), length(3).
-	if len(hs) < 4 || hs[0] != 0x01 {
+	// Handshake type must be 0x01 (ClientHello). Reassemble consecutive 0x16
+	// TLS records within b before parsing (including 1-3 byte first records)
+	// so record fragmentation cannot hide the handshake length or SNI/ALPN.
+	if len(hs) == 0 || hs[0] != 0x01 {
 		return "", "", false
 	}
-	hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
-	// If the ClientHello is fragmented across multiple consecutive 0x16 TLS
-	// records within b, reassemble them before parsing so split records cannot
-	// hide SNI/ALPN extensions.
-	if len(hs) < 4+hsLen && 5+recLen < len(b) && b[5+recLen] == 0x16 {
-		want := min(4+hsLen, maxReassembledHSLn)
+	needMore := len(hs) < 4
+	if !needMore {
+		hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
+		needMore = len(hs) < 4+hsLen
+	}
+	if needMore && 5+recLen < len(b) && b[5+recLen] == 0x16 {
+		want := maxReassembledHSLn
+		if len(hs) >= 4 {
+			hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
+			want = min(4+hsLen, maxReassembledHSLn)
+		}
 		assembled := make([]byte, 0, min(want, len(b)))
 		assembled = append(assembled, hs...)
 		off := 5 + recLen
@@ -317,6 +324,13 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 			end := min(off+5+rl, len(b))
 			take := min(end-(off+5), want-len(assembled))
 			assembled = append(assembled, b[off+5:off+5+take]...)
+			if want == maxReassembledHSLn && len(assembled) >= 4 {
+				hsLen := int(assembled[1])<<16 | int(assembled[2])<<8 | int(assembled[3])
+				want = min(4+hsLen, maxReassembledHSLn)
+				if len(assembled) > want {
+					assembled = assembled[:want]
+				}
+			}
 			if end < off+5+rl {
 				break
 			}
@@ -324,6 +338,12 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 		}
 		hs = assembled
 	}
+
+	// Handshake header: type(1)=0x01 (ClientHello), length(3).
+	if len(hs) < 4 {
+		return "", "", false
+	}
+	hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
 
 	// Require a valid minimum ClientHello length and at least version+random+sidLen in capture.
 	if hsLen < 38 || len(hs) < 4+35 {

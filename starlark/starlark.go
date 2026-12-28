@@ -292,33 +292,43 @@ func fromGo(v any, depth int, rootPtr uintptr, active map[uintptr]struct{}) star
 		}
 		return starlark.NewList(elems)
 	case map[string]any:
-		return goMapToDictDepth(x, depth+1, rootPtr, active)
+		d, ok := goMapToDictDepth(x, depth+1, rootPtr, active)
+		if !ok {
+			return starlark.None
+		}
+		return d
 	default:
 		return starlark.String(fmt.Sprint(x))
 	}
 }
 
-func goMapToDictDepth(m map[string]any, depth int, rootPtr uintptr, active map[uintptr]struct{}) *starlark.Dict {
-	d := starlark.NewDict(len(m))
-	if len(m) == 0 || depth > maxFromGoDepth {
-		return d
+func goMapToDictDepth(m map[string]any, depth int, rootPtr uintptr, active map[uintptr]struct{}) (*starlark.Dict, bool) {
+	if depth > maxFromGoDepth {
+		return nil, false
+	}
+	if len(m) == 0 {
+		return starlark.NewDict(0), true
 	}
 	ptr := reflect.ValueOf(m).Pointer()
 	nextRoot, nextActive, cycle := util.TrackContainer(ptr, rootPtr, active)
 	if cycle {
-		return d
+		return nil, false
 	}
 	if nextActive != nil {
 		defer delete(nextActive, ptr)
 	}
+	d := starlark.NewDict(len(m))
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		_ = d.SetKey(starlark.String(k), fromGo(m[k], depth, nextRoot, nextActive))
 	}
-	return d
+	return d, true
 }
 
 func frozenDict(m map[string]any) *starlark.Dict {
-	d := goMapToDictDepth(m, 0, 0, nil)
+	d, ok := goMapToDictDepth(m, 0, 0, nil)
+	if !ok {
+		d = starlark.NewDict(0)
+	}
 	d.Freeze()
 	return d
 }

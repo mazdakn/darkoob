@@ -18,8 +18,18 @@ type linuxTUN struct {
 }
 
 func ensureTunDeviceNode() error {
-	if _, err := os.Stat("/dev/net/tun"); err == nil {
+	var st unix.Stat_t
+	if err := unix.Lstat("/dev/net/tun", &st); err == nil {
+		if st.Mode&unix.S_IFMT != unix.S_IFCHR {
+			return fmt.Errorf("/dev/net/tun is not a character device")
+		}
+		rdev := uint64(st.Rdev)
+		if unix.Major(rdev) != 10 || unix.Minor(rdev) != 200 {
+			return fmt.Errorf("/dev/net/tun has unexpected device numbers %d:%d (want 10:200)", unix.Major(rdev), unix.Minor(rdev))
+		}
 		return nil
+	} else if err != unix.ENOENT {
+		return err
 	}
 	if err := os.MkdirAll("/dev/net", 0o755); err != nil {
 		return err
@@ -36,7 +46,7 @@ func openTUN(iface string, mtu int, addr netip.Prefix, up bool) (tunDevice, stri
 		return nil, "", fmt.Errorf("ensure /dev/net/tun: %w", err)
 	}
 
-	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, "", fmt.Errorf("open /dev/net/tun: %w", err)
 	}

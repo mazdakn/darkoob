@@ -200,6 +200,9 @@ func (e *scriptEnv) compileWithBudget(thread *starlark.Thread, fn func(budget *u
 	err := fn(&rem)
 	if initial > rem {
 		e.subCompileSteps += initial - rem
+		if thread != nil && e.subCompileSteps < e.maxSteps {
+			thread.SetMaxExecutionSteps(e.maxSteps - e.subCompileSteps)
+		}
 	}
 	return err
 }

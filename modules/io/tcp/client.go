@@ -93,7 +93,7 @@ func (tc *tcpConn) write(ctx context.Context, payload []byte, timeout time.Durat
 		if dl.After(totalDL) {
 			dl = totalDL
 		}
-		if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.After(totalDL) || tc.writeDeadlineAt.Sub(now) < step/2 {
+		if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.After(dl) || tc.writeDeadlineAt.Sub(now) < step/2 {
 			_ = tc.conn.SetWriteDeadline(dl)
 			tc.writeDeadlineAt = dl
 		}

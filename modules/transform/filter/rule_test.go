@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 
@@ -930,5 +931,14 @@ func BenchmarkRuleMatchFlowMeta(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = r.Match(pkt)
+	}
+}
+
+func TestNewRuleRejectsOversizedPayloadRegex(t *testing.T) {
+	if _, err := NewRule(RuleConfig{
+		Action:  Drop,
+		Payload: strings.Repeat("a", 4097),
+	}); err == nil {
+		t.Fatal("expected NewRule to reject payload regex exceeding 4096 bytes")
 	}
 }

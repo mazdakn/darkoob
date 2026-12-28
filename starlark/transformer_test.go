@@ -452,6 +452,40 @@ def transform(pkt):
 	}
 }
 
+func TestPacketMetaCacheInvalidatesOnMutation(t *testing.T) {
+	tx, err := starlark.NewTransformer(starlark.Options{
+		Name: "meta-cache",
+		Code: `
+def transform(pkt):
+    if pkt.meta.get("a") != 1:
+        return DROP
+    pkt.set_meta("b", 2)
+    if pkt.meta.get("b") != 2:
+        return DROP
+    pkt.del_meta("a")
+    if "a" in pkt.meta:
+        return DROP
+    return CONTINUE
+`,
+	})
+	if err != nil {
+		t.Fatalf("NewTransformer: %v", err)
+	}
+	for range 3 {
+		pkt := &packet.Packet{Meta: map[string]any{"a": 1}}
+		_, act, err := tx.Process(context.Background(), pkt)
+		if err != nil || act != engine.Continue {
+			t.Fatalf("Process = (%v, %v); want (Continue, nil)", act, err)
+		}
+		if v, ok := pkt.GetMeta("b"); !ok || v != 2 {
+			t.Fatalf("pkt.GetMeta(b) = (%v, %v); want (2, true)", v, ok)
+		}
+		if _, ok := pkt.GetMeta("a"); ok {
+			t.Fatal("expected key a to be deleted")
+		}
+	}
+}
+
 func BenchmarkStarlarkTransformProcess(b *testing.B) {
 	tx, err := starlark.NewTransformer(starlark.Options{
 		Name: "bench",

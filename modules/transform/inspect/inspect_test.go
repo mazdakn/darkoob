@@ -350,18 +350,20 @@ func TestInspectSecurityHardeningAndFlowTagImmunity(t *testing.T) {
 		t.Fatal("expected conflicting absolute-URI authority and Host header to be rejected")
 	}
 
-	// 2. Fragmented TLS ClientHello across two 0x16 records extracts SNI/ALPN.
+	// 2. Fragmented TLS ClientHello across two 0x16 records (including 1-byte and
+	// 2-byte first records) extracts SNI/ALPN.
 	full := buildClientHello("Blocked.Example.", "h2")
 	hs := full[5:]
-	split := 20
-	var frag []byte
-	frag = append(frag, 0x16, 0x03, 0x01, byte(split>>8), byte(split))
-	frag = append(frag, hs[:split]...)
-	rem := len(hs) - split
-	frag = append(frag, 0x16, 0x03, 0x01, byte(rem>>8), byte(rem))
-	frag = append(frag, hs[split:]...)
-	if sni, alpn, ok := inspect.ParseTLSClientHello(frag); !ok || sni != "blocked.example" || alpn != "h2" {
-		t.Fatalf("fragmented ClientHello = (%q, %q, %v); want (blocked.example, h2, true)", sni, alpn, ok)
+	for _, split := range []int{1, 2, 20} {
+		var frag []byte
+		frag = append(frag, 0x16, 0x03, 0x01, byte(split>>8), byte(split))
+		frag = append(frag, hs[:split]...)
+		rem := len(hs) - split
+		frag = append(frag, 0x16, 0x03, 0x01, byte(rem>>8), byte(rem))
+		frag = append(frag, hs[split:]...)
+		if sni, alpn, ok := inspect.ParseTLSClientHello(frag); !ok || sni != "blocked.example" || alpn != "h2" {
+			t.Fatalf("fragmented ClientHello (split=%d) = (%q, %q, %v); want (blocked.example, h2, true)", split, sni, alpn, ok)
+		}
 	}
 
 	// 3. Pipelined TCP DNS and root-zone "." query.

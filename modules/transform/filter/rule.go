@@ -276,6 +276,10 @@ func NewRule(cfg RuleConfig) (*Rule, error) {
 	}
 
 	if cfg.Payload != "" {
+		const maxPayloadRegexLen = 4096
+		if len(cfg.Payload) > maxPayloadRegexLen {
+			return nil, fmt.Errorf("payload regex length %d exceeds maximum %d bytes", len(cfg.Payload), maxPayloadRegexLen)
+		}
 		re, err := regexp.Compile(cfg.Payload)
 		if err != nil {
 			return nil, fmt.Errorf("invalid payload regex %q: %w", cfg.Payload, err)

@@ -744,6 +744,59 @@ func BenchmarkTableTrackHit(b *testing.B) {
 	}
 }
 
+func TestTableInlineEvictionAndTopKSnapshot(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Inline eviction reclaims expired flows at MaxFlows without RunReaper.
+	tbl, err := flow.NewTable(flow.TableConfig{
+		MaxFlows:   2,
+		UDPTimeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	for i := range 2 {
+		tup := mustTuple(proto.UDP, "10.0.0.1:100"+string(rune('0'+i)), "10.0.0.2:53")
+		if _, _, ok, err := tbl.Track(ctx, tup, 10, nil); err != nil || !ok {
+			t.Fatalf("Track %d: ok=%v err=%v", i, ok, err)
+		}
+	}
+	time.Sleep(35 * time.Millisecond)
+	if _, _, ok, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.0.0.1:2000", "10.0.0.2:53"), 10, nil); err != nil || !ok {
+		t.Fatalf("expected inline eviction to admit new flow after idle expiry, got ok=%v err=%v", ok, err)
+	}
+
+	// 2. Snapshot(limit) returns exact smallest-ID flows in ascending order.
+	tbl2, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable tbl2: %v", err)
+	}
+	defer func() { _ = tbl2.Close() }()
+
+	const total = 100
+	for i := range total {
+		tup := flow.Tuple{
+			Proto: proto.UDP,
+			Src:   netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}), uint16(20000+i)),
+			Dst:   netip.MustParseAddrPort("10.2.0.1:53"),
+		}
+		if _, _, _, err := tbl2.Track(ctx, tup, 10, nil); err != nil {
+			t.Fatalf("Track %d: %v", i, err)
+		}
+	}
+	snaps := tbl2.Snapshot(7)
+	if len(snaps) != 7 {
+		t.Fatalf("Snapshot(7) len = %d; want 7", len(snaps))
+	}
+	for i, s := range snaps {
+		if want := flow.ID(i + 1); s.ID != want {
+			t.Fatalf("snaps[%d].ID = %d; want %d", i, s.ID, want)
+		}
+	}
+}
+
 func BenchmarkTableTrackParallel(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {

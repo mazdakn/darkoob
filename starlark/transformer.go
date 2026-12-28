@@ -70,6 +70,7 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 	proxy.pkt = nil
 	proxy.payloadStr = ""
 	proxy.hasPayload = false
+	proxy.metaDict = nil
 	proxy.flowView.flow = nil
 	if !frozen {
 		t.proxyPool.Put(proxy)
@@ -93,14 +94,21 @@ type packetProxy struct {
 	pkt        *packet.Packet
 	payloadStr starlark.String
 	hasPayload bool
+	metaDict   *starlark.Dict
 	frozen     bool
 	flowView   flowView
 	metaFns    metaBuiltins
 }
 
 func (p *packetProxy) GetMeta(key string) (any, bool) { return p.pkt.GetMeta(key) }
-func (p *packetProxy) SetMeta(key string, val any)    { p.pkt.SetMeta(key, val) }
-func (p *packetProxy) DelMeta(key string)             { p.pkt.DelMeta(key) }
+func (p *packetProxy) SetMeta(key string, val any) {
+	p.pkt.SetMeta(key, val)
+	p.metaDict = nil
+}
+func (p *packetProxy) DelMeta(key string) {
+	p.pkt.DelMeta(key)
+	p.metaDict = nil
+}
 
 var (
 	_ starlark.Value       = (*packetProxy)(nil)
@@ -128,7 +136,10 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	}
 	switch name {
 	case "meta":
-		return frozenDict(p.pkt.Meta), nil
+		if p.metaDict == nil {
+			p.metaDict = frozenDict(p.pkt.Meta)
+		}
+		return p.metaDict, nil
 	case "get_meta", "set_meta", "del_meta":
 		return p.metaFns.attr(name, "packet", true, &p.frozen, nil, p)
 	case "payload":

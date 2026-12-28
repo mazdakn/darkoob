@@ -215,11 +215,11 @@ func TestToGoScalarFastPathAndPreallocationGuard(t *testing.T) {
 		t.Fatalf("ToGo(oversized list) err = %v; want maximum conversion size error", err)
 	}
 
-	// Cyclic Go containers must terminate safely in FromGo.
+	// Cyclic Go containers must terminate safely and consistently as None in FromGo.
 	cycMap := map[string]any{"k": 1}
 	cycMap["self"] = cycMap
-	if v := dkstar.FromGo(cycMap); v == nil {
-		t.Fatal("expected non-nil Starlark dict from cyclic map")
+	if v := dkstar.FromGo(cycMap); v.String() != `{"k": 1, "self": None}` {
+		t.Fatalf("FromGo(cyclic map) = %s; want {\"k\": 1, \"self\": None}", v.String())
 	}
 	cycSlice := make([]any, 2)
 	cycSlice[0] = "ok"

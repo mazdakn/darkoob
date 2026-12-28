@@ -194,12 +194,13 @@ type Table struct {
 	createMu sync.Mutex
 	creating map[Tuple]*pendingFlow
 
-	nextID   atomic.Uint64
-	active   atomic.Int64
-	created  atomic.Uint64
-	expired  atomic.Uint64
-	denied   atomic.Uint64
-	rejected atomic.Uint64
+	nextID          atomic.Uint64
+	active          atomic.Int64
+	created         atomic.Uint64
+	expired         atomic.Uint64
+	denied          atomic.Uint64
+	rejected        atomic.Uint64
+	lastInlineEvict atomic.Int64
 }
 
 var _ io.Closer = (*Table)(nil)
@@ -345,6 +346,19 @@ func (t *Table) rejectIfFull(inFlight int) error {
 	return nil
 }
 
+func (t *Table) tryInlineEvict(ctx context.Context, now time.Time) bool {
+	minInterval := max(min(t.cfg.ReapInterval/2, minReapInterval), minExplicitReapInterval)
+	nowNs := now.UnixNano()
+	last := t.lastInlineEvict.Load()
+	if last != 0 && nowNs-last < int64(minInterval) {
+		return false
+	}
+	if !t.lastInlineEvict.CompareAndSwap(last, nowNs) {
+		return false
+	}
+	return t.ReapExpired(ctx, now) > 0
+}
+
 func (t *Table) tryReserveFlow() error {
 	if t.cfg.MaxFlows <= 0 {
 		t.active.Add(1)
@@ -383,8 +397,11 @@ func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes in
 
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
-		if err := t.rejectIfFull(0); err != nil {
-			return nil, DirForward, false, err
+		if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
+			t.tryInlineEvict(ctx, now)
+			if err := t.rejectIfFull(0); err != nil {
+				return nil, DirForward, false, err
+			}
 		}
 		return t.admitFlow(ctx, ID(t.nextID.Add(1)), norm, packetBytes, now, nil, nil)
 	}
@@ -420,9 +437,13 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 				return nil, DirForward, false, ctx.Err()
 			}
 		}
-		if err := t.rejectIfFull(len(t.creating)); err != nil {
+		if t.cfg.MaxFlows > 0 && t.active.Load()+int64(len(t.creating)) >= int64(t.cfg.MaxFlows) {
 			t.createMu.Unlock()
-			return nil, DirForward, false, err
+			if t.tryInlineEvict(ctx, now) {
+				continue
+			}
+			t.rejected.Add(1)
+			return nil, DirForward, false, t.maxFlowsErr
 		}
 		pending = &pendingFlow{done: make(chan struct{})}
 		t.creating[norm] = pending
@@ -631,18 +652,75 @@ func (t *Table) SnapshotWithoutMeta(limit int) []Snapshot {
 	return t.snapshot(limit, false)
 }
 
+func (t *Table) collectTopFlows(limit int) []*Flow {
+	top := make([]*Flow, 0, min(limit, 64))
+	siftUp := func(i int) {
+		for i > 0 {
+			p := (i - 1) / 2
+			if top[p].id >= top[i].id {
+				break
+			}
+			top[p], top[i] = top[i], top[p]
+			i = p
+		}
+	}
+	siftDown := func(i int) {
+		n := len(top)
+		for {
+			l := 2*i + 1
+			if l >= n {
+				break
+			}
+			best := l
+			if r := l + 1; r < n && top[r].id > top[l].id {
+				best = r
+			}
+			if top[i].id >= top[best].id {
+				break
+			}
+			top[i], top[best] = top[best], top[i]
+			i = best
+		}
+	}
+
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.RLock()
+		for _, entry := range sh.entries {
+			if entry.dir != DirForward || entry.flow.State() == StateClosed {
+				continue
+			}
+			f := entry.flow
+			if len(top) < limit {
+				top = append(top, f)
+				siftUp(len(top) - 1)
+			} else if f.id < top[0].id {
+				top[0] = f
+				siftDown(0)
+			}
+		}
+		sh.mu.RUnlock()
+	}
+	slices.SortFunc(top, func(a, b *Flow) int {
+		return cmp.Compare(a.id, b.id)
+	})
+	return top
+}
+
 func (t *Table) snapshot(limit int, includeMeta bool) []Snapshot {
 	if t == nil {
 		return nil
 	}
-	flows := t.collectFlows(func(f *Flow) bool {
-		return f.State() != StateClosed
-	})
-	slices.SortFunc(flows, func(a, b *Flow) int {
-		return cmp.Compare(a.id, b.id)
-	})
-	if limit > 0 && len(flows) > limit {
-		flows = flows[:limit]
+	var flows []*Flow
+	if limit > 0 {
+		flows = t.collectTopFlows(limit)
+	} else {
+		flows = t.collectFlows(func(f *Flow) bool {
+			return f.State() != StateClosed
+		})
+		slices.SortFunc(flows, func(a, b *Flow) int {
+			return cmp.Compare(a.id, b.id)
+		})
 	}
 	out := make([]Snapshot, 0, len(flows))
 	for _, f := range flows {
