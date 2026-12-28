@@ -354,6 +354,33 @@ func TestCaptureMetaInvalidateAndClone(t *testing.T) {
 		t.Fatalf("mutating cloned Capture.Raw affected original: %x", pkt.Capture.Raw)
 	}
 
+	// Clone preserves single-buffer subslice layout when Payload aliases Capture.Raw.
+	raw := []byte("0123456789payload_bytes_here")
+	aliased := &Packet{
+		Proto:   proto.UDP,
+		Payload: raw[10:23:23],
+		Capture: &CaptureMeta{
+			Raw:         raw,
+			LinkType:    101,
+			HasLinkType: true,
+			OrigLen:     uint32(len(raw)),
+		},
+	}
+	aliasedCP := aliased.Clone()
+	if string(aliasedCP.Payload) != "payload_bytes" {
+		t.Fatalf("aliased clone payload = %q; want payload_bytes", aliasedCP.Payload)
+	}
+	if cap(aliasedCP.Payload) != len(aliasedCP.Payload) {
+		t.Fatalf("aliased clone payload cap = %d; want %d", cap(aliasedCP.Payload), len(aliasedCP.Payload))
+	}
+	aliasedCP.Capture.Raw[10] = 'X'
+	if raw[10] != 'p' || aliased.Payload[0] != 'p' {
+		t.Fatal("mutating aliased clone affected original")
+	}
+	if aliasedCP.Payload[0] != 'X' {
+		t.Fatal("expected aliased clone Payload to share cloned Capture.Raw backing buffer")
+	}
+
 	// InvalidateCaptureRaw clears Raw & OrigLen while preserving Timestamp & LinkType.
 	pkt.InvalidateCaptureRaw()
 	if pkt.Capture.Raw != nil {

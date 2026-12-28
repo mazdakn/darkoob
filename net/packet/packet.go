@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"unsafe"
 
 	"github.com/mazdakn/darkoob/internal/util"
 	"github.com/mazdakn/darkoob/net/flow"
@@ -150,7 +151,6 @@ func (p *Packet) Clone() *Packet {
 		capture CaptureMeta
 	}
 	slab.pkt = *p
-	slab.pkt.Payload = bytes.Clone(p.Payload)
 	slab.pkt.Meta = util.CloneMap(p.Meta)
 	if p.IP != nil {
 		slab.ip = *p.IP
@@ -168,8 +168,32 @@ func (p *Packet) Clone() *Packet {
 		slab.capture = *p.Capture
 		slab.capture.Raw = bytes.Clone(p.Capture.Raw)
 		slab.pkt.Capture = &slab.capture
+		if off, ok := subsliceOffset(p.Capture.Raw, p.Payload); ok {
+			end := off + len(p.Payload)
+			slab.pkt.Payload = slab.capture.Raw[off:end:end]
+		} else {
+			slab.pkt.Payload = bytes.Clone(p.Payload)
+		}
+	} else {
+		slab.pkt.Payload = bytes.Clone(p.Payload)
 	}
 	return &slab.pkt
+}
+
+func subsliceOffset(outer, inner []byte) (int, bool) {
+	if len(inner) == 0 || len(outer) == 0 {
+		return 0, false
+	}
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(outer)))
+	ptr := uintptr(unsafe.Pointer(unsafe.SliceData(inner)))
+	if ptr < base {
+		return 0, false
+	}
+	off := ptr - base
+	if off > uintptr(len(outer)) || uintptr(len(inner)) > uintptr(len(outer))-off {
+		return 0, false
+	}
+	return int(off), true
 }
 
 func (p *Packet) String() string {
