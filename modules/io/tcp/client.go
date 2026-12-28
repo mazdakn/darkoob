@@ -250,9 +250,13 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 // half-closing the matching bidirectional upstream TCP session without dialing
 // a new connection.
 func (c *Client) WriteControl(ctx context.Context, pkt *packet.Packet) error {
-	sess, err := lookupControlSession(ctx, "tcp client", c.name, pkt, c.bidirectional, true, c.sessions)
-	if err != nil || sess == nil {
+	ok, err := validateControlPacket("tcp client", c.name, ctx, pkt)
+	if err != nil || !ok || !c.bidirectional || !pkt.Src.IsValid() {
 		return err
+	}
+	sess, found := c.sessions.Get(netutil.NormalizeAddrPort(pkt.Src))
+	if !found {
+		return nil
 	}
 	bothClosed, err := sess.Value.closeWrite()
 	if bothClosed || err != nil {

@@ -409,6 +409,17 @@ func TestRuleByteCounter(t *testing.T) {
 	if got := rule.ByteCount(); got != 153 {
 		t.Errorf("rule.ByteCount() = %d; want 153", got)
 	}
+
+	// Matches evaluates without incrementing packet/byte counters.
+	if rule.Matches(nil) {
+		t.Error("Matches(nil) should be false")
+	}
+	if !rule.Matches(pktMatch) {
+		t.Error("expected Matches(pktMatch) to succeed")
+	}
+	if rule.PacketCount() != 3 || rule.ByteCount() != 153 {
+		t.Errorf("Matches mutated counters: pkts=%d bytes=%d; want 3, 153", rule.PacketCount(), rule.ByteCount())
+	}
 }
 
 func TestRuleAccessors(t *testing.T) {

@@ -312,6 +312,17 @@ type Rule struct {
 // Name returns the rule's optional identifier.
 func (r *Rule) Name() string { return r.name }
 
+// Matches reports whether pkt satisfies all rule criteria without updating the
+// rule's packet and byte counters.
+func (r *Rule) Matches(pkt *packet.Packet) bool {
+	if pkt == nil {
+		return false
+	}
+	return r.matches(pkt)
+}
+
+// Match reports whether pkt satisfies all rule criteria and increments the
+// rule's packet and byte counters on a match.
 func (r *Rule) Match(pkt *packet.Packet) bool {
 	if pkt == nil {
 		return false
@@ -319,7 +330,7 @@ func (r *Rule) Match(pkt *packet.Packet) bool {
 	return r.match(pkt)
 }
 
-func (r *Rule) match(pkt *packet.Packet) bool {
+func (r *Rule) matches(pkt *packet.Packet) bool {
 	if !r.pos.match(pkt, false) || !r.neg.match(pkt, true) {
 		return false
 	}
@@ -327,6 +338,13 @@ func (r *Rule) match(pkt *packet.Packet) bool {
 		return false
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
+		return false
+	}
+	return true
+}
+
+func (r *Rule) match(pkt *packet.Packet) bool {
+	if !r.matches(pkt) {
 		return false
 	}
 	// All conditions passed - increment packet and byte counters.

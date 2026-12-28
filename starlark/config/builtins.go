@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -272,18 +273,29 @@ func (e *scriptEnv) builtinUDPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 	return registerIO(e, fn, cfg.Name, cfg, serverCaps, udp.NewServer)
 }
 
+func clientArgPairs(
+	name, remote *string,
+	usePacketDst, bidirectional *bool,
+	sessionTimeout *time.Duration,
+	maxSessions, readBuf, replyBuf *int,
+) []any {
+	return []any{
+		"name", name,
+		"remote?", optString(remote),
+		"use_packet_dst?", usePacketDst,
+		"bidirectional?", bidirectional,
+		"session_timeout?", optDur(sessionTimeout),
+		"max_sessions?", optNonNegInt(maxSessions),
+		"read_buffer_size?", optPosInt(readBuf),
+		"reply_buffer_size?", optPosInt(replyBuf),
+	}
+}
+
 func (e *scriptEnv) builtinUDPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	cfg := udp.ClientConfig{MaxSessions: udp.DefaultMaxSessions, Logger: e.runtimeLogger}
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
-		"name", &cfg.Name,
-		"remote?", optString(&cfg.RemoteAddr),
-		"use_packet_dst?", &cfg.UsePacketDst,
-		"bidirectional?", &cfg.Bidirectional,
-		"session_timeout?", optDur(&cfg.SessionTimeout),
-		"max_sessions?", optNonNegInt(&cfg.MaxSessions),
-		"read_buffer_size?", optPosInt(&cfg.ReadBufferSize),
-		"reply_buffer_size?", optPosInt(&cfg.ReplyBufferSize),
-	); err != nil {
+	pairs := clientArgPairs(&cfg.Name, &cfg.RemoteAddr, &cfg.UsePacketDst, &cfg.Bidirectional,
+		&cfg.SessionTimeout, &cfg.MaxSessions, &cfg.ReadBufferSize, &cfg.ReplyBufferSize)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
 		return nil, err
 	}
 	return e.registerIOBuild(fn, cfg.Name, cfg, clientCaps(cfg.Bidirectional), func(b *buildState) (any, error) {
@@ -309,17 +321,12 @@ func (e *scriptEnv) builtinTCPServer(_ *starlark.Thread, fn *starlark.Builtin, a
 
 func (e *scriptEnv) builtinTCPClient(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	cfg := tcp.ClientConfig{MaxSessions: tcp.DefaultMaxSessions, Logger: e.runtimeLogger}
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs,
-		"name", &cfg.Name,
-		"remote?", optString(&cfg.RemoteAddr),
-		"use_packet_dst?", &cfg.UsePacketDst,
-		"bidirectional?", &cfg.Bidirectional,
+	pairs := append(
+		clientArgPairs(&cfg.Name, &cfg.RemoteAddr, &cfg.UsePacketDst, &cfg.Bidirectional,
+			&cfg.SessionTimeout, &cfg.MaxSessions, &cfg.ReadBufferSize, &cfg.ReplyBufferSize),
 		"dial_timeout?", optDur(&cfg.DialTimeout),
-		"session_timeout?", optDur(&cfg.SessionTimeout),
-		"max_sessions?", optNonNegInt(&cfg.MaxSessions),
-		"read_buffer_size?", optPosInt(&cfg.ReadBufferSize),
-		"reply_buffer_size?", optPosInt(&cfg.ReplyBufferSize),
-	); err != nil {
+	)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
 		return nil, err
 	}
 	return e.registerIOBuild(fn, cfg.Name, cfg, clientCaps(cfg.Bidirectional), func(b *buildState) (any, error) {

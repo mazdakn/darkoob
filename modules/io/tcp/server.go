@@ -469,46 +469,29 @@ func isTransientAcceptErr(err error) bool {
 		errors.Is(err, syscall.ECONNRESET)
 }
 
-func lookupControlSession[T any](
-	ctx context.Context,
-	label, name string,
-	pkt *packet.Packet,
-	enabled bool,
-	useSrc bool,
-	tbl *session.Table[T],
-) (*session.Session[T], error) {
+func validateControlPacket(label, name string, ctx context.Context, pkt *packet.Packet) (bool, error) {
 	if pkt == nil {
-		return nil, fmt.Errorf("%s %q: nil packet", label, name)
+		return false, fmt.Errorf("%s %q: nil packet", label, name)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
-	if !pkt.EOF || !enabled {
-		return nil, nil
-	}
-	ap := pkt.Dst
-	if useSrc {
-		ap = pkt.Src
-	}
-	if !ap.IsValid() || (!useSrc && ap.Port() == 0) {
-		return nil, nil
-	}
-	sess, ok := tbl.Get(netutil.NormalizeAddrPort(ap))
-	if !ok {
-		return nil, nil
-	}
-	return sess, nil
+	return pkt.EOF, nil
 }
 
 // WriteReplyControl handles reverse-chain transport control packets (such as
 // pkt.EOF) by enqueuing a TCP half-close behind any pending reply data for the
 // matching client connection.
 func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) error {
-	sess, err := lookupControlSession(ctx, "tcp server", s.name, pkt, true, false, s.conns)
-	if err != nil || sess == nil {
+	ok, err := validateControlPacket("tcp server", s.name, ctx, pkt)
+	if err != nil || !ok || !pkt.Dst.IsValid() || pkt.Dst.Port() == 0 {
 		return err
+	}
+	sess, found := s.conns.Get(netutil.NormalizeAddrPort(pkt.Dst))
+	if !found {
+		return nil
 	}
 	sc := sess.Value
 	if sc.writeClosed() {
@@ -566,14 +549,6 @@ func (s *Server) ensureReplyCh(sess *session.Session[*serverConn]) (chan replyIt
 }
 
 func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*serverConn], item replyItem) error {
-	if sess.Value.writeClosed() {
-		return fmt.Errorf("tcp server %q reply: write half closed for %s", s.name, sess.Key)
-	}
-	select {
-	case <-sess.Closed():
-		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)
-	default:
-	}
 	replyCh, err := s.ensureReplyCh(sess)
 	if err != nil {
 		return err

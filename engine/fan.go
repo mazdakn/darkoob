@@ -215,60 +215,51 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 		return fmt.Errorf("fan-out %q: not started", f.name)
 	}
 
+	count := len(run.chans)
 	if control {
-		if len(f.controlBranches) == 0 {
+		count = len(f.controlBranches)
+		if count == 0 {
 			return nil
 		}
-		last := len(f.controlBranches) - 1
-		for pos, idx := range f.controlBranches {
-			ch := run.chans[idx]
-			if f.backpressure == BackpressureDropNewest {
-				select {
-				case <-run.stopCh:
-					return context.Canceled
-				default:
-				}
-				if len(ch) == cap(ch) {
-					continue
-				}
-			}
-			outPkt := pkt
-			if pos < last {
-				outPkt = pkt.Clone()
-			}
-			if err := f.enqueue(ctx, ch, run.stopCh, outPkt, false); err != nil {
-				return err
-			}
-		}
-		return nil
+	} else {
+		f.packetsIn.Add(1)
 	}
 
-	f.packetsIn.Add(1)
-	last := len(run.chans) - 1
+	last := count - 1
+	trackStats := !control
 
 	// Clone for each branch except the last so parallel goroutines never share
 	// mutable Payload slices or Meta maps while avoiding an extra allocation on
 	// the final branch.
-	for i, ch := range run.chans {
+	for pos := range count {
+		idx := pos
+		if control {
+			idx = f.controlBranches[pos]
+		}
+		ch := run.chans[idx]
 		if f.backpressure == BackpressureDropNewest {
 			select {
 			case <-run.stopCh:
-				f.dropped.Add(uint64(len(run.chans) - i))
+				if trackStats {
+					f.dropped.Add(uint64(count - pos))
+				}
 				return context.Canceled
 			default:
 			}
 			if len(ch) == cap(ch) {
-				f.dropped.Add(1)
+				if trackStats {
+					f.dropped.Add(1)
+				}
 				continue
 			}
 		}
 		outPkt := pkt
-		if i < last {
+		if pos < last {
 			outPkt = pkt.Clone()
 		}
-		if err := f.enqueue(ctx, ch, run.stopCh, outPkt, true); err != nil {
-			if last-i > 0 {
-				f.dropped.Add(uint64(last - i))
+		if err := f.enqueue(ctx, ch, run.stopCh, outPkt, trackStats); err != nil {
+			if trackStats && last-pos > 0 {
+				f.dropped.Add(uint64(last - pos))
 			}
 			return err
 		}

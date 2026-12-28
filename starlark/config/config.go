@@ -768,7 +768,7 @@ func (b *buildState) buildRouter(name string) (engine.Output, error) {
 		Branches: branches,
 		Route: func(pkt *packet.Packet) int {
 			for _, e := range entries {
-				if e.rule.Match(pkt) {
+				if e.rule.Matches(pkt) {
 					return e.idx
 				}
 			}
@@ -782,38 +782,23 @@ func (b *buildState) buildRouter(name string) (engine.Output, error) {
 	return out, nil
 }
 
-type (
-	replyInputter  interface{ ReplyInput() engine.Input }
-	replyOutputter interface{ ReplyOutput() engine.Output }
-)
-
-func resolveIO[T any, R any](
-	ioInsts map[string]any,
-	ep *endpointHandle,
-	unknownLabel, replyLabel, kindLabel string,
-	getReply func(R) T,
-) (T, error) {
-	var zero T
-	inst, ok := ioInsts[ep.module]
+func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
+	inst, ok := b.ioInsts[ep.module]
 	if !ok {
-		return zero, fmt.Errorf("unknown %s %q", unknownLabel, ep.module)
+		return nil, fmt.Errorf("unknown io module %q", ep.module)
 	}
 	if ep.reply {
-		r, ok := inst.(R)
+		r, ok := inst.(interface{ ReplyInput() engine.Input })
 		if !ok {
-			return zero, fmt.Errorf("io module %q does not expose a %s", ep.module, replyLabel)
+			return nil, fmt.Errorf("io module %q does not expose a reply input", ep.module)
 		}
-		return getReply(r), nil
+		return r.ReplyInput(), nil
 	}
-	t, ok := inst.(T)
+	in, ok := inst.(engine.Input)
 	if !ok {
-		return zero, fmt.Errorf("io module %q is not an %s", ep.module, kindLabel)
+		return nil, fmt.Errorf("io module %q is not an Input", ep.module)
 	}
-	return t, nil
-}
-
-func (b *buildState) resolveInput(ep *endpointHandle) (engine.Input, error) {
-	return resolveIO(b.ioInsts, ep, "io module", "reply input", "Input", replyInputter.ReplyInput)
+	return in, nil
 }
 
 func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
@@ -825,5 +810,20 @@ func (b *buildState) resolveOutput(ep *endpointHandle) (engine.Output, error) {
 	case kindRouter:
 		return b.buildRouter(ep.module)
 	}
-	return resolveIO(b.ioInsts, ep, "output target", "reply output", "Output", replyOutputter.ReplyOutput)
+	inst, ok := b.ioInsts[ep.module]
+	if !ok {
+		return nil, fmt.Errorf("unknown output target %q", ep.module)
+	}
+	if ep.reply {
+		r, ok := inst.(interface{ ReplyOutput() engine.Output })
+		if !ok {
+			return nil, fmt.Errorf("io module %q does not expose a reply output", ep.module)
+		}
+		return r.ReplyOutput(), nil
+	}
+	out, ok := inst.(engine.Output)
+	if !ok {
+		return nil, fmt.Errorf("io module %q is not an Output", ep.module)
+	}
+	return out, nil
 }

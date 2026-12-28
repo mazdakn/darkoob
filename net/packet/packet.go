@@ -132,73 +132,29 @@ func (p *Packet) Clone() *Packet {
 		return &cp
 	}
 
-	var cp *Packet
-	switch {
-	case p.IP != nil && p.Capture != nil && p.TCP == nil && p.ICMP == nil:
-		var slab struct {
-			pkt     Packet
-			ip      IPHeader
-			capture CaptureMeta
-		}
-		slab.pkt = *p
-		slab.ip = *p.IP
-		slab.pkt.IP = &slab.ip
-		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
-		cp = &slab.pkt
-	case p.IP != nil && p.TCP != nil && p.Capture != nil && p.ICMP == nil:
-		var slab struct {
-			pkt     Packet
-			ip      IPHeader
-			tcp     TCPHeader
-			capture CaptureMeta
-		}
-		slab.pkt = *p
-		slab.ip = *p.IP
-		slab.tcp = *p.TCP
-		slab.pkt.IP = &slab.ip
-		slab.pkt.TCP = &slab.tcp
-		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
-		cp = &slab.pkt
-	case p.IP != nil && p.ICMP != nil && p.Capture != nil && p.TCP == nil:
-		var slab struct {
-			pkt     Packet
-			ip      IPHeader
-			icmp    ICMPHeader
-			capture CaptureMeta
-		}
-		slab.pkt = *p
-		slab.ip = *p.IP
-		slab.icmp = *p.ICMP
-		slab.pkt.IP = &slab.ip
-		slab.pkt.ICMP = &slab.icmp
-		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
-		cp = &slab.pkt
-	default:
-		var slab struct {
-			pkt     Packet
-			ip      IPHeader
-			tcp     TCPHeader
-			icmp    ICMPHeader
-			capture CaptureMeta
-		}
-		slab.pkt = *p
-		if p.IP != nil {
-			slab.ip = *p.IP
-			slab.pkt.IP = &slab.ip
-		}
-		if p.TCP != nil {
-			slab.tcp = *p.TCP
-			slab.pkt.TCP = &slab.tcp
-		}
-		if p.ICMP != nil {
-			slab.icmp = *p.ICMP
-			slab.pkt.ICMP = &slab.icmp
-		}
-		clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
-		cp = &slab.pkt
+	var slab struct {
+		pkt     Packet
+		ip      IPHeader
+		tcp     TCPHeader
+		icmp    ICMPHeader
+		capture CaptureMeta
 	}
-	cp.Meta = util.CloneMap(p.Meta)
-	return cp
+	slab.pkt = *p
+	if p.IP != nil {
+		slab.ip = *p.IP
+		slab.pkt.IP = &slab.ip
+	}
+	if p.TCP != nil {
+		slab.tcp = *p.TCP
+		slab.pkt.TCP = &slab.tcp
+	}
+	if p.ICMP != nil {
+		slab.icmp = *p.ICMP
+		slab.pkt.ICMP = &slab.icmp
+	}
+	clonePayloadAndCapture(&slab.pkt, p, &slab.capture)
+	slab.pkt.Meta = util.CloneMap(p.Meta)
+	return &slab.pkt
 }
 
 func clonePayloadAndCapture(dst, src *Packet, capDst *CaptureMeta) {
