@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -18,6 +19,7 @@ import (
 type linuxSocket struct {
 	netutil.DeadlineFile
 	rawConn syscall.RawConn
+	rawAddr unix.RawSockaddrLinklayer
 }
 
 var (
@@ -114,17 +116,36 @@ func openSocket(iface string) (packetSource, error) {
 func (s *linuxSocket) readPacket(buf []byte) (int, uint32, int, error) {
 	var (
 		n       int
-		from    unix.Sockaddr
+		addrLen uint32
 		recvErr error
 	)
+	var bufPtr unsafe.Pointer
+	if len(buf) > 0 {
+		bufPtr = unsafe.Pointer(unsafe.SliceData(buf))
+	}
 	readErr := s.rawConn.Read(func(sfd uintptr) bool {
 		for {
-			n, from, recvErr = unix.Recvfrom(int(sfd), buf, unix.MSG_TRUNC)
-			if recvErr == unix.EINTR {
+			addrLen = unix.SizeofSockaddrLinklayer
+			r1, _, errno := unix.Syscall6(
+				unix.SYS_RECVFROM,
+				sfd,
+				uintptr(bufPtr),
+				uintptr(len(buf)),
+				uintptr(unix.MSG_TRUNC),
+				uintptr(unsafe.Pointer(&s.rawAddr)),
+				uintptr(unsafe.Pointer(&addrLen)),
+			)
+			if errno == unix.EINTR {
 				continue
 			}
-			if recvErr == unix.EAGAIN || recvErr == unix.EWOULDBLOCK {
+			if errno == unix.EAGAIN || errno == unix.EWOULDBLOCK {
 				return false
+			}
+			if errno != 0 {
+				recvErr = errno
+			} else {
+				n = int(r1)
+				recvErr = nil
 			}
 			return true
 		}
@@ -141,11 +162,12 @@ func (s *linuxSocket) readPacket(buf []byte) (int, uint32, int, error) {
 
 	capLen := min(n, len(buf))
 	ifIndex := 0
-	if sll, ok := from.(*unix.SockaddrLinklayer); ok {
-		if !isIPProtocol(sll.Protocol) {
+	const minLinklayerAddrLen = uint32(unsafe.Offsetof(unix.RawSockaddrLinklayer{}.Addr))
+	if addrLen >= minLinklayerAddrLen && s.rawAddr.Family == unix.AF_PACKET {
+		if !isIPProtocol(s.rawAddr.Protocol) {
 			return 0, 0, 0, nil
 		}
-		ifIndex = sll.Ifindex
+		ifIndex = int(s.rawAddr.Ifindex)
 	}
 	return capLen, uint32(n), ifIndex, nil
 }
