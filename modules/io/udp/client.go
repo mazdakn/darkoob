@@ -243,7 +243,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*udpConn, error) {
+	sess, err := c.sessions.GetOrCreate(ctx, clientAddr, target, func() (*udpConn, error) {
 		network := "udp"
 		var expectedRemote netip.AddrPort
 		if !c.usePacketDst && target.IsValid() {

@@ -229,7 +229,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 	}
 
 	clientAddr := netutil.NormalizeAddrPort(pkt.Src)
-	sess, err := c.sessions.GetOrCreate(clientAddr, target, func() (*tcpConn, error) {
+	sess, err := c.sessions.GetOrCreate(ctx, clientAddr, target, func() (*tcpConn, error) {
 		return c.dialTCP(ctx, target)
 	})
 	if err != nil {
@@ -288,7 +288,7 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 	}
 	for retried := false; ; retried = true {
 		dialed := false
-		sess, err := c.sessions.GetOrCreate(target, target, func() (*tcpConn, error) {
+		sess, err := c.sessions.GetOrCreate(ctx, target, target, func() (*tcpConn, error) {
 			dialed = true
 			return c.dialTCP(ctx, target)
 		})

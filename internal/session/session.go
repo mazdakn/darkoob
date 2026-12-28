@@ -262,7 +262,7 @@ func (t *Table[T]) Len() int {
 // for the same key deduplicate on a single dial, and in-flight dials count
 // toward MaxSessions. When MatchTarget is true and the existing session targets
 // a different address, the old session is replaced and closed.
-func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error)) (*Session[T], error) {
+func (t *Table[T]) GetOrCreate(ctx context.Context, key, target netip.AddrPort, dial func() (T, error)) (*Session[T], error) {
 	// Fast path: existing session lookup under a shared read lock.
 	t.mu.RLock()
 	if t.closed {
@@ -275,6 +275,14 @@ func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error
 		return sess, nil
 	}
 	t.mu.RUnlock()
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ctxDone = ctx.Done()
+	}
 
 	var (
 		pending  *pendingSession
@@ -296,6 +304,8 @@ func (t *Table[T]) GetOrCreate(key, target netip.AddrPort, dial func() (T, error
 			select {
 			case <-wait.done:
 				continue
+			case <-ctxDone:
+				return nil, ctx.Err()
 			case <-t.done:
 				return nil, net.ErrClosed
 			}

@@ -33,16 +33,16 @@ func TestTableMatchTargetReplacesAndClosesOldSession(t *testing.T) {
 
 	dial := func() (*atomic.Bool, error) { return new(atomic.Bool), nil }
 
-	s1, err := tbl.GetOrCreate(key, t1, dial)
+	s1, err := tbl.GetOrCreate(context.Background(), key, t1, dial)
 	if err != nil {
 		t.Fatalf("first GetOrCreate: %v", err)
 	}
-	s1Again, err := tbl.GetOrCreate(key, t1, dial)
+	s1Again, err := tbl.GetOrCreate(context.Background(), key, t1, dial)
 	if err != nil || s1Again != s1 {
 		t.Fatalf("expected existing session reuse, got (%v, %v)", s1Again, err)
 	}
 
-	s2, err := tbl.GetOrCreate(key, t2, dial)
+	s2, err := tbl.GetOrCreate(context.Background(), key, t2, dial)
 	if err != nil {
 		t.Fatalf("second GetOrCreate: %v", err)
 	}
@@ -166,11 +166,11 @@ func TestTableAddGetCloseAllAndNilReadLoop(t *testing.T) {
 
 	// GetOrCreate with nil ReadLoop (one-way mode) creates and reuses sessions.
 	v3 := new(atomic.Bool)
-	s3, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) { return v3, nil })
+	s3, err := tbl.GetOrCreate(context.Background(), k1, k1, func() (*atomic.Bool, error) { return v3, nil })
 	if err != nil {
 		t.Fatalf("GetOrCreate nil readLoop: %v", err)
 	}
-	s3Again, err := tbl.GetOrCreate(k1, k1, func() (*atomic.Bool, error) {
+	s3Again, err := tbl.GetOrCreate(context.Background(), k1, k1, func() (*atomic.Bool, error) {
 		t.Fatal("dial should not be called on reuse")
 		return nil, nil
 	})
@@ -193,7 +193,7 @@ func TestTableKeepOnReadExitReapIdleAndClose(t *testing.T) {
 
 	k := netip.MustParseAddrPort("10.0.0.1:2000")
 	closed := new(atomic.Bool)
-	sess, err := tbl.GetOrCreate(k, k, func() (*atomic.Bool, error) { return closed, nil })
+	sess, err := tbl.GetOrCreate(context.Background(), k, k, func() (*atomic.Bool, error) { return closed, nil })
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
@@ -419,7 +419,7 @@ func TestGetOrCreateDeduplicatesConcurrentDialsAndBoundsCapacity(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range callers {
 			wg.Go(func() {
-				results[i], errs[i] = tbl.GetOrCreate(key, target, func() (int, error) {
+				results[i], errs[i] = tbl.GetOrCreate(context.Background(), key, target, func() (int, error) {
 					dials.Add(1)
 					select {
 					case dialStarted <- struct{}{}:
@@ -469,7 +469,7 @@ func TestGetOrCreateDeduplicatesConcurrentDialsAndBoundsCapacity(t *testing.T) {
 		for i := range callers {
 			key := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}), uint16(5000+i))
 			wg.Go(func() {
-				_, errs[i] = tbl.GetOrCreate(key, target, func() (int, error) {
+				_, errs[i] = tbl.GetOrCreate(context.Background(), key, target, func() (int, error) {
 					dials.Add(1)
 					<-gate
 					return i, nil
@@ -499,5 +499,43 @@ func TestGetOrCreateDeduplicatesConcurrentDialsAndBoundsCapacity(t *testing.T) {
 		if okCount != 2 || errCount != callers-2 {
 			t.Fatalf("ok=%d err=%d; want 2/%d", okCount, errCount, callers-2)
 		}
+	})
+
+	t.Run("waiter honors caller ctx cancellation", func(t *testing.T) {
+		tbl := session.New(session.Options[int]{
+			Label:          "test",
+			Name:           "cancel",
+			Timeout:        time.Second,
+			DisableReplies: true,
+		})
+		defer func() { _ = tbl.Close() }()
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		key := netip.MustParseAddrPort("10.0.0.1:4100")
+		target := netip.MustParseAddrPort("10.0.0.2:80")
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = tbl.GetOrCreate(context.Background(), key, target, func() (int, error) {
+				close(started)
+				<-release
+				return 1, nil
+			})
+		}()
+		<-started
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if _, err := tbl.GetOrCreate(waitCtx, key, target, func() (int, error) {
+			t.Error("waiter should not dial")
+			return 0, nil
+		}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiter err = %v; want context.DeadlineExceeded", err)
+		}
+
+		close(release)
+		<-done
 	})
 }
