@@ -727,6 +727,12 @@ type tupleDelete struct {
 	flow *Flow
 }
 
+func (sh *flowShard) deleteIfOwner(tup Tuple, f *Flow) {
+	if cur, ok := sh.entries[tup]; ok && cur.flow == f {
+		delete(sh.entries, tup)
+	}
+}
+
 func (t *Table) deleteTuplesByShard(byShard *[flowShardCount][]tupleDelete) {
 	for i := range byShard {
 		dels := byShard[i]
@@ -736,9 +742,7 @@ func (t *Table) deleteTuplesByShard(byShard *[flowShardCount][]tupleDelete) {
 		sh := &t.shards[i]
 		sh.mu.Lock()
 		for _, d := range dels {
-			if cur, ok := sh.entries[d.tup]; ok && cur.flow == d.flow {
-				delete(sh.entries, d.tup)
-			}
+			sh.deleteIfOwner(d.tup, d.flow)
 		}
 		sh.mu.Unlock()
 	}
@@ -790,9 +794,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time, ch
 	for _, tup := range f.allTuples() {
 		sh := &t.shards[t.tupleShard(tup)]
 		sh.mu.Lock()
-		if cur, ok := sh.entries[tup]; ok && cur.flow == f {
-			delete(sh.entries, tup)
-		}
+		sh.deleteIfOwner(tup, f)
 		sh.mu.Unlock()
 	}
 
