@@ -65,18 +65,29 @@ func (u *udpConn) addTarget(ap netip.AddrPort) {
 	if u.expectedRemote.IsValid() || !ap.IsValid() {
 		return
 	}
+	// Fast path: already the most-recently-used target (avoids write lock on
+	// steady-state single-target traffic).
 	u.targetsMu.RLock()
-	_, exists := u.targets[ap]
-	u.targetsMu.RUnlock()
-	if exists {
+	if n := len(u.order); n > 0 && u.order[n-1] == ap {
+		u.targetsMu.RUnlock()
 		return
 	}
+	u.targetsMu.RUnlock()
+
 	u.targetsMu.Lock()
 	defer u.targetsMu.Unlock()
 	if u.targets == nil {
 		u.targets = make(map[netip.AddrPort]struct{}, 4)
 	}
 	if _, exists := u.targets[ap]; exists {
+		// Promote existing target to MRU so active peers are not evicted.
+		for i, cur := range u.order {
+			if cur == ap {
+				copy(u.order[i:], u.order[i+1:])
+				u.order[len(u.order)-1] = ap
+				break
+			}
+		}
 		return
 	}
 	if len(u.order) >= maxSessionTargets {

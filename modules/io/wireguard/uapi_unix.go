@@ -4,10 +4,12 @@ package wireguard
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
@@ -20,6 +22,8 @@ const (
 	maxUAPIConns         = 32
 	uapiConnDeadline     = 10 * time.Second
 	maxUAPIResponseBytes = 4 << 20
+	minUAPIAcceptBackoff = 5 * time.Millisecond
+	maxUAPIAcceptBackoff = 500 * time.Millisecond
 )
 
 type uapiServer struct {
@@ -28,6 +32,7 @@ type uapiServer struct {
 
 	mu     sync.Mutex
 	closed bool
+	done   chan struct{}
 	conns  map[net.Conn]struct{}
 	wg     sync.WaitGroup
 }
@@ -36,18 +41,49 @@ func newUAPIServer(ln net.Listener, dev *device.Device) *uapiServer {
 	s := &uapiServer{
 		ln:    ln,
 		dev:   dev,
+		done:  make(chan struct{}),
 		conns: make(map[net.Conn]struct{}),
 	}
 	s.wg.Go(s.acceptLoop)
 	return s
 }
 
+func isTransientUAPIAcceptErr(err error) bool {
+	return errors.Is(err, syscall.EMFILE) ||
+		errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ECONNRESET)
+}
+
 func (s *uapiServer) acceptLoop() {
+	var backoff time.Duration
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if isTransientUAPIAcceptErr(err) {
+				if backoff == 0 {
+					backoff = minUAPIAcceptBackoff
+				} else {
+					backoff = min(backoff*2, maxUAPIAcceptBackoff)
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-s.done:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				continue
+			}
 			return
 		}
+		backoff = 0
 		s.mu.Lock()
 		if s.closed || len(s.conns) >= maxUAPIConns {
 			s.mu.Unlock()
@@ -76,6 +112,7 @@ func (s *uapiServer) Close() error {
 		return nil
 	}
 	s.closed = true
+	close(s.done)
 	active := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
 		active = append(active, c)

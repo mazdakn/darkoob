@@ -331,6 +331,93 @@ func TestInspectProtocolGatingAndDNSForwardPointer(t *testing.T) {
 	}
 }
 
+func TestInspectSecurityHardeningAndFlowTagImmunity(t *testing.T) {
+	// 1. HTTP split/unterminated header block and bare \r must be rejected.
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte("GET /admin HTTP/1.1\r\n")); ok {
+		t.Fatal("expected unterminated HTTP headers to be rejected")
+	}
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte("GET /admin HTTP/1.1\r\nX-Pad: a\r\n")); ok {
+		t.Fatal("expected partial HTTP headers without blank line to be rejected")
+	}
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte("GET / HTTP/1.1\r\nHost: ok.example\rEvil: 1\r\n\r\n")); ok {
+		t.Fatal("expected bare CR in HTTP header to be rejected")
+	}
+	// Absolute-form URI extracts host and rejects conflicting Host header.
+	if _, _, h, ok := inspect.ParseHTTPRequest([]byte("GET http://Blocked.Example/admin HTTP/1.1\r\n\r\n")); !ok || h != "blocked.example" {
+		t.Fatalf("absolute-form URI = (%q, %v); want (blocked.example, true)", h, ok)
+	}
+	if _, _, _, ok := inspect.ParseHTTPRequest([]byte("GET http://blocked.example/admin HTTP/1.1\r\nHost: allowed.example\r\n\r\n")); ok {
+		t.Fatal("expected conflicting absolute-URI authority and Host header to be rejected")
+	}
+
+	// 2. Fragmented TLS ClientHello across two 0x16 records extracts SNI/ALPN.
+	full := buildClientHello("Blocked.Example.", "h2")
+	hs := full[5:]
+	split := 20
+	var frag []byte
+	frag = append(frag, 0x16, 0x03, 0x01, byte(split>>8), byte(split))
+	frag = append(frag, hs[:split]...)
+	rem := len(hs) - split
+	frag = append(frag, 0x16, 0x03, 0x01, byte(rem>>8), byte(rem))
+	frag = append(frag, hs[split:]...)
+	if sni, alpn, ok := inspect.ParseTLSClientHello(frag); !ok || sni != "blocked.example" || alpn != "h2" {
+		t.Fatalf("fragmented ClientHello = (%q, %q, %v); want (blocked.example, h2, true)", sni, alpn, ok)
+	}
+
+	// 3. Pipelined TCP DNS and root-zone "." query.
+	q1 := buildDNSQuery("first.example", 1, false)
+	q2 := buildDNSQuery("second.example", 1, false)
+	var pipelined []byte
+	pipelined = binary.BigEndian.AppendUint16(pipelined, uint16(len(q1)))
+	pipelined = append(pipelined, q1...)
+	pipelined = binary.BigEndian.AppendUint16(pipelined, uint16(len(q2)))
+	pipelined = append(pipelined, q2...)
+
+	in, err := inspect.New(inspect.Config{TagFlow: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	pDNS := &packet.Packet{Proto: proto.TCP, Payload: pipelined}
+	if _, _, err := in.Process(context.Background(), pDNS); err != nil {
+		t.Fatalf("Process pipelined DNS: %v", err)
+	}
+	if got, _ := pDNS.GetMeta(inspect.MetaDNSQuery); got != "first.example" {
+		t.Fatalf("pipelined TCP DNS query = %v; want first.example", got)
+	}
+
+	rootDNS := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x02, 0x00, 0x01, // "." NS IN
+	}
+	if q, qt, _, ok := inspect.ParseDNS(rootDNS); !ok || q != "." || qt != "NS" {
+		t.Fatalf("ParseDNS(root) = (%q, %q, %v); want (., NS, true)", q, qt, ok)
+	}
+
+	// 4. Subsequent packet with different protocol must not overwrite flow.meta["app.proto"].
+	tbl, err := flow.NewTable(flow.TableConfig{})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+	f, dir, _, _ := tbl.Track(context.Background(), flow.Tuple{
+		Proto: proto.TCP,
+		Src:   netip.MustParseAddrPort("10.0.0.1:41000"),
+		Dst:   netip.MustParseAddrPort("10.0.0.2:443"),
+	}, 100, nil)
+	_, _, _ = in.Process(context.Background(), &packet.Packet{
+		Proto: proto.TCP, Payload: buildClientHello("keep.example", "h2"), Flow: f, Direction: dir,
+	})
+	_, _, _ = in.Process(context.Background(), &packet.Packet{
+		Proto: proto.TCP, Payload: []byte("SSH-2.0-Fake\r\n"), Flow: f, Direction: dir,
+	})
+	if ap, _ := f.GetMeta(inspect.MetaAppProto); ap != "tls" {
+		t.Fatalf("flow app.proto overwritten to %v; want tls", ap)
+	}
+	if _, exists := f.GetMeta(inspect.MetaSSHBanner); exists {
+		t.Fatal("expected subsequent protocol banner not to pollute already-tagged flow")
+	}
+}
+
 func BenchmarkInspectTLSClientHello(b *testing.B) {
 	in, err := inspect.New(inspect.Config{Protocols: []string{"tls"}})
 	if err != nil {

@@ -340,7 +340,12 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		}
 	}
 
-	w.packetsWritten.Add(1)
+	written := w.packetsWritten.Add(1)
+	if w.buf != nil && w.maxPackets > 0 && written >= w.maxPackets {
+		if err := w.buf.Flush(); err != nil {
+			return fmt.Errorf("pcap %q: flush: %w", w.name, err)
+		}
+	}
 	return nil
 }
 

@@ -187,8 +187,26 @@ func (e *scriptEnv) loadScriptOptions(opts *dkstar.Options) error {
 	return nil
 }
 
+func (e *scriptEnv) compileWithBudget(thread *starlark.Thread, fn func(budget *uint64) error) error {
+	used := e.subCompileSteps
+	if thread != nil {
+		used += thread.ExecutionSteps()
+	}
+	if used >= e.maxSteps {
+		return fmt.Errorf("compile step budget exceeded (%d steps)", e.maxSteps)
+	}
+	rem := e.maxSteps - used
+	initial := rem
+	err := fn(&rem)
+	if initial > rem {
+		e.subCompileSteps += initial - rem
+	}
+	return err
+}
+
 func compileFlowHooks[H any](
 	e *scriptEnv,
+	thread *starlark.Thread,
 	event string,
 	compile func(dkstar.Options) (H, error),
 ) func(starlark.Value) ([]H, error) {
@@ -201,7 +219,13 @@ func compileFlowHooks[H any](
 		for i, opts := range scripts {
 			opts.Name = fmt.Sprintf("flows:%s[%d]", event, i)
 			opts.Logger = e.runtimeLogger
-			h, err := compile(opts)
+			var h H
+			err := e.compileWithBudget(thread, func(budget *uint64) error {
+				opts.CompileBudget = budget
+				var cerr error
+				h, cerr = compile(opts)
+				return cerr
+			})
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
@@ -211,7 +235,7 @@ func compileFlowHooks[H any](
 	}
 }
 
-func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (e *scriptEnv) builtinFlows(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	cfg := flow.TableConfig{MaxFlows: flow.DefaultMaxFlows}
 	if e.flowCfg != nil {
 		cfg = *e.flowCfg
@@ -225,9 +249,9 @@ func (e *scriptEnv) builtinFlows(_ *starlark.Thread, fn *starlark.Builtin, args 
 		"icmp_timeout?", optDur(&cfg.ICMPTimeout),
 		"closing_timeout?", optDur(&cfg.ClosingTimeout),
 		"enabled?", optBool(&enabled),
-		"on_create?", optParse(&cfg.OnCreate, compileFlowHooks(e, "on_create", dkstar.OnCreate)),
-		"on_established?", optParse(&cfg.OnEstablished, compileFlowHooks(e, "on_established", dkstar.OnEstablished)),
-		"on_expire?", optParse(&cfg.OnExpire, compileFlowHooks(e, "on_expire", dkstar.OnExpire)),
+		"on_create?", optParse(&cfg.OnCreate, compileFlowHooks(e, thread, "on_create", dkstar.OnCreate)),
+		"on_established?", optParse(&cfg.OnEstablished, compileFlowHooks(e, thread, "on_established", dkstar.OnEstablished)),
+		"on_expire?", optParse(&cfg.OnExpire, compileFlowHooks(e, thread, "on_expire", dkstar.OnExpire)),
 	); err != nil {
 		return nil, err
 	}
@@ -474,7 +498,7 @@ func (e *scriptEnv) builtinInspect(_ *starlark.Thread, fn *starlark.Builtin, arg
 	})
 }
 
-func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (e *scriptEnv) builtinStarlarkTransform(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	opts := dkstar.Options{Logger: e.runtimeLogger}
 	pairs := append([]any{"name", &opts.Name}, scriptOptionsPairs(&opts)...)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, pairs...); err != nil {
@@ -484,7 +508,14 @@ func (e *scriptEnv) builtinStarlarkTransform(_ *starlark.Thread, fn *starlark.Bu
 		if err := e.loadScriptOptions(&opts); err != nil {
 			return nil, err
 		}
-		return dkstar.NewTransformer(opts)
+		var tx *dkstar.Transformer
+		err := e.compileWithBudget(thread, func(budget *uint64) error {
+			opts.CompileBudget = budget
+			var cerr error
+			tx, cerr = dkstar.NewTransformer(opts)
+			return cerr
+		})
+		return tx, err
 	})
 }
 
@@ -506,6 +537,13 @@ func (e *scriptEnv) builtinFilter(_ *starlark.Thread, fn *starlark.Builtin, args
 				return nil, fmt.Errorf("invalid default_action: %w", err)
 			}
 			cfg.DefaultAction = act
+		}
+		if len(cfg.Rules) > 0 {
+			cloned := make([]*filter.Rule, len(cfg.Rules))
+			for i, r := range cfg.Rules {
+				cloned[i] = r.Clone()
+			}
+			cfg.Rules = cloned
 		}
 		return filter.New(cfg)
 	})

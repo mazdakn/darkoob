@@ -22,6 +22,7 @@ const (
 	defaultInterface     = "any"
 	defaultSnapLen       = 65535
 	ifaceCacheTTL        = 30 * time.Second
+	ifaceNegCacheTTL     = 5 * time.Second
 	maxIfaceCacheEntries = 256
 )
 
@@ -177,9 +178,14 @@ func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 		return entry.name
 	}
 
-	iface, err := net.InterfaceByIndex(ifIndex)
-	if err != nil {
-		return ""
+	var (
+		name string
+		ttl  = ifaceCacheTTL
+	)
+	if iface, err := net.InterfaceByIndex(ifIndex); err == nil {
+		name = iface.Name
+	} else {
+		ttl = ifaceNegCacheTTL
 	}
 
 	if len(c.ifaceCache) >= maxIfaceCacheEntries {
@@ -193,8 +199,8 @@ func (c *Capture) resolveIfaceAt(ifIndex int, now time.Time) string {
 		}
 	}
 	c.ifaceCache[ifIndex] = ifaceCacheEntry{
-		name:      iface.Name,
-		expiresAt: now.Add(ifaceCacheTTL),
+		name:      name,
+		expiresAt: now.Add(ttl),
 	}
-	return iface.Name
+	return name
 }

@@ -186,7 +186,9 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	if len(snaps) <= 100 {
 		enc.SetIndent("", "  ")
 	}
-	_ = enc.Encode(snaps)
+	if err := enc.Encode(snaps); err != nil {
+		s.logger.Warn("admin /debug/flows encode error", "err", err)
+	}
 }
 
 // writePrometheus writes metrics in standard Prometheus text exposition
@@ -204,14 +206,26 @@ func writePrometheus(w io.Writer, metrics []engine.Metric) {
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		family := byName[name]
 		if family[0].Help != "" {
-			fmt.Fprintf(&b, "# HELP %s %s\n", name, family[0].Help)
+			b.WriteString("# HELP ")
+			b.WriteString(name)
+			b.WriteByte(' ')
+			_, _ = helpEscaper.WriteString(&b, family[0].Help)
+			b.WriteByte('\n')
 		}
 		if family[0].Type != "" {
 			fmt.Fprintf(&b, "# TYPE %s %s\n", name, family[0].Type)
 		}
 		for _, m := range family {
 			b.WriteString(name)
-			if len(m.Labels) > 0 {
+			if len(m.Labels) == 1 {
+				for k, v := range m.Labels {
+					b.WriteByte('{')
+					b.WriteString(k)
+					b.WriteString(`="`)
+					_, _ = labelValueEscaper.WriteString(&b, v)
+					b.WriteString(`"}`)
+				}
+			} else if len(m.Labels) > 1 {
 				b.WriteByte('{')
 				for i, k := range slices.Sorted(maps.Keys(m.Labels)) {
 					if i > 0 {
@@ -232,4 +246,7 @@ func writePrometheus(w io.Writer, metrics []engine.Metric) {
 	_, _ = w.Write(b.Bytes())
 }
 
-var labelValueEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
+var (
+	helpEscaper       = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
+	labelValueEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
+)

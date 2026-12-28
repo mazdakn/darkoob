@@ -29,9 +29,10 @@ const (
 	defaultICMPTimeout    = 30 * time.Second
 	defaultClosingTimeout = 15 * time.Second
 
-	minReapInterval     = 50 * time.Millisecond
-	maxReapInterval     = 10 * time.Second
-	maxLastSeenCoalesce = time.Millisecond
+	minExplicitReapInterval = time.Millisecond
+	minReapInterval         = 50 * time.Millisecond
+	maxReapInterval         = 10 * time.Second
+	maxLastSeenCoalesce     = time.Millisecond
 )
 
 // CreateEvent carries attributes of the first packet of a prospective flow
@@ -183,6 +184,10 @@ type Table struct {
 	hashSeed     maphash.Seed
 	lastSeenStep int64
 	maxFlowsErr  error
+	closed       atomic.Bool
+	closeOnce    sync.Once
+
+	_ [64]byte // isolate read-mostly fields (closed, cfg, hashSeed) from hot counters
 
 	shards [flowShardCount]flowShard
 
@@ -195,9 +200,6 @@ type Table struct {
 	expired  atomic.Uint64
 	denied   atomic.Uint64
 	rejected atomic.Uint64
-
-	closeOnce sync.Once
-	closed    atomic.Bool
 }
 
 var _ io.Closer = (*Table)(nil)
@@ -230,6 +232,8 @@ func NewTable(cfg TableConfig) (*Table, error) {
 	minTO := min(cfg.DefaultTimeout, cfg.UDPTimeout, cfg.TCPTimeout, cfg.ICMPTimeout, cfg.ClosingTimeout)
 	if cfg.ReapInterval == 0 {
 		cfg.ReapInterval = min(max(minTO/2, minReapInterval), maxReapInterval)
+	} else if cfg.ReapInterval < minExplicitReapInterval {
+		cfg.ReapInterval = minExplicitReapInterval
 	}
 	cfg.OnCreate = slices.Clone(cfg.OnCreate)
 	cfg.OnEstablished = slices.Clone(cfg.OnEstablished)

@@ -186,6 +186,8 @@ func (d *Device) Close() error {
 	return err
 }
 
+const writeCancelPoll = 200 * time.Millisecond
+
 // WriteReply writes a raw L3 IP packet back into the TUN device.
 func (d *Device) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if ctx != nil {
@@ -197,8 +199,31 @@ func (d *Device) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 	if err != nil {
 		return fmt.Errorf("tun %q reply: %w", d.name, err)
 	}
-	if err := d.dev.writePacket(raw); err != nil {
+	wd, hasWD := d.dev.(interface{ SetWriteDeadline(time.Time) error })
+	if !hasWD || ctx == nil || ctx.Done() == nil {
+		if err := d.dev.writePacket(raw); err != nil {
+			return fmt.Errorf("tun %q write: %w", d.name, err)
+		}
+		return nil
+	}
+	ctxDL, hasDL := ctx.Deadline()
+	defer func() { _ = wd.SetWriteDeadline(time.Time{}) }()
+	for {
+		dl := time.Now().Add(writeCancelPoll)
+		if hasDL && ctxDL.Before(dl) {
+			dl = ctxDL
+		}
+		_ = wd.SetWriteDeadline(dl)
+		err := d.dev.writePacket(raw)
+		if err == nil {
+			return nil
+		}
+		if netutil.IsReadTimeout(err) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
 		return fmt.Errorf("tun %q write: %w", d.name, err)
 	}
-	return nil
 }

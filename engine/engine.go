@@ -153,6 +153,22 @@ func (e *Engine) Bind(chainName string, inputs ...Input) error {
 			return fmt.Errorf("bind %q: input %q is already bound", chainName, in.Name())
 		}
 	}
+	for i := range e.bindings {
+		if e.bindings[i].chainName == chainName {
+			e.bindings[i].inputs = append(e.bindings[i].inputs, inputs...)
+			if e.bindings[i].bufSize <= 0 {
+				bufSize := ch.bufSize
+				if bufSize <= 0 {
+					bufSize = e.defaultBufSize
+				}
+				e.bindings[i].bufSize = bufSize
+			}
+			e.graph = nil
+			e.graphErr = nil
+			e.modulesClosed = false
+			return nil
+		}
+	}
 	bufSize := 0
 	if len(inputs) > 1 || ch.fanIn {
 		bufSize = ch.bufSize
@@ -461,6 +477,9 @@ func (e *Engine) graphLocked(checkCycles bool) (*graphInfo, error) {
 func (e *Engine) deliver(ctx context.Context, stage string, chain *Chain, pkt *packet.Packet) {
 	if pkt != nil && pkt.EOF {
 		e.attachFlowLookup(chain, pkt)
+		if pkt.Flow != nil && pkt.Proto == proto.TCP {
+			pkt.Flow.SetState(flow.StateClosing)
+		}
 		if writeErr := chain.WriteControl(ctx, pkt); writeErr != nil && !isCtxDone(writeErr) {
 			e.handleError(stage, writeErr)
 		}

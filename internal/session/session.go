@@ -526,7 +526,12 @@ func NewReplyInput[T any](label, name string, table *Table[T], closer io.Closer,
 
 func (r ReplyInput[T]) Name() string { return r.name + "-replies" }
 
-func (r ReplyInput[T]) Close() error { return r.closer.Close() }
+func (r ReplyInput[T]) Close() error {
+	if r.closer == nil {
+		return nil
+	}
+	return r.closer.Close()
+}
 
 func (r ReplyInput[T]) Run(ctx context.Context, emit engine.EmitFunc) error {
 	if r.table == nil || len(r.table.replyShards) == 0 {

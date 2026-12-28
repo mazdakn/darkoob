@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 
 	"github.com/mazdakn/darkoob/engine"
+	"github.com/mazdakn/darkoob/net/flow"
 	"github.com/mazdakn/darkoob/net/packet"
 	"github.com/mazdakn/darkoob/net/proto"
 )
@@ -158,13 +159,18 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 
 	if allowTCP && in.mask&maskTLS != 0 {
 		if sni, alpn, ok := ParseTLSClientHello(payload); ok {
-			in.setTag(pkt, MetaAppProto, "tls")
+			var tags [3]flow.MetaKV
+			n := 1
+			tags[0] = flow.MetaKV{Key: MetaAppProto, Val: "tls"}
 			if sni != "" {
-				in.setTag(pkt, MetaTLSSNI, sni)
+				tags[n] = flow.MetaKV{Key: MetaTLSSNI, Val: sni}
+				n++
 			}
 			if alpn != "" {
-				in.setTag(pkt, MetaTLSALPN, alpn)
+				tags[n] = flow.MetaKV{Key: MetaTLSALPN, Val: alpn}
+				n++
 			}
+			in.applyTags(pkt, tags[:n])
 			in.counts[protoTLS].Add(1)
 			return pkt, engine.Continue, nil
 		}
@@ -172,12 +178,16 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 
 	if allowTCP && in.mask&maskHTTP != 0 {
 		if method, path, host, ok := ParseHTTPRequest(payload); ok {
-			in.setTag(pkt, MetaAppProto, "http")
-			in.setTag(pkt, MetaHTTPMethod, method)
-			in.setTag(pkt, MetaHTTPPath, path)
+			var tags [4]flow.MetaKV
+			n := 3
+			tags[0] = flow.MetaKV{Key: MetaAppProto, Val: "http"}
+			tags[1] = flow.MetaKV{Key: MetaHTTPMethod, Val: method}
+			tags[2] = flow.MetaKV{Key: MetaHTTPPath, Val: path}
 			if host != "" {
-				in.setTag(pkt, MetaHTTPHost, host)
+				tags[3] = flow.MetaKV{Key: MetaHTTPHost, Val: host}
+				n = 4
 			}
+			in.applyTags(pkt, tags[:n])
 			in.counts[protoHTTP].Add(1)
 			return pkt, engine.Continue, nil
 		}
@@ -185,8 +195,11 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 
 	if allowTCP && in.mask&maskSSH != 0 {
 		if banner, ok := ParseSSHBanner(payload); ok {
-			in.setTag(pkt, MetaAppProto, "ssh")
-			in.setTag(pkt, MetaSSHBanner, banner)
+			tags := [2]flow.MetaKV{
+				{Key: MetaAppProto, Val: "ssh"},
+				{Key: MetaSSHBanner, Val: banner},
+			}
+			in.applyTags(pkt, tags[:])
 			in.counts[protoSSH].Add(1)
 			return pkt, engine.Continue, nil
 		}
@@ -195,15 +208,19 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 	if allowDNS && in.mask&maskDNS != 0 {
 		dnsPayload := payload
 		if pkt.Proto == proto.TCP && len(payload) > 2 {
-			if int(binary.BigEndian.Uint16(payload[0:2])) == len(payload)-2 {
-				dnsPayload = payload[2:]
+			msgLen := int(binary.BigEndian.Uint16(payload[0:2]))
+			if msgLen >= 12 && 2+msgLen <= len(payload) {
+				dnsPayload = payload[2 : 2+msgLen]
 			}
 		}
 		if query, qtype, isResp, ok := ParseDNS(dnsPayload); ok {
-			in.setTag(pkt, MetaAppProto, "dns")
-			in.setTag(pkt, MetaDNSQuery, query)
-			in.setTag(pkt, MetaDNSQType, qtype)
-			in.setTag(pkt, MetaDNSIsResponse, isResp)
+			tags := [4]flow.MetaKV{
+				{Key: MetaAppProto, Val: "dns"},
+				{Key: MetaDNSQuery, Val: query},
+				{Key: MetaDNSQType, Val: qtype},
+				{Key: MetaDNSIsResponse, Val: isResp},
+			}
+			in.applyTags(pkt, tags[:])
 			in.counts[protoDNS].Add(1)
 			return pkt, engine.Continue, nil
 		}
@@ -213,10 +230,12 @@ func (in *Inspector) Process(_ context.Context, pkt *packet.Packet) (*packet.Pac
 	return pkt, engine.Continue, nil
 }
 
-func (in *Inspector) setTag(pkt *packet.Packet, key string, val any) {
-	pkt.SetMeta(key, val)
+func (in *Inspector) applyTags(pkt *packet.Packet, tags []flow.MetaKV) {
+	for _, t := range tags {
+		pkt.SetMeta(t.Key, t.Val)
+	}
 	if in.tagFlow && pkt.Flow != nil {
-		pkt.Flow.SetMeta(key, val)
+		pkt.Flow.SetMetaIfUnset(MetaAppProto, tags...)
 	}
 }
 
@@ -258,22 +277,54 @@ func readVec16(b *[]byte) ([]byte, bool) {
 	return out, true
 }
 
-// ParseTLSClientHello inspects a TLS record containing a ClientHello handshake
-// message and extracts the lowercase SNI hostname and first ALPN protocol (if
-// present).
+// ParseTLSClientHello inspects a TLS record (or consecutive handshake records
+// within the same buffer) containing a ClientHello handshake message and
+// extracts the lowercase SNI hostname and first ALPN protocol (if present).
 func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
+	const (
+		maxTLSRecordLen    = 16384 + 2048
+		maxReassembledHSLn = 16384
+	)
 	// TLS record header: type(1)=0x16, version(2)=0x03 0x00..0x04, length(2).
 	if len(b) < 5+4 || b[0] != 0x16 || b[1] != 0x03 || b[2] > 0x04 {
 		return "", "", false
 	}
 	recLen := int(binary.BigEndian.Uint16(b[3:5]))
-	hs := b[5:min(5+recLen, len(b))]
+	if recLen == 0 || recLen > maxTLSRecordLen {
+		return "", "", false
+	}
+	recEnd := min(5+recLen, len(b))
+	hs := b[5:recEnd]
 
 	// Handshake header: type(1)=0x01 (ClientHello), length(3).
 	if len(hs) < 4 || hs[0] != 0x01 {
 		return "", "", false
 	}
 	hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
+	// If the ClientHello is fragmented across multiple consecutive 0x16 TLS
+	// records within b, reassemble them before parsing so split records cannot
+	// hide SNI/ALPN extensions.
+	if len(hs) < 4+hsLen && 5+recLen < len(b) && b[5+recLen] == 0x16 {
+		want := min(4+hsLen, maxReassembledHSLn)
+		assembled := make([]byte, 0, min(want, len(b)))
+		assembled = append(assembled, hs...)
+		off := 5 + recLen
+		for off+5 <= len(b) && len(assembled) < want && b[off] == 0x16 && b[off+1] == 0x03 && b[off+2] <= 0x04 {
+			rl := int(binary.BigEndian.Uint16(b[off+3 : off+5]))
+			if rl == 0 || rl > maxTLSRecordLen {
+				break
+			}
+			end := min(off+5+rl, len(b))
+			take := min(end-(off+5), want-len(assembled))
+			assembled = append(assembled, b[off+5:off+5+take]...)
+			if end < off+5+rl {
+				break
+			}
+			off = end
+		}
+		hs = assembled
+	}
+
 	// Require a valid minimum ClientHello length and at least version+random+sidLen in capture.
 	if hsLen < 38 || len(hs) < 4+35 {
 		return "", "", false
@@ -330,6 +381,7 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 	}
 	exts := body[:min(int(extTotal), len(body))]
 
+	seenSNI := false
 	for len(exts) >= 4 {
 		extType, _ := readUint16(&exts)
 		extData, ok := readVec16(&exts)
@@ -338,9 +390,15 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 		}
 		switch extType {
 		case 0x0000: // server_name (SNI)
-			if sni == "" {
-				sni = parseSNIExtension(extData)
+			if seenSNI {
+				return "", "", false
 			}
+			seenSNI = true
+			parsed, valid := parseSNIExtension(extData)
+			if !valid {
+				return "", "", false
+			}
+			sni = parsed
 		case 0x0010: // application_layer_protocol_negotiation (ALPN)
 			if alpn == "" {
 				alpn = parseALPNExtension(extData)
@@ -377,23 +435,46 @@ func lowercaseASCII(b []byte) string {
 	return string(dst)
 }
 
-func parseSNIExtension(ext []byte) string {
+func parseSNIExtension(ext []byte) (string, bool) {
 	listLen, ok := readUint16(&ext)
 	if !ok {
-		return ""
+		return "", true
 	}
 	list := ext[:min(int(listLen), len(ext))]
+	var host string
+	seenHost := false
 	for len(list) >= 3 {
 		nameType, _ := readUint8(&list)
 		name, ok := readVec16(&list)
 		if !ok {
-			return ""
+			return "", false
 		}
-		if nameType == 0 && len(name) > 0 {
-			return lowercaseASCII(name)
+		if nameType == 0 {
+			if seenHost || len(name) == 0 || len(name) > 255 {
+				return "", false
+			}
+			// Strip a single trailing root dot so "blocked.example." matches
+			// "blocked.example", and validate printable DNS hostname bytes.
+			if name[len(name)-1] == '.' {
+				name = name[:len(name)-1]
+				if len(name) == 0 {
+					return "", false
+				}
+			}
+			for _, c := range name {
+				if !isSNIHostChar(c) {
+					return "", false
+				}
+			}
+			host = lowercaseASCII(name)
+			seenHost = true
 		}
 	}
-	return ""
+	return host, true
+}
+
+func isSNIHostChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
 }
 
 func parseALPNExtension(ext []byte) string {
@@ -444,6 +525,9 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 		return "", "", "", false
 	}
 	reqLine := bytes.TrimSuffix(b[:nl], []byte{'\r'})
+	if bytes.IndexByte(reqLine, '\r') >= 0 {
+		return "", "", "", false
+	}
 	headers := b[nl+1:]
 	target, version, found := bytes.Cut(reqLine[sp+1:], []byte{' '})
 	if !found || len(target) == 0 || len(version) != 8 || !bytes.HasPrefix(version, []byte("HTTP/1.")) || (version[7] != '0' && version[7] != '1') {
@@ -451,25 +535,34 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 	}
 	path = string(target)
 
-	// Scan up to 128 headers (bounded to first 8 KiB) for Host, rejecting
-	// conflicting duplicate Host headers (RFC 9112 §3.2) and rejecting requests
-	// whose header block exceeds the scan cap before terminating (preventing
-	// header-padding Host smuggling).
+	var absHost string
+	if authority, ok := parseAbsoluteURIHost(target); ok {
+		absHost = authority
+	}
+
+	// Scan up to 128 headers (bounded to first 8 KiB) for Host, requiring an
+	// explicit header-terminator blank line (\r\n\r\n or \n\n) and rejecting
+	// bare \r or conflicting duplicate Host headers (RFC 9112 §3.2).
 	const maxHeaderBytes = 8192
-	truncatedByCap := len(headers) > maxHeaderBytes
-	if truncatedByCap {
+	if len(headers) > maxHeaderBytes {
 		headers = headers[:maxHeaderBytes]
 	}
 	seenHost := false
 	endOfHeaders := false
 	for count := 0; ; count++ {
 		if len(headers) == 0 {
-			endOfHeaders = !truncatedByCap
 			break
 		}
 		var line []byte
-		line, headers, _ = bytes.Cut(headers, []byte{'\n'})
+		var hasNL bool
+		line, headers, hasNL = bytes.Cut(headers, []byte{'\n'})
+		if !hasNL {
+			break
+		}
 		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if bytes.IndexByte(line, '\r') >= 0 {
+			return "", "", "", false
+		}
 		if len(line) == 0 {
 			endOfHeaders = true
 			break
@@ -478,7 +571,7 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 			return "", "", "", false
 		}
 		if len(line) >= 5 && bytes.EqualFold(line[:5], []byte("host:")) {
-			h := lowercaseASCII(bytes.TrimSpace(line[5:]))
+			h := lowercaseASCII(bytes.Trim(line[5:], " \t"))
 			if seenHost && h != host {
 				return "", "", "", false
 			}
@@ -489,7 +582,35 @@ func ParseHTTPRequest(b []byte) (method, path, host string, ok bool) {
 	if !endOfHeaders {
 		return "", "", "", false
 	}
+	if absHost != "" {
+		if seenHost && host != "" && host != absHost {
+			return "", "", "", false
+		}
+		host = absHost
+	}
 	return method, path, host, true
+}
+
+func parseAbsoluteURIHost(target []byte) (string, bool) {
+	var rest []byte
+	switch {
+	case len(target) > 7 && bytes.EqualFold(target[:7], []byte("http://")):
+		rest = target[7:]
+	case len(target) > 8 && bytes.EqualFold(target[:8], []byte("https://")):
+		rest = target[8:]
+	default:
+		return "", false
+	}
+	if i := bytes.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if i := bytes.LastIndexByte(rest, '@'); i >= 0 {
+		rest = rest[i+1:]
+	}
+	if len(rest) == 0 {
+		return "", false
+	}
+	return lowercaseASCII(rest), true
 }
 
 // ParseSSHBanner detects an SSH version identification banner (RFC 4253).
@@ -542,7 +663,8 @@ func ParseDNS(b []byte) (query, qtype string, isResponse, ok bool) {
 }
 
 func decodeDNSName(msg []byte, start int) (string, int, bool) {
-	var b strings.Builder
+	var buf [253]byte
+	n := 0
 	off := start
 	nextAfter := 0
 	jumped := false
@@ -553,7 +675,13 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 			if !jumped {
 				nextAfter = off + 1
 			}
-			return b.String(), nextAfter, b.Len() > 0
+			if n == 0 {
+				if steps == 0 {
+					return ".", nextAfter, true
+				}
+				return "", 0, false
+			}
+			return string(buf[:n]), nextAfter, true
 		}
 		if length&0xc0 == 0xc0 {
 			if off+1 >= len(msg) {
@@ -573,11 +701,16 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 		if length > 63 || off+1+length > len(msg) {
 			return "", 0, false
 		}
-		if b.Len() > 0 {
-			b.WriteByte('.')
+		need := length
+		if n > 0 {
+			need++
 		}
-		if b.Len()+length > 253 {
+		if n+need > len(buf) {
 			return "", 0, false
+		}
+		if n > 0 {
+			buf[n] = '.'
+			n++
 		}
 		for _, c := range msg[off+1 : off+1+length] {
 			if c < 0x20 || c > 0x7e {
@@ -586,7 +719,8 @@ func decodeDNSName(msg []byte, start int) (string, int, bool) {
 			if c >= 'A' && c <= 'Z' {
 				c += 'a' - 'A'
 			}
-			b.WriteByte(c)
+			buf[n] = c
+			n++
 		}
 		off += 1 + length
 	}

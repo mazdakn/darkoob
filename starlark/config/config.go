@@ -141,9 +141,11 @@ type scriptEnv struct {
 	logLevelVar   slog.LevelVar
 	runtimeLogger *slog.Logger
 
-	defaultBufSize int
-	logLevel       slog.Level
-	metricsAddr    string
+	defaultBufSize  int
+	logLevel        slog.Level
+	metricsAddr     string
+	maxSteps        uint64
+	subCompileSteps uint64
 
 	flowCfg *flow.TableConfig
 
@@ -231,6 +233,7 @@ func eval(filename string, src any, cfg LoadConfig) (*scriptEnv, error) {
 		vars:       maps.Clone(cfg.Vars),
 		cache:      make(map[string]*loadCacheEntry),
 		logLevel:   slog.LevelInfo,
+		maxSteps:   maxSteps,
 		txNames:    make(map[string]struct{}),
 		ioDefs:     make(map[string]*ioDef),
 		fanOutDefs: make(map[string]*fanOutDef),

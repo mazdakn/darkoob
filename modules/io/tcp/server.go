@@ -52,8 +52,9 @@ type replyItem struct {
 
 type serverConn struct {
 	*tcpConn
-	replyMu sync.Mutex
-	replyCh chan replyItem
+	replyMu   sync.Mutex
+	replyCh   chan replyItem
+	eofQueued bool
 }
 
 func closeServerConn(sc *serverConn) {
@@ -395,7 +396,7 @@ func (s *Server) writeConnLoop(sess *session.Session[*serverConn], replyCh <-cha
 				}
 				return
 			}
-			if err := sc.write(item.payload, s.idleTimeout); err != nil {
+			if err := sc.write(context.Background(), item.payload, s.idleTimeout); err != nil {
 				s.conns.Remove(sess)
 				return
 			}
@@ -494,10 +495,12 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 		return nil
 	}
 	sc := sess.Value
-	if sc.writeClosed() {
+	sc.replyMu.Lock()
+	if sc.eofQueued || sc.writeClosed() {
+		sc.replyMu.Unlock()
 		return nil
 	}
-	sc.replyMu.Lock()
+	sc.eofQueued = true
 	if sc.replyCh == nil {
 		bothClosed, closeErr := sc.closeWrite()
 		sc.replyMu.Unlock()
@@ -506,8 +509,9 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 		}
 		return nil
 	}
+	replyCh := sc.replyCh
 	sc.replyMu.Unlock()
-	if err := s.enqueueReply(ctx, sess, replyItem{eof: true}); err != nil && ctx != nil && ctx.Err() != nil {
+	if err := s.sendReplyItem(ctx, sess, replyCh, replyItem{eof: true}); err != nil && ctx != nil && ctx.Err() != nil {
 		return err
 	}
 	return nil
@@ -516,7 +520,7 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 func (s *Server) ensureReplyCh(sess *session.Session[*serverConn]) (chan replyItem, error) {
 	sc := sess.Value
 	sc.replyMu.Lock()
-	if sc.writeClosed() {
+	if sc.eofQueued || sc.writeClosed() {
 		sc.replyMu.Unlock()
 		return nil, fmt.Errorf("tcp server %q reply: write half closed for %s", s.name, sess.Key)
 	}
@@ -556,6 +560,10 @@ func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*server
 	if len(item.payload) > 0 {
 		item.payload = bytes.Clone(item.payload)
 	}
+	return s.sendReplyItem(ctx, sess, replyCh, item)
+}
+
+func (s *Server) sendReplyItem(ctx context.Context, sess *session.Session[*serverConn], replyCh chan replyItem, item replyItem) error {
 	select {
 	case <-sess.Closed():
 		return fmt.Errorf("tcp server %q reply: connection %s closed", s.name, sess.Key)

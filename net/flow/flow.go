@@ -194,6 +194,12 @@ func (c *cappedMeta) clone() map[string]any {
 	return util.CloneMap(c.m)
 }
 
+// MetaKV is a key/value pair for batched flow metadata updates.
+type MetaKV struct {
+	Key string
+	Val any
+}
+
 // Flow tracks bidirectional state, counters, and shared metadata for a network
 // session across forward and reverse pipeline chains. All methods are safe for
 // concurrent use.
@@ -204,11 +210,13 @@ type Flow struct {
 	createdAt time.Time
 
 	lastSeenOff atomic.Int64 // monotonic ns offset from createdAt
-	fwdPackets  atomic.Uint64
-	fwdBytes    atomic.Uint64
-	revPackets  atomic.Uint64
-	revBytes    atomic.Uint64
 	state       atomic.Uint32
+
+	fwdPackets atomic.Uint64
+	fwdBytes   atomic.Uint64
+	_          [48]byte // isolate forward and reverse hot counters onto separate cache lines
+	revPackets atomic.Uint64
+	revBytes   atomic.Uint64
 
 	mu      sync.RWMutex
 	aliases []Tuple
@@ -375,6 +383,27 @@ func (f *Flow) SetMeta(key string, val any) {
 	f.mu.Lock()
 	f.meta.set(key, val)
 	f.mu.Unlock()
+}
+
+// SetMetaIfUnset atomically checks whether guardKey is absent on f and, if so,
+// stores all non-empty entries under a single lock acquisition. Returns true
+// when entries were written.
+func (f *Flow) SetMetaIfUnset(guardKey string, entries ...MetaKV) bool {
+	if f == nil || guardKey == "" || len(entries) == 0 {
+		return false
+	}
+	f.mu.Lock()
+	if f.meta.m != nil {
+		if _, exists := f.meta.m[guardKey]; exists {
+			f.mu.Unlock()
+			return false
+		}
+	}
+	for _, e := range entries {
+		f.meta.set(e.Key, e.Val)
+	}
+	f.mu.Unlock()
+	return true
 }
 
 // DelMeta removes key from the flow's metadata.

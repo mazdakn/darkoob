@@ -128,11 +128,11 @@ func (e *scriptEnv) renderGraph(format string) string {
 			case kindFanOut, kindRouter:
 				shape = "diamond"
 			}
-			fmt.Fprintf(&b, "  %s [label=%q, shape=%s];\n", n.id, n.label, shape)
+			fmt.Fprintf(&b, "  %s [label=\"%s\", shape=%s];\n", n.id, escapeDOT(n.label), shape)
 		}
 		for _, ed := range edges {
 			if ed.label != "" {
-				fmt.Fprintf(&b, "  %s -> %s [label=%q];\n", ed.from, ed.to, ed.label)
+				fmt.Fprintf(&b, "  %s -> %s [label=\"%s\"];\n", ed.from, ed.to, escapeDOT(ed.label))
 			} else {
 				fmt.Fprintf(&b, "  %s -> %s;\n", ed.from, ed.to)
 			}
@@ -175,8 +175,28 @@ func (e *scriptEnv) chainLabel(name string) string {
 	return fmt.Sprintf("chain: %s [%s]", name, strings.Join(names, " -> "))
 }
 
-var mermaidEscaper = strings.NewReplacer(`"`, `'`, "\n", " ")
+var (
+	mermaidEscaper = strings.NewReplacer(
+		`"`, `'`,
+		"\r", " ",
+		"\n", " ",
+		"<", "&lt;",
+		">", "&gt;",
+		"&", "&amp;",
+		"#", "&#35;",
+	)
+	dotEscaper = strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		"\r", " ",
+		"\n", `\n`,
+	)
+)
 
 func escapeMermaid(s string) string {
 	return mermaidEscaper.Replace(s)
+}
+
+func escapeDOT(s string) string {
+	return dotEscaper.Replace(s)
 }

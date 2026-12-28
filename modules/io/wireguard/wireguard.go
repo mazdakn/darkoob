@@ -50,7 +50,8 @@ type PeerConfig struct {
 
 // Validate checks p for invalid keys, endpoint, CIDRs, or keepalive interval.
 func (p PeerConfig) Validate() error {
-	return writePeerUAPI(nil, p)
+	_, err := writePeerUAPI(nil, p)
+	return err
 }
 
 // LogValue redacts PresharedKey when PeerConfig is logged via slog.
@@ -367,6 +368,7 @@ func (r replyInput) Run(ctx context.Context, emit engine.EmitFunc) error {
 // pair compatible with WireGuard.
 func GenerateKeyPair() (privateKey, publicKey string, err error) {
 	var priv [32]byte
+	defer clear(priv[:])
 	if _, err := rand.Read(priv[:]); err != nil {
 		return "", "", fmt.Errorf("read random bytes: %w", err)
 	}
@@ -416,31 +418,42 @@ func writeUAPIConfig(b *strings.Builder, cfg Config) error {
 	}
 	emitUAPI(b, "replace_peers=true\n")
 
+	var seenPeers map[string]struct{}
+	if len(cfg.Peers) > 1 {
+		seenPeers = make(map[string]struct{}, len(cfg.Peers))
+	}
 	for i, peer := range cfg.Peers {
-		if err := writePeerUAPI(b, peer); err != nil {
+		pubHex, err := writePeerUAPI(b, peer)
+		if err != nil {
 			return fmt.Errorf("wireguard %q: peers[%d] %w", name, i, err)
+		}
+		if seenPeers != nil {
+			if _, dup := seenPeers[pubHex]; dup {
+				return fmt.Errorf("wireguard %q: peers[%d] duplicate public_key", name, i)
+			}
+			seenPeers[pubHex] = struct{}{}
 		}
 	}
 	return nil
 }
 
-func writePeerUAPI(b *strings.Builder, peer PeerConfig) error {
+func writePeerUAPI(b *strings.Builder, peer PeerConfig) (string, error) {
 	pubHex, err := keyToHex(peer.PublicKey, false)
 	if err != nil {
-		return fmt.Errorf("public_key: %w", err)
+		return "", fmt.Errorf("public_key: %w", err)
 	}
 	emitUAPI(b, "public_key=%s\n", pubHex)
 	if peer.PresharedKey != "" {
 		pskHex, err := keyToHex(peer.PresharedKey, true)
 		if err != nil {
-			return fmt.Errorf("preshared_key: %w", err)
+			return "", fmt.Errorf("preshared_key: %w", err)
 		}
 		emitUAPI(b, "preshared_key=%s\n", pskHex)
 	}
 	if peer.Endpoint != "" {
 		ap, err := validateEndpoint(peer.Endpoint)
 		if err != nil {
-			return fmt.Errorf("endpoint: %w", err)
+			return "", fmt.Errorf("endpoint: %w", err)
 		}
 		emitUAPI(b, "endpoint=%s\n", ap.String())
 	}
@@ -449,18 +462,18 @@ func writePeerUAPI(b *strings.Builder, peer PeerConfig) error {
 		for j, cidr := range peer.AllowedIPs {
 			prefix, err := netip.ParsePrefix(cidr)
 			if err != nil {
-				return fmt.Errorf("allowed_ips[%d] %q: %w", j, cidr, err)
+				return "", fmt.Errorf("allowed_ips[%d] %q: %w", j, cidr, err)
 			}
 			emitUAPI(b, "allowed_ip=%s\n", prefix.String())
 		}
 	}
 	if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
-		return fmt.Errorf("persistent_keepalive %d out of range [0, 65535]", peer.PersistentKeepalive)
+		return "", fmt.Errorf("persistent_keepalive %d out of range [0, 65535]", peer.PersistentKeepalive)
 	}
 	if peer.PersistentKeepalive > 0 {
 		emitUAPI(b, "persistent_keepalive_interval=%d\n", peer.PersistentKeepalive)
 	}
-	return nil
+	return pubHex, nil
 }
 
 func validateEndpoint(endpoint string) (netip.AddrPort, error) {
@@ -470,6 +483,9 @@ func validateEndpoint(endpoint string) (netip.AddrPort, error) {
 	}
 	if ap.Addr().Zone() != "" {
 		return netip.AddrPort{}, fmt.Errorf("endpoint %q must not include an IPv6 zone", endpoint)
+	}
+	if ap.Addr().IsUnspecified() {
+		return netip.AddrPort{}, fmt.Errorf("endpoint %q must not use an unspecified IP address", endpoint)
 	}
 	if ap.Port() == 0 {
 		return netip.AddrPort{}, fmt.Errorf("endpoint %q must specify a non-zero port", endpoint)

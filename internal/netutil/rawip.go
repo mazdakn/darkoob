@@ -285,6 +285,9 @@ func decodeL4(l3 decodedL3, l4 []byte) decodedL4 {
 			out.srcPort = binary.BigEndian.Uint16(l4[0:2])
 			out.dstPort = binary.BigEndian.Uint16(l4[2:4])
 			udpLen := int(binary.BigEndian.Uint16(l4[4:6]))
+			if udpLen > 0 && udpLen < udpHeaderLen {
+				return out
+			}
 			end := len(l4)
 			if udpLen >= udpHeaderLen && udpLen < end {
 				end = udpLen
@@ -507,7 +510,7 @@ func ExtractRawIPWithOwnership(pkt *packet.Packet) (raw []byte, owned bool, err 
 		synth, err := SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
 		return synth, err == nil, err
 	}
-	if isRawIP(pkt.Payload) {
+	if pkt.Proto == 0 && pkt.IP == nil && pkt.TCP == nil && pkt.ICMP == nil && !pkt.Src.IsValid() && !pkt.Dst.IsValid() && isRawIP(pkt.Payload) {
 		return pkt.Payload, false, nil
 	}
 	return nil, false, fmt.Errorf("packet does not contain raw IPv4/IPv6 bytes")

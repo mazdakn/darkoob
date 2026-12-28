@@ -49,10 +49,10 @@ func ReadScript(f *os.File, path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// ReadScriptFile opens path, verifies it is a regular file, and reads at most
-// maxBytes bytes.
+// ReadScriptFile opens path without blocking on FIFOs, verifies it is a
+// regular file, and reads at most maxBytes bytes.
 func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openScriptFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -62,13 +62,14 @@ func ReadScriptFile(path string, maxBytes int64) ([]byte, error) {
 
 // ScriptConfig configures CompileScript.
 type ScriptConfig struct {
-	Name        string
-	Code        string
-	File        string
-	Entry       string
-	MaxSteps    uint64
-	Logger      *slog.Logger
-	Predeclared starlark.StringDict
+	Name          string
+	Code          string
+	File          string
+	Entry         string
+	MaxSteps      uint64
+	CompileBudget *uint64
+	Logger        *slog.Logger
+	Predeclared   starlark.StringDict
 }
 
 func compileOptions(opts Options, defaultName, defaultEntry string, predeclared starlark.StringDict) (*Script, error) {
@@ -79,13 +80,14 @@ func compileOptions(opts Options, defaultName, defaultEntry string, predeclared 
 		opts.Entry = defaultEntry
 	}
 	return CompileScript(ScriptConfig{
-		Name:        opts.Name,
-		Code:        opts.Code,
-		File:        opts.File,
-		Entry:       opts.Entry,
-		MaxSteps:    opts.MaxSteps,
-		Logger:      opts.Logger,
-		Predeclared: predeclared,
+		Name:          opts.Name,
+		Code:          opts.Code,
+		File:          opts.File,
+		Entry:         opts.Entry,
+		MaxSteps:      opts.MaxSteps,
+		CompileBudget: opts.CompileBudget,
+		Logger:        opts.Logger,
+		Predeclared:   predeclared,
 	})
 }
 
@@ -150,13 +152,29 @@ func CompileScript(cfg ScriptConfig) (*Script, error) {
 		logger.Debug("starlark print", "script", name, "msg", msg)
 	}
 
+	compileSteps := defaultCompileMaxSteps
+	if cfg.CompileBudget != nil {
+		if *cfg.CompileBudget == 0 {
+			return nil, fmt.Errorf("starlark %q: compile step budget exhausted", name)
+		}
+		compileSteps = *cfg.CompileBudget
+	}
+
 	thread := &starlark.Thread{
 		Name:  "init:" + name,
 		Print: printFn,
 	}
-	thread.SetMaxExecutionSteps(defaultCompileMaxSteps)
+	thread.SetMaxExecutionSteps(compileSteps)
 
 	globals, err := starlark.ExecFileOptions(FileOptions(), thread, filename, src, predeclared)
+	if cfg.CompileBudget != nil {
+		spent := thread.ExecutionSteps()
+		if spent >= *cfg.CompileBudget {
+			*cfg.CompileBudget = 0
+		} else {
+			*cfg.CompileBudget -= spent
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("starlark %q: compile %s: %w", name, filename, err)
 	}
@@ -268,7 +286,14 @@ func builtinHexEncode(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tu
 	if len(data) > maxBuiltinBytes {
 		return nil, fmt.Errorf("hex_encode: input length %d exceeds maximum %d bytes", len(data), maxBuiltinBytes)
 	}
-	return starlark.String(hex.EncodeToString([]byte(data))), nil
+	const hexDigits = "0123456789abcdef"
+	dst := make([]byte, len(data)*2)
+	for i := range len(data) {
+		b := data[i]
+		dst[i*2] = hexDigits[b>>4]
+		dst[i*2+1] = hexDigits[b&0x0f]
+	}
+	return starlark.String(dst), nil
 }
 
 func builtinHexDecode(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

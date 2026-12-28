@@ -1712,3 +1712,43 @@ chain("c", input = srv)
 		t.Fatal("expected flows(enabled = None) to preserve default enabled = True")
 	}
 }
+
+func TestSharedCompileStepBudgetAndClonedFilterRules(t *testing.T) {
+	// A loop compiling sub-scripts must share the parent MaxSteps budget.
+	budgetScript := `
+for i in range(50):
+    transform.starlark("tx_" + str(i), code = "x = sum(range(200))\ndef transform(pkt): return CONTINUE")
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv)
+`
+	if err := config.Validate("budget.star", budgetScript, config.LoadConfig{MaxSteps: 2000}); err == nil {
+		t.Fatal("expected shared compile step budget to reject step multiplication")
+	}
+
+	// Reusing one Starlark rule(...) across two filters must not share counters.
+	reuseScript := `
+shared = rule(name = "match_hi", payload = "hi", action = "accept")
+f1 = transform.filter("f1", rules = [shared])
+f2 = transform.filter("f2", rules = [shared])
+srv = io.udp_server("edge", listen = "127.0.0.1:0")
+chain("c", input = srv, transforms = [f1, f2])
+`
+	res, err := config.Load("reuse.star", reuseScript, config.LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load reuse: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	// Graph escaping handles Mermaid HTML/CR chars and DOT quotes/newlines.
+	graphScript := `
+srv = io.udp_server("a<b&c", listen = "127.0.0.1:0")
+chain("c1", input = srv)
+`
+	mmd, err := config.RenderGraph("g.star", graphScript, config.LoadConfig{}, "mermaid")
+	if err != nil {
+		t.Fatalf("RenderGraph mermaid: %v", err)
+	}
+	if !strings.Contains(mmd, "a&lt;b&amp;c") {
+		t.Fatalf("expected Mermaid HTML escaping, got:\n%s", mmd)
+	}
+}

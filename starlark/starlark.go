@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 
 	"go.starlark.net/starlark"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	maxToGoDepth = 64
-	maxToGoNodes = 100_000
+	maxToGoDepth   = 64
+	maxToGoNodes   = 100_000
+	maxFromGoDepth = 64
 )
 
 // FileOptions returns darkoob's standard sandboxed Starlark syntax options
@@ -222,8 +224,32 @@ func (s *toGoState) convert(v starlark.Value, depth int) (any, error) {
 	}
 }
 
-// FromGo converts a plain Go value into a Starlark value.
+// FromGo converts a plain Go value into a Starlark value. Cyclic or
+// excessively nested containers are truncated to starlark.None.
 func FromGo(v any) starlark.Value {
+	return fromGo(v, 0, 0, nil)
+}
+
+func trackFromGoContainer(ptr, rootPtr uintptr, active map[uintptr]struct{}) (uintptr, map[uintptr]struct{}, bool) {
+	if rootPtr == 0 {
+		return ptr, nil, false
+	}
+	if ptr == rootPtr {
+		return rootPtr, active, true
+	}
+	if active == nil {
+		active = make(map[uintptr]struct{}, 4)
+	} else if _, seen := active[ptr]; seen {
+		return rootPtr, active, true
+	}
+	active[ptr] = struct{}{}
+	return rootPtr, active, false
+}
+
+func fromGo(v any, depth int, rootPtr uintptr, active map[uintptr]struct{}) starlark.Value {
+	if depth > maxFromGoDepth {
+		return starlark.None
+	}
 	switch x := v.(type) {
 	case nil:
 		return starlark.None
@@ -258,9 +284,20 @@ func FromGo(v any) starlark.Value {
 	case []byte:
 		return starlark.String(x)
 	case []any:
+		if len(x) == 0 {
+			return starlark.NewList(nil)
+		}
+		ptr := reflect.ValueOf(x).Pointer()
+		nextRoot, nextActive, cycle := trackFromGoContainer(ptr, rootPtr, active)
+		if cycle {
+			return starlark.None
+		}
+		if nextActive != nil {
+			defer delete(nextActive, ptr)
+		}
 		elems := make([]starlark.Value, len(x))
 		for i, item := range x {
-			elems[i] = FromGo(item)
+			elems[i] = fromGo(item, depth+1, nextRoot, nextActive)
 		}
 		return starlark.NewList(elems)
 	case []string:
@@ -270,22 +307,33 @@ func FromGo(v any) starlark.Value {
 		}
 		return starlark.NewList(elems)
 	case map[string]any:
-		return goMapToDict(x)
+		return goMapToDictDepth(x, depth+1, rootPtr, active)
 	default:
 		return starlark.String(fmt.Sprint(x))
 	}
 }
 
-func goMapToDict(m map[string]any) *starlark.Dict {
+func goMapToDictDepth(m map[string]any, depth int, rootPtr uintptr, active map[uintptr]struct{}) *starlark.Dict {
 	d := starlark.NewDict(len(m))
+	if len(m) == 0 || depth > maxFromGoDepth {
+		return d
+	}
+	ptr := reflect.ValueOf(m).Pointer()
+	nextRoot, nextActive, cycle := trackFromGoContainer(ptr, rootPtr, active)
+	if cycle {
+		return d
+	}
+	if nextActive != nil {
+		defer delete(nextActive, ptr)
+	}
 	for _, k := range slices.Sorted(maps.Keys(m)) {
-		_ = d.SetKey(starlark.String(k), FromGo(m[k]))
+		_ = d.SetKey(starlark.String(k), fromGo(m[k], depth, nextRoot, nextActive))
 	}
 	return d
 }
 
 func frozenDict(m map[string]any) *starlark.Dict {
-	d := goMapToDict(m)
+	d := goMapToDictDepth(m, 0, 0, nil)
 	d.Freeze()
 	return d
 }

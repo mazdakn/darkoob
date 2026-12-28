@@ -312,6 +312,34 @@ type Rule struct {
 // Name returns the rule's optional identifier.
 func (r *Rule) Name() string { return r.name }
 
+// String returns the rule's name, or "rule(<action>)" when unnamed.
+func (r *Rule) String() string {
+	if r == nil {
+		return "<nil>"
+	}
+	if r.name != "" {
+		return r.name
+	}
+	return fmt.Sprintf("rule(%s)", strings.ToLower(r.action.String()))
+}
+
+// Clone returns a copy of r sharing its immutable compiled matchers with fresh
+// zeroed packet and byte counters.
+func (r *Rule) Clone() *Rule {
+	if r == nil {
+		return nil
+	}
+	return &Rule{
+		name:       r.name,
+		order:      r.order,
+		action:     r.action,
+		pos:        r.pos,
+		neg:        r.neg,
+		ipFragment: r.ipFragment,
+		payload:    r.payload,
+	}
+}
+
 // Matches reports whether pkt satisfies all rule criteria without updating the
 // rule's packet and byte counters.
 func (r *Rule) Matches(pkt *packet.Packet) bool {

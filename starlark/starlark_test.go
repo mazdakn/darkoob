@@ -214,4 +214,17 @@ func TestToGoScalarFastPathAndPreallocationGuard(t *testing.T) {
 	if _, err := dkstar.ToGo(big); err == nil || !strings.Contains(err.Error(), "maximum conversion size") {
 		t.Fatalf("ToGo(oversized list) err = %v; want maximum conversion size error", err)
 	}
+
+	// Cyclic Go containers must terminate safely in FromGo.
+	cycMap := map[string]any{"k": 1}
+	cycMap["self"] = cycMap
+	if v := dkstar.FromGo(cycMap); v == nil {
+		t.Fatal("expected non-nil Starlark dict from cyclic map")
+	}
+	cycSlice := make([]any, 2)
+	cycSlice[0] = "ok"
+	cycSlice[1] = cycSlice
+	if v := dkstar.FromGo(cycSlice); v.String() != `["ok", None]` {
+		t.Fatalf("FromGo(cyclic slice) = %s; want [\"ok\", None]", v.String())
+	}
 }

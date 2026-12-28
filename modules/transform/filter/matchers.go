@@ -377,12 +377,35 @@ func metaEqual(a, b any) bool {
 		y, ok := b.(bool)
 		return ok && x == y
 	case int:
-		if y, ok := b.(int); ok {
+		switch y := b.(type) {
+		case int:
 			return x == y
+		case int64:
+			return int64(x) == y
+		case uint64:
+			return x >= 0 && uint64(x) == y
+		case string, bool, []byte, float32, float64:
+			return false
+		}
+	case int64:
+		switch y := b.(type) {
+		case int64:
+			return x == y
+		case int:
+			return x == int64(y)
+		case uint64:
+			return x >= 0 && uint64(x) == y
+		case string, bool, []byte, float32, float64:
+			return false
 		}
 	case float64:
-		if y, ok := b.(float64); ok {
+		switch y := b.(type) {
+		case float64:
 			return x == y
+		case float32:
+			return x == float64(y)
+		case string, bool, []byte, int, int64, uint64:
+			return false
 		}
 	case []byte:
 		y, ok := b.([]byte)

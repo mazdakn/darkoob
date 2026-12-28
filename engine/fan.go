@@ -79,6 +79,7 @@ type FanOut struct {
 
 	mu     sync.RWMutex
 	active atomic.Pointer[fanOutRun]
+	_      [64]byte // isolate read-mostly mu/active from hot dispatchCounters
 
 	dispatchCounters
 }
@@ -255,7 +256,7 @@ func (f *FanOut) dispatch(ctx context.Context, pkt *packet.Packet, control bool)
 			idx = f.controlBranches[pos]
 		}
 		ch := run.chans[idx]
-		if f.backpressure == BackpressureDropNewest {
+		if !control && f.backpressure == BackpressureDropNewest {
 			select {
 			case <-run.stopCh:
 				if trackStats {

@@ -61,17 +61,61 @@ type tcpConn struct {
 	eofOnce         sync.Once
 }
 
-func (tc *tcpConn) write(payload []byte, timeout time.Duration) error {
+const writeCancelPoll = 200 * time.Millisecond
+
+func (tc *tcpConn) write(ctx context.Context, payload []byte, timeout time.Duration) error {
 	tc.writeMu.Lock()
 	defer tc.writeMu.Unlock()
-	now := time.Now()
-	if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.Sub(now) < timeout-(timeout/4) {
-		dl := now.Add(timeout)
-		_ = tc.conn.SetWriteDeadline(dl)
-		tc.writeDeadlineAt = dl
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
-	_, err := tc.conn.Write(payload)
-	return err
+
+	now := time.Now()
+	totalDL := now.Add(timeout)
+	hasCtx := ctx != nil && ctx.Done() != nil
+	if ctx != nil {
+		if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(totalDL) {
+			totalDL = ctxDL
+		}
+	}
+
+	step := timeout
+	if hasCtx && step > writeCancelPoll {
+		step = writeCancelPoll
+	}
+
+	remaining := payload
+	for len(remaining) > 0 {
+		dl := now.Add(step)
+		if dl.After(totalDL) {
+			dl = totalDL
+		}
+		if tc.writeDeadlineAt.IsZero() || tc.writeDeadlineAt.After(totalDL) || tc.writeDeadlineAt.Sub(now) < step/2 {
+			_ = tc.conn.SetWriteDeadline(dl)
+			tc.writeDeadlineAt = dl
+		}
+
+		n, err := tc.conn.Write(remaining)
+		remaining = remaining[n:]
+		if err == nil {
+			return nil
+		}
+		if netutil.IsReadTimeout(err) {
+			tc.writeDeadlineAt = time.Time{}
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			now = time.Now()
+			if now.Before(totalDL) {
+				continue
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // closeWrite sends a TCP FIN on the write half of the connection (at most
@@ -237,7 +281,7 @@ func (c *Client) Write(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	if err := sess.Value.write(pkt.Payload, c.sessionTimeout); err != nil {
+	if err := sess.Value.write(ctx, pkt.Payload, c.sessionTimeout); err != nil {
 		c.emitReplyEOF(sess)
 		c.sessions.Remove(sess)
 		return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)
@@ -290,9 +334,9 @@ func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload
 		if err != nil {
 			return err
 		}
-		if err := sess.Value.write(payload, c.sessionTimeout); err != nil {
+		if err := sess.Value.write(ctx, payload, c.sessionTimeout); err != nil {
 			c.sessions.Remove(sess)
-			if !dialed && !retried {
+			if !dialed && !retried && (ctx == nil || ctx.Err() == nil) {
 				continue
 			}
 			return fmt.Errorf("tcp client %q write to %s: %w", c.name, target, err)

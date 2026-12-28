@@ -1141,6 +1141,63 @@ func TestFanOutWriteHonorsPreCanceledContextDeterministically(t *testing.T) {
 	}
 }
 
+func TestTCPEOFTransitionsFlowToClosingAndDropNewestDeliversControl(t *testing.T) {
+	var expiredPrevState atomic.Uint32
+	tbl, err := flow.NewTable(flow.TableConfig{
+		OnExpire: []flow.ExpireHook{
+			func(_ context.Context, ev flow.ExpireEvent) error {
+				expiredPrevState.Store(uint32(ev.PrevState))
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	src := netip.MustParseAddrPort("10.0.0.1:42000")
+	dst := netip.MustParseAddrPort("10.0.0.2:443")
+	dataPkt := &packet.Packet{Proto: proto.TCP, Src: src, Dst: dst, Payload: []byte("hi"), Size: 2}
+	eofPkt := &packet.Packet{Proto: proto.TCP, Src: src, Dst: dst, EOF: true}
+
+	ctrlOut := &controlCaptureOutput{name: "ctrl"}
+	fo, err := engine.NewFanOut(engine.FanOutConfig{
+		Name:         "fo",
+		Branches:     []engine.Output{ctrlOut},
+		BufferSize:   1,
+		Backpressure: engine.BackpressureDropNewest,
+	})
+	if err != nil {
+		t.Fatalf("NewFanOut: %v", err)
+	}
+	ch, err := engine.NewChain(engine.ChainConfig{Name: "tcp", Output: fo})
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	eng := engine.New(engine.Config{Flows: tbl})
+	_ = eng.AddChain(ch)
+	_ = eng.Bind("tcp", &sliceInput{name: "in1", pkts: []*packet.Packet{dataPkt, eofPkt}})
+	_ = eng.Bind("tcp", &sliceInput{name: "in2"}) // merges into Fan-In binding
+	if err := eng.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	ctrlOut.mu.Lock()
+	gotCtrl := len(ctrlOut.controls)
+	ctrlOut.mu.Unlock()
+	if gotCtrl != 1 {
+		t.Fatalf("control packets delivered = %d; want 1", gotCtrl)
+	}
+	if dataPkt.Flow == nil || eofPkt.Flow != dataPkt.Flow {
+		t.Fatal("expected eofPkt.Flow to match dataPkt.Flow")
+	}
+	if got := flow.State(expiredPrevState.Load()); got != flow.StateClosing {
+		t.Fatalf("flow prev state before expire = %v; want %v", got, flow.StateClosing)
+	}
+}
+
 type discardOutput struct{}
 
 func (discardOutput) Name() string                                    { return "discard" }

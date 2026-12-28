@@ -125,6 +125,9 @@ func NewReader(cfg ReaderConfig) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pcap reader %q: %w", cfg.Name, err)
 	}
+	if vMajor := order.Uint16(hdr[4:6]); vMajor != pcapVersionMajor {
+		return nil, fmt.Errorf("pcap reader %q: unsupported pcap major version %d", cfg.Name, vMajor)
+	}
 
 	linkType := order.Uint32(hdr[20:24])
 
@@ -214,6 +217,14 @@ func (r *Reader) Run(ctx context.Context, emit engine.EmitFunc) error {
 		tsSub := int64(r.byteOrder.Uint32(recHdr[4:8]))
 		inclLen := r.byteOrder.Uint32(recHdr[8:12])
 		origLen := r.byteOrder.Uint32(recHdr[12:16])
+
+		if r.nanoSec {
+			if tsSub >= 1_000_000_000 {
+				return fmt.Errorf("pcap reader %q: invalid nanosecond timestamp %d", r.name, tsSub)
+			}
+		} else if tsSub >= 1_000_000 {
+			return fmt.Errorf("pcap reader %q: invalid microsecond timestamp %d", r.name, tsSub)
+		}
 
 		if inclLen > maxRecordBytes {
 			return fmt.Errorf("pcap reader %q: packet length %d exceeds maximum %d", r.name, inclLen, maxRecordBytes)

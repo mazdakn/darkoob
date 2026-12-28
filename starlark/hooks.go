@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 
 	"go.starlark.net/starlark"
 
@@ -14,12 +15,13 @@ import (
 // Options configures a Starlark packet transformer or flow lifecycle hook.
 // Zero values apply safe defaults.
 type Options struct {
-	Name     string
-	Code     string
-	File     string
-	Entry    string
-	MaxSteps uint64
-	Logger   *slog.Logger
+	Name          string
+	Code          string
+	File          string
+	Entry         string
+	MaxSteps      uint64
+	CompileBudget *uint64
+	Logger        *slog.Logger
 }
 
 // OnCreate compiles a Starlark flow_create hook.
@@ -35,11 +37,24 @@ func OnCreate(opts Options) (flow.CreateHook, error) {
 		return nil, err
 	}
 
+	var proxyPool sync.Pool
 	return func(ctx context.Context, ev *flow.CreateEvent) (bool, error) {
 		if ev == nil {
 			return false, fmt.Errorf("starlark %q: nil create event", script.Name())
 		}
-		ret, err := script.Call(ctx, &createEventProxy{ev: ev})
+		var proxy *createEventProxy
+		if v := proxyPool.Get(); v != nil {
+			proxy = v.(*createEventProxy)
+			proxy.ev = ev
+		} else {
+			proxy = &createEventProxy{ev: ev}
+		}
+		ret, err := script.Call(ctx, proxy)
+		frozen := proxy.frozen
+		proxy.ev = nil
+		if !frozen {
+			proxyPool.Put(proxy)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -55,8 +70,21 @@ func OnEstablished(opts Options) (flow.EstablishedHook, error) {
 		return nil, err
 	}
 
+	var proxyPool sync.Pool
 	return func(ctx context.Context, f *flow.Flow) error {
-		_, err := script.Call(ctx, &flowView{flow: f, writable: true})
+		var proxy *flowView
+		if v := proxyPool.Get(); v != nil {
+			proxy = v.(*flowView)
+			proxy.flow = f
+		} else {
+			proxy = &flowView{flow: f, writable: true}
+		}
+		_, err := script.Call(ctx, proxy)
+		frozen := proxy.frozen
+		proxy.flow = nil
+		if !frozen {
+			proxyPool.Put(proxy)
+		}
 		return err
 	}, nil
 }
@@ -69,14 +97,23 @@ func OnExpire(opts Options) (flow.ExpireHook, error) {
 		return nil, err
 	}
 
+	var proxyPool sync.Pool
 	return func(ctx context.Context, ev flow.ExpireEvent) error {
-		_, err := script.Call(ctx, &flowView{
-			flow:        ev.Flow,
-			state:       ev.PrevState,
-			hasState:    true,
-			durationMs:  ev.Duration.Milliseconds(),
-			hasDuration: true,
-		})
+		var proxy *flowView
+		if v := proxyPool.Get(); v != nil {
+			proxy = v.(*flowView)
+		} else {
+			proxy = &flowView{hasState: true, hasDuration: true}
+		}
+		proxy.flow = ev.Flow
+		proxy.state = ev.PrevState
+		proxy.durationMs = ev.Duration.Milliseconds()
+		_, err := script.Call(ctx, proxy)
+		frozen := proxy.frozen
+		proxy.flow = nil
+		if !frozen {
+			proxyPool.Put(proxy)
+		}
 		return err
 	}, nil
 }
@@ -187,6 +224,10 @@ type createEventProxy struct {
 	metaFns metaBuiltins
 }
 
+func (p *createEventProxy) GetMeta(key string) (any, bool) { return p.ev.GetMeta(key) }
+func (p *createEventProxy) SetMeta(key string, val any)    { p.ev.SetMeta(key, val) }
+func (p *createEventProxy) DelMeta(key string)             { p.ev.DelMeta(key) }
+
 var (
 	_ starlark.Value    = (*createEventProxy)(nil)
 	_ starlark.HasAttrs = (*createEventProxy)(nil)
@@ -216,7 +257,7 @@ func (p *createEventProxy) Attr(name string) (starlark.Value, error) {
 	case "meta":
 		return frozenDict(p.ev.Meta()), nil
 	case "get_meta", "set_meta", "del_meta":
-		return p.metaFns.attr(name, "flow_create", true, &p.frozen, nil, p.ev)
+		return p.metaFns.attr(name, "flow_create", true, &p.frozen, nil, p)
 	case "id":
 		return starlark.MakeUint64(uint64(p.ev.ID)), nil
 	case "payload":

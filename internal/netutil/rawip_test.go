@@ -348,6 +348,9 @@ func TestValidateHostPort(t *testing.T) {
 		{"127.0.0.1:-1", true, true, true},
 		{"127.0.0.1:999999999999999999999", true, true, true},
 		{"127.0.0.1:", true, true, true},
+		{"127.0.0.1:+80", true, true, true},
+		{"127.0.0.1:foo bar", true, true, true},
+		{"127.0.0.1:a--b", true, true, true},
 		{"not-an-addr", true, true, true},
 	}
 	for _, tc := range cases {
@@ -356,6 +359,37 @@ func TestValidateHostPort(t *testing.T) {
 			t.Errorf("ValidateHostPort(%q, %v, %v) err = %v; wantErr=%v",
 				tc.addr, tc.allowEmptyHost, tc.allowZeroPort, err, tc.wantErr)
 		}
+	}
+}
+
+func TestExtractRawIPRejectsL4PayloadInjectionAndMalformedUDPLen(t *testing.T) {
+	innerRaw := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1234, 5678, []byte("spoof"))
+
+	// Decoded L4 TCP packet carrying raw IPv4 bytes in Payload must NOT be
+	// injected as a raw L3 IP packet.
+	tcpPkt := &packet.Packet{
+		Proto:   proto.TCP,
+		Src:     netip.MustParseAddrPort("192.0.2.1:1000"),
+		Dst:     netip.MustParseAddrPort("192.0.2.2:80"),
+		Payload: innerRaw,
+	}
+	if _, err := netutil.ExtractRawIP(tcpPkt); err == nil {
+		t.Fatal("expected ExtractRawIP to reject raw IP bytes inside decoded TCP payload")
+	}
+
+	// Undecoded packet (no L3/L4 context) carrying raw IPv4 bytes in Payload is allowed.
+	rawOnly := &packet.Packet{Payload: innerRaw}
+	got, err := netutil.ExtractRawIP(rawOnly)
+	if err != nil || !bytes.Equal(got, innerRaw) {
+		t.Fatalf("ExtractRawIP(rawOnly) = (%x, %v); want innerRaw", got, err)
+	}
+
+	// Malformed UDP length (1..7) must not expose trailing L4 bytes as payload.
+	badUDP := buildIPv4UDP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 1234, 5678, []byte("secret"))
+	binary.BigEndian.PutUint16(badUDP[24:26], 4) // udpLen=4 (< 8)
+	pkt, ok := netutil.DecodeRawIP(badUDP, uint32(len(badUDP)), "eth0", time.Now())
+	if !ok || len(pkt.Payload) != 0 {
+		t.Fatalf("DecodeRawIP(malformed udpLen=4) ok=%v payload=%q; want ok=true empty payload", ok, pkt.Payload)
 	}
 }
 

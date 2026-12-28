@@ -26,6 +26,9 @@ func (d *DeadlineFile) ResetDeadline() { _ = d.File.SetReadDeadline(time.Time{})
 // Wake unblocks any goroutine currently blocked in Read on the underlying file.
 func (d *DeadlineFile) Wake() { _ = d.File.SetReadDeadline(time.Now()) }
 
+// SetWriteDeadline sets the write deadline on the underlying file.
+func (d *DeadlineFile) SetWriteDeadline(t time.Time) error { return d.File.SetWriteDeadline(t) }
+
 // Close wakes blocked readers and closes the underlying file.
 func (d *DeadlineFile) Close() error {
 	d.Wake()
@@ -77,6 +80,9 @@ func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
 	if portStr == "" {
 		return fmt.Errorf("invalid address %q: port must not be empty", addr)
 	}
+	if portStr[0] == '+' {
+		return fmt.Errorf("invalid address %q: invalid port %q", addr, portStr)
+	}
 	if n, err := strconv.ParseInt(portStr, 10, 64); err == nil {
 		minPort := int64(1)
 		if allowZeroPort {
@@ -85,10 +91,43 @@ func ValidateHostPort(addr string, allowEmptyHost, allowZeroPort bool) error {
 		if n < minPort || n > 65535 {
 			return fmt.Errorf("invalid address %q: port %d out of range [%d, 65535]", addr, n, minPort)
 		}
+		return nil
 	} else if errors.Is(err, strconv.ErrRange) {
 		return fmt.Errorf("invalid address %q: port %q out of range", addr, portStr)
 	}
+	if !isValidServiceName(portStr) {
+		return fmt.Errorf("invalid address %q: invalid port %q", addr, portStr)
+	}
 	return nil
+}
+
+// isValidServiceName validates RFC 6335 §5.1 service names (1-15 ASCII
+// letters/digits/hyphens, containing at least one letter, no leading/trailing
+// or consecutive hyphens).
+func isValidServiceName(s string) bool {
+	if len(s) == 0 || len(s) > 15 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	hasLetter := false
+	prevHyphen := false
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
+			hasLetter = true
+			prevHyphen = false
+		case c >= '0' && c <= '9':
+			prevHyphen = false
+		case c == '-':
+			if prevHyphen {
+				return false
+			}
+			prevHyphen = true
+		default:
+			return false
+		}
+	}
+	return hasLetter
 }
 
 // IsReadTimeout reports whether err represents a read or accept deadline

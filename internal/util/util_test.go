@@ -50,6 +50,22 @@ func TestCloneMapAndValueDeepCopy(t *testing.T) {
 	if got := cp["num"]; got != 42 {
 		t.Errorf("num = %v; want 42", got)
 	}
+
+	// Cyclic map and slice must terminate without stack overflow.
+	cycMap := map[string]any{"ok": "yes"}
+	cycMap["self"] = cycMap
+	cpCyc := util.CloneMap(cycMap)
+	if cpCyc["ok"] != "yes" || cpCyc["self"] != nil {
+		t.Fatalf("cyclic map clone = %#v; want ok=yes self=nil", cpCyc)
+	}
+
+	cycSlice := make([]any, 2)
+	cycSlice[0] = "ok"
+	cycSlice[1] = cycSlice
+	cpSlice := util.CloneValue(cycSlice).([]any)
+	if cpSlice[0] != "ok" || cpSlice[1] != nil {
+		t.Fatalf("cyclic slice clone = %#v; want [ok <nil>]", cpSlice)
+	}
 }
 
 func TestParseLogLevel(t *testing.T) {
