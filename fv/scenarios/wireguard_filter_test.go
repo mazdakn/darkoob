@@ -11,11 +11,11 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobWireGuardInlineFilter verifies a full darkoob Starlark pipeline
+// TestWireGuardInlineFilter verifies a full darkoob Starlark pipeline
 // combining io.tun (with built-in address/up), io.wireguard, an inline
 // transform.filter on decrypted overlay ingress (dropping ICMP while allowing
 // UDP), a broadcast fanout tapping decrypted packets to io.pcap, and darkoob echo.
-func TestDarkoobWireGuardInlineFilter(t *testing.T) {
+func TestWireGuardInlineFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

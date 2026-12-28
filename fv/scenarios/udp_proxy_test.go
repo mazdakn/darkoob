@@ -11,7 +11,7 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobUDPProxyAndFilter verifies darkoob acting as a multi-homed
+// TestUDPProxyAndFilter verifies darkoob acting as a multi-homed
 // bidirectional UDP proxy across two isolated subnets with transform.filter
 // (source IP + payload regex rules) and a broadcast fanout tapping forwarded
 // packets into io.pcap:
@@ -24,7 +24,7 @@ import (
 //	|  client-b    +--+       +--------------------------+          +----------------+
 //	| 172.30.10.20 |
 //	+--------------+
-func TestDarkoobUDPProxyAndFilter(t *testing.T) {
+func TestUDPProxyAndFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

@@ -10,10 +10,10 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobPCAPReplay verifies end-to-end across Docker containers:
+// TestPCAPReplay verifies end-to-end across Docker containers:
 //   - live UDP proxy forwarding with an io.pcap tap
 //   - offline io.pcap_reader -> transform.filter -> io.pcap replay
-func TestDarkoobPCAPReplay(t *testing.T) {
+func TestPCAPReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

@@ -8,13 +8,13 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobStarlarkHooks verifies end-to-end Starlark flow admission and
+// TestStarlarkHooks verifies end-to-end Starlark flow admission and
 // packet transformation across containers:
 //   - flows(on_create = ...) rejecting a denied client IP and attaching flow
 //     metadata ("tier" = "gold") for admitted flows;
 //   - transform.starlark reading that flow metadata, dropping payloads
 //     containing "DROP", and rewriting allowed payloads.
-func TestDarkoobStarlarkHooks(t *testing.T) {
+func TestStarlarkHooks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

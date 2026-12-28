@@ -10,14 +10,14 @@ import (
 	"github.com/mazdakn/darkoob/fv/lab"
 )
 
-// TestDarkoobTCPInspectRoutingAndAdmin verifies an end-to-end L4 TCP L7-aware
+// TestTCPInspectRoutingAndAdmin verifies an end-to-end L4 TCP L7-aware
 // gateway across Docker containers combining:
 //   - io.tcp_server and bidirectional io.tcp_client
 //   - transform.inspect (HTTP Host extraction persisted to flow metadata)
 //   - transform.filter dropping flows matched by flow_meta
 //   - router dispatching by flow_meta with a fan_in reverse chain
 //   - engine(metrics_addr = ...) serving /healthz, /metrics, and /debug/flows
-func TestDarkoobTCPInspectRoutingAndAdmin(t *testing.T) {
+func TestTCPInspectRoutingAndAdmin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
