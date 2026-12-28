@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
@@ -45,10 +46,22 @@ func (v *virtualTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	case <-v.closed:
 		return 0, os.ErrClosed
 	case pkt := <-v.outbound:
-		n := copy(bufs[0][offset:], pkt)
-		sizes[0] = n
-		return 1, nil
+		sizes[0] = copy(bufs[0][offset:], pkt)
 	}
+	count := 1
+	for count < len(bufs) {
+		if offset >= len(bufs[count]) {
+			break
+		}
+		select {
+		case pkt := <-v.outbound:
+			sizes[count] = copy(bufs[count][offset:], pkt)
+			count++
+		default:
+			return count, nil
+		}
+	}
+	return count, nil
 }
 
 func (v *virtualTUN) Write(bufs [][]byte, offset int) (int, error) {
@@ -87,7 +100,7 @@ func (v *virtualTUN) Write(bufs [][]byte, offset int) (int, error) {
 func (v *virtualTUN) MTU() (int, error)        { return v.mtu, nil }
 func (v *virtualTUN) Name() (string, error)    { return v.name, nil }
 func (v *virtualTUN) Events() <-chan tun.Event { return v.events }
-func (v *virtualTUN) BatchSize() int           { return 1 }
+func (v *virtualTUN) BatchSize() int           { return conn.IdealBatchSize }
 
 func (v *virtualTUN) Close() error {
 	v.once.Do(func() {

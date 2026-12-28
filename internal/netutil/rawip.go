@@ -487,19 +487,27 @@ func isICMPEcho(p proto.Proto, typ uint8) bool {
 // decoded UDP packet with valid endpoints, and otherwise falling back to
 // pkt.Payload when it contains a valid IPv4/IPv6 header.
 func ExtractRawIP(pkt *packet.Packet) ([]byte, error) {
+	raw, _, err := ExtractRawIPWithOwnership(pkt)
+	return raw, err
+}
+
+// ExtractRawIPWithOwnership behaves like ExtractRawIP and also reports whether
+// the returned slice is freshly allocated (owned == true) or aliases pkt.
+func ExtractRawIPWithOwnership(pkt *packet.Packet) (raw []byte, owned bool, err error) {
 	if pkt == nil {
-		return nil, fmt.Errorf("nil packet")
+		return nil, false, fmt.Errorf("nil packet")
 	}
 	if pkt.Capture != nil && (!pkt.Capture.HasLinkType || pkt.Capture.LinkType == LinkTypeRaw) && isRawIP(pkt.Capture.Raw) {
-		return pkt.Capture.Raw, nil
+		return pkt.Capture.Raw, false, nil
 	}
 	if pkt.Proto == proto.UDP && pkt.Src.IsValid() && pkt.Dst.IsValid() {
-		return SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
+		synth, err := SynthesizeRawUDP(pkt.Src, pkt.Dst, pkt.Payload)
+		return synth, err == nil, err
 	}
 	if isRawIP(pkt.Payload) {
-		return pkt.Payload, nil
+		return pkt.Payload, false, nil
 	}
-	return nil, fmt.Errorf("packet does not contain raw IPv4/IPv6 bytes")
+	return nil, false, fmt.Errorf("packet does not contain raw IPv4/IPv6 bytes")
 }
 
 func isRawIP(b []byte) bool {

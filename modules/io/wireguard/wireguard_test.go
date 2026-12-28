@@ -207,7 +207,7 @@ func TestBuildUAPIConfigAndDroppedReplies(t *testing.T) {
 	}
 
 	// Verify virtualTUN counts dropped replies when inbound buffer is full.
-	vtun := newVirtualTUN("test-wg", 1420, 1, 1)
+	vtun := newVirtualTUN("test-wg", 1420, 4, 1)
 	defer func() { _ = vtun.Close() }()
 
 	pkt := []byte{0x45, 0, 0, 20}
@@ -216,6 +216,22 @@ func TestBuildUAPIConfigAndDroppedReplies(t *testing.T) {
 	}
 	if got := vtun.droppedReplies.Load(); got != 2 {
 		t.Fatalf("droppedReplies = %d, want 2", got)
+	}
+
+	// Verify virtualTUN.Read batches queued outbound packets in a single call.
+	vtun.outbound <- []byte{0x45, 1}
+	vtun.outbound <- []byte{0x45, 2}
+	vtun.outbound <- []byte{0x45, 3}
+	bufs := [][]byte{make([]byte, 16), make([]byte, 16), make([]byte, 16), make([]byte, 16)}
+	sizes := make([]int, 4)
+	n, err := vtun.Read(bufs, sizes, 4)
+	if err != nil || n != 3 {
+		t.Fatalf("batched vtun.Read = (%d, %v); want (3, nil)", n, err)
+	}
+	for i := range 3 {
+		if sizes[i] != 2 || bufs[i][5] != byte(i+1) {
+			t.Fatalf("batch[%d] size=%d byte=%d", i, sizes[i], bufs[i][5])
+		}
 	}
 }
 

@@ -276,7 +276,7 @@ func (t *Tunnel) Status() (string, []slog.Attr) {
 // Write enqueues a raw L3 IPv4/IPv6 packet for WireGuard encryption and
 // transmission to the matching peer.
 func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
-	raw, err := netutil.ExtractRawIP(pkt)
+	raw, owned, err := netutil.ExtractRawIPWithOwnership(pkt)
 	if err != nil {
 		return fmt.Errorf("wireguard %q: %w", t.name, err)
 	}
@@ -298,13 +298,16 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 	default:
 	}
 
-	cp := bytes.Clone(raw)
+	msg := raw
+	if !owned {
+		msg = bytes.Clone(raw)
+	}
 	select {
 	case <-t.vtun.closed:
 		return net.ErrClosed
 	case <-ctxDone:
 		return ctx.Err()
-	case t.vtun.outbound <- cp:
+	case t.vtun.outbound <- msg:
 		return nil
 	}
 }
