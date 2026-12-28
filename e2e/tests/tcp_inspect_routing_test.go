@@ -55,7 +55,7 @@ func TestTCPInspectRoutingAndAdmin(t *testing.T) {
 
 	gatewayCfg := `
 engine(metrics_addr = "172.30.50.254:9100")
-flows(tcp_timeout = "60s")
+flows(tcp_timeout = "60s", closing_timeout = "60s")
 
 edge   = io.tcp_server("edge", listen = "172.30.50.254:8080")
 api_up = io.tcp_client("api_up", remote = "172.30.50.21:9100", bidirectional = True)
@@ -134,21 +134,28 @@ chain("reverse", input = [api_up.reply, web_up.reply], fan_in = True, output = e
 		t.Fatalf("GET /debug/flows: %v", err)
 	}
 	var snaps []struct {
-		Proto string         `json:"proto"`
-		State string         `json:"state"`
-		Meta  map[string]any `json:"meta"`
+		Proto      string         `json:"proto"`
+		State      string         `json:"state"`
+		ReplySrc   string         `json:"reply_src"`
+		FwdPackets uint64         `json:"fwd_packets"`
+		RevPackets uint64         `json:"rev_packets"`
+		Meta       map[string]any `json:"meta"`
 	}
 	if err := json.Unmarshal([]byte(flowsJSON), &snaps); err != nil {
 		t.Fatalf("unmarshal /debug/flows: %v\n%s", err, flowsJSON)
 	}
 	foundAPI := false
 	for _, s := range snaps {
-		if s.Proto == "tcp" && s.State == "established" && s.Meta["http.host"] == "api.local" {
+		if s.Proto == "tcp" &&
+			(s.State == "established" || s.State == "closing") &&
+			s.ReplySrc == "172.30.50.21:9100" &&
+			s.FwdPackets >= 1 && s.RevPackets >= 1 &&
+			s.Meta["http.host"] == "api.local" {
 			foundAPI = true
 			break
 		}
 	}
 	if !foundAPI {
-		t.Fatalf("expected established TCP flow with http.host=api.local in /debug/flows:\n%s", flowsJSON)
+		t.Fatalf("expected bidirectional TCP flow with http.host=api.local in /debug/flows:\n%s", flowsJSON)
 	}
 }
