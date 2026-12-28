@@ -221,9 +221,9 @@ func TestBuildUAPIConfigAndDroppedReplies(t *testing.T) {
 	}
 
 	// Verify virtualTUN.Read batches queued outbound packets in a single call.
-	vtun.outbound <- []byte{0x45, 1}
-	vtun.outbound <- []byte{0x45, 2}
-	vtun.outbound <- []byte{0x45, 3}
+	vtun.outbound <- outboundMsg{data: []byte{0x45, 1}}
+	vtun.outbound <- outboundMsg{data: []byte{0x45, 2}}
+	vtun.outbound <- outboundMsg{data: []byte{0x45, 3}}
 	bufs := [][]byte{make([]byte, 16), make([]byte, 16), make([]byte, 16), make([]byte, 16)}
 	sizes := make([]int, 4)
 	n, err := vtun.Read(bufs, sizes, 4)

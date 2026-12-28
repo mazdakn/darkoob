@@ -209,7 +209,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		flows:          cfg.Flows,
 		logger:         cfg.Logger,
 	}
-	var readLoop func(*session.Session[*tcpConn])
+	readLoop := c.drainOneWayLoop
 	if cfg.Bidirectional {
 		readLoop = c.readUpstreamLoop
 	}
@@ -367,6 +367,15 @@ func (c *Client) emitReplyEOF(sess *session.Session[*tcpConn]) {
 			EOF:   true,
 		})
 	})
+}
+
+func (c *Client) drainOneWayLoop(sess *session.Session[*tcpConn]) {
+	var buf [512]byte
+	for {
+		if _, err := sess.Value.conn.Read(buf[:]); err != nil {
+			return
+		}
+	}
 }
 
 func (c *Client) readUpstreamLoop(sess *session.Session[*tcpConn]) {

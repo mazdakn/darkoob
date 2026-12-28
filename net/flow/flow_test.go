@@ -797,6 +797,51 @@ func TestTableInlineEvictionAndTopKSnapshot(t *testing.T) {
 	}
 }
 
+func TestTableShardedOnCreateAndMapShrink(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	tbl, err := flow.NewTable(flow.TableConfig{
+		MaxFlows: 512,
+		OnCreate: []flow.CreateHook{
+			func(_ context.Context, _ *flow.CreateEvent) (bool, error) {
+				calls.Add(1)
+				return true, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer func() { _ = tbl.Close() }()
+
+	const n = 300
+	var wg sync.WaitGroup
+	for i := range n {
+		idx := i
+		wg.Go(func() {
+			tup := flow.Tuple{
+				Proto: proto.UDP,
+				Src:   netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 2, byte(idx >> 8), byte(idx)}), uint16(30000+idx)),
+				Dst:   netip.MustParseAddrPort("10.3.0.1:53"),
+			}
+			if _, _, ok, err := tbl.Track(ctx, tup, 10, nil); err != nil || !ok {
+				t.Errorf("Track %d: ok=%v err=%v", idx, ok, err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := calls.Load(); got != n {
+		t.Fatalf("on_create calls = %d; want %d", got, n)
+	}
+	// Expire all flows and confirm table reclaims and remains usable.
+	if reaped := tbl.ReapExpired(ctx, time.Now().Add(time.Hour)); reaped != n {
+		t.Fatalf("ReapExpired = %d; want %d", reaped, n)
+	}
+	if _, _, ok, err := tbl.Track(ctx, mustTuple(proto.UDP, "10.9.0.1:1234", "10.9.0.2:53"), 10, nil); err != nil || !ok {
+		t.Fatalf("post-shrink Track: ok=%v err=%v", ok, err)
+	}
+}
+
 func BenchmarkTableTrackParallel(b *testing.B) {
 	tbl, err := flow.NewTable(flow.TableConfig{})
 	if err != nil {

@@ -29,6 +29,7 @@ const (
 	DefaultMaxSessions     = 512
 	minReapInterval        = 20 * time.Millisecond
 	maxReapInterval        = 10 * time.Second
+	mapShrinkPeakThreshold = 256
 )
 
 // Options configures a session Table.
@@ -106,6 +107,8 @@ type Table[T any] struct {
 	mu              sync.RWMutex
 	sessions        map[netip.AddrPort]*Session[T]
 	creating        map[netip.AddrPort]*pendingSession
+	sessionsPeak    int
+	creatingPeak    int
 	inFlight        int
 	lastInlineEvict int64
 	closed          bool
@@ -226,6 +229,9 @@ func (t *Table[T]) insert(sess *Session[T], reuseExisting, runReadLoop, reserved
 		}
 	}
 	t.sessions[sess.Key] = sess
+	if n := len(t.sessions); n > t.sessionsPeak {
+		t.sessionsPeak = n
+	}
 	t.ensureReaperLocked()
 	if runReadLoop && t.readLoop != nil {
 		t.wg.Go(func() {
@@ -325,6 +331,9 @@ func (t *Table[T]) GetOrCreate(ctx context.Context, key, target netip.AddrPort, 
 		}
 		pending = &pendingSession{done: make(chan struct{})}
 		t.creating[key] = pending
+		if n := len(t.creating); n > t.creatingPeak {
+			t.creatingPeak = n
+		}
 		t.mu.Unlock()
 		t.closeAll(expired)
 		break
@@ -337,6 +346,10 @@ func (t *Table[T]) GetOrCreate(ctx context.Context, key, target netip.AddrPort, 
 		}
 		released = true
 		delete(t.creating, key)
+		if len(t.creating) == 0 && t.creatingPeak >= mapShrinkPeakThreshold {
+			t.creating = make(map[netip.AddrPort]*pendingSession)
+			t.creatingPeak = 0
+		}
 		if reserved {
 			t.inFlight--
 		}
@@ -365,8 +378,16 @@ func (t *Table[T]) Remove(sess *Session[T]) {
 	t.mu.Lock()
 	if cur, ok := t.sessions[sess.Key]; ok && cur == sess {
 		delete(t.sessions, sess.Key)
+		t.maybeShrinkSessionsLocked()
 	}
 	t.mu.Unlock()
+}
+
+func (t *Table[T]) maybeShrinkSessionsLocked() {
+	if len(t.sessions) == 0 && t.sessionsPeak >= mapShrinkPeakThreshold {
+		t.sessions = make(map[netip.AddrPort]*Session[T])
+		t.sessionsPeak = 0
+	}
 }
 
 // EmitReply delivers pkt to the session's reply shard, returning false if
@@ -427,9 +448,14 @@ func (t *Table[T]) Close() error {
 
 func (t *Table[T]) drainLocked() []*Session[T] {
 	sessions := make([]*Session[T], 0, len(t.sessions))
-	for k, s := range t.sessions {
+	for _, s := range t.sessions {
 		sessions = append(sessions, s)
-		delete(t.sessions, k)
+	}
+	if t.sessionsPeak >= mapShrinkPeakThreshold {
+		t.sessions = make(map[netip.AddrPort]*Session[T])
+		t.sessionsPeak = 0
+	} else {
+		clear(t.sessions)
 	}
 	return sessions
 }
@@ -450,6 +476,7 @@ func (t *Table[T]) evictExpiredLocked() []*Session[T] {
 			delete(t.sessions, addr)
 		}
 	}
+	t.maybeShrinkSessionsLocked()
 	return expired
 }
 

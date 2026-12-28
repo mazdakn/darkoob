@@ -915,3 +915,62 @@ func TestClientFailedDialDoesNotBindReplyFlow(t *testing.T) {
 		t.Fatal("reply flow alias must not be bound when dial fails")
 	}
 }
+
+func TestOneWayClientReapsPeerClosedConnWithoutDroppingNextWrite(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	received := make(chan string, 2)
+	go func() {
+		for range 2 {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 32)
+			n, _ := c.Read(buf)
+			received <- string(buf[:n])
+			// Server closes immediately after reading the first message.
+			_ = c.Close()
+		}
+	}()
+
+	cli, err := tcp.NewClient(tcp.ClientConfig{
+		Name:       "oneway",
+		RemoteAddr: ln.Addr().String(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	if err := cli.Write(context.Background(), &packet.Packet{Payload: []byte("first")}); err != nil {
+		t.Fatalf("first Write: %v", err)
+	}
+	if got := <-received; got != "first" {
+		t.Fatalf("first received = %q; want first", got)
+	}
+
+	// Wait briefly for drainOneWayLoop to observe peer FIN and evict the dead socket.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if m := cli.Metrics(); len(m) == 1 && m[0].Value == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m := cli.Metrics(); len(m) != 1 || m[0].Value != 0 {
+		t.Fatalf("expected peer-closed one-way session to be reaped, metrics=%+v", m)
+	}
+
+	// Second write must cleanly redial and deliver "second" without silent loss.
+	if err := cli.Write(context.Background(), &packet.Packet{Payload: []byte("second")}); err != nil {
+		t.Fatalf("second Write: %v", err)
+	}
+	if got := <-received; got != "second" {
+		t.Fatalf("second received = %q; want second", got)
+	}
+}

@@ -33,6 +33,7 @@ const (
 	minReapInterval         = 50 * time.Millisecond
 	maxReapInterval         = 10 * time.Second
 	maxLastSeenCoalesce     = time.Millisecond
+	mapShrinkPeakThreshold  = 256
 )
 
 // CreateEvent carries attributes of the first packet of a prospective flow
@@ -167,11 +168,43 @@ type pendingFlow struct {
 type flowShard struct {
 	mu      sync.RWMutex
 	entries map[Tuple]tupleEntry
+	peak    int
 	_       [64]byte // prevent false sharing between adjacent shard mutexes
+}
+
+func (sh *flowShard) setEntry(tup Tuple, entry tupleEntry) {
+	sh.entries[tup] = entry
+	if n := len(sh.entries); n > sh.peak {
+		sh.peak = n
+	}
+}
+
+func (sh *flowShard) maybeShrinkLocked() {
+	if len(sh.entries) == 0 && sh.peak >= mapShrinkPeakThreshold {
+		sh.entries = make(map[Tuple]tupleEntry)
+		sh.peak = 0
+	}
+}
+
+type createShard struct {
+	mu       sync.Mutex
+	creating map[Tuple]*pendingFlow
+	peak     int
+	_        [64]byte // prevent false sharing between adjacent create shard mutexes
 }
 
 func (t *Table) tupleShard(tup Tuple) uint64 {
 	return maphash.Comparable(t.hashSeed, tup) & (flowShardCount - 1)
+}
+
+func (t *Table) createShardFor(norm, reply Tuple) *createShard {
+	idx := t.tupleShard(norm)
+	if reply != norm {
+		if rIdx := t.tupleShard(reply); rIdx < idx {
+			idx = rIdx
+		}
+	}
+	return &t.createShards[idx]
 }
 
 // ErrMaxFlows is returned by Table.Track when the active flow table is at
@@ -189,13 +222,12 @@ type Table struct {
 
 	_ [64]byte // isolate read-mostly fields (closed, cfg, hashSeed) from hot counters
 
-	shards [flowShardCount]flowShard
-
-	createMu sync.Mutex
-	creating map[Tuple]*pendingFlow
+	shards       [flowShardCount]flowShard
+	createShards [flowShardCount]createShard
 
 	nextID          atomic.Uint64
 	active          atomic.Int64
+	inFlight        atomic.Int64
 	created         atomic.Uint64
 	expired         atomic.Uint64
 	denied          atomic.Uint64
@@ -245,10 +277,14 @@ func NewTable(cfg TableConfig) (*Table, error) {
 		hashSeed:     maphash.MakeSeed(),
 		lastSeenStep: int64(min(minTO/4, maxLastSeenCoalesce)),
 		maxFlowsErr:  fmt.Errorf("flow table %q: %w (%d)", cfg.Name, ErrMaxFlows, cfg.MaxFlows),
-		creating:     make(map[Tuple]*pendingFlow),
 	}
 	for i := range tbl.shards {
 		tbl.shards[i].entries = make(map[Tuple]tupleEntry)
+	}
+	if len(cfg.OnCreate) > 0 {
+		for i := range tbl.createShards {
+			tbl.createShards[i].creating = make(map[Tuple]*pendingFlow)
+		}
 	}
 	return tbl, nil
 }
@@ -395,6 +431,23 @@ func (t *Table) admitFlow(ctx context.Context, id ID, norm Tuple, packetBytes in
 	return f, DirForward, true, nil
 }
 
+func (t *Table) tryReserveInFlight() bool {
+	if t.cfg.MaxFlows <= 0 {
+		t.inFlight.Add(1)
+		return true
+	}
+	maxF := int64(t.cfg.MaxFlows)
+	for {
+		inf := t.inFlight.Load()
+		if t.active.Load()+inf >= maxF {
+			return false
+		}
+		if t.inFlight.CompareAndSwap(inf, inf+1) {
+			return true
+		}
+	}
+}
+
 func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, payload []byte, now time.Time) (*Flow, Direction, bool, error) {
 	if len(t.cfg.OnCreate) == 0 {
 		if t.cfg.MaxFlows > 0 && t.active.Load() >= int64(t.cfg.MaxFlows) {
@@ -412,24 +465,25 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 	}
 
 	reply := norm.reverseNormalized()
+	cs := t.createShardFor(norm, reply)
 	var pending *pendingFlow
 	for {
-		t.createMu.Lock()
+		cs.mu.Lock()
 		if t.closed.Load() {
-			t.createMu.Unlock()
+			cs.mu.Unlock()
 			return nil, DirForward, false, fmt.Errorf("flow table %q is closed", t.cfg.Name)
 		}
 		if existing, exists := t.lookupShard(norm); exists && existing.flow.State() != StateClosed {
-			t.createMu.Unlock()
+			cs.mu.Unlock()
 			t.touchExisting(ctx, existing.flow, existing.dir, packetBytes, now)
 			return existing.flow, existing.dir, true, nil
 		}
-		wait := t.creating[norm]
+		wait := cs.creating[norm]
 		if wait == nil && reply != norm {
-			wait = t.creating[reply]
+			wait = cs.creating[reply]
 		}
 		if wait != nil {
-			t.createMu.Unlock()
+			cs.mu.Unlock()
 			select {
 			case <-wait.done:
 				continue
@@ -437,8 +491,8 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 				return nil, DirForward, false, ctx.Err()
 			}
 		}
-		if t.cfg.MaxFlows > 0 && t.active.Load()+int64(len(t.creating)) >= int64(t.cfg.MaxFlows) {
-			t.createMu.Unlock()
+		if !t.tryReserveInFlight() {
+			cs.mu.Unlock()
 			if t.tryInlineEvict(ctx, now) {
 				continue
 			}
@@ -446,8 +500,11 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 			return nil, DirForward, false, t.maxFlowsErr
 		}
 		pending = &pendingFlow{done: make(chan struct{})}
-		t.creating[norm] = pending
-		t.createMu.Unlock()
+		cs.creating[norm] = pending
+		if n := len(cs.creating); n > cs.peak {
+			cs.peak = n
+		}
+		cs.mu.Unlock()
 		break
 	}
 
@@ -457,7 +514,12 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		if released {
 			return
 		}
-		delete(t.creating, norm)
+		delete(cs.creating, norm)
+		if len(cs.creating) == 0 && cs.peak >= mapShrinkPeakThreshold {
+			cs.creating = make(map[Tuple]*pendingFlow)
+			cs.peak = 0
+		}
+		t.inFlight.Add(-1)
 		released = true
 		close(pending.done)
 	}
@@ -465,9 +527,9 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		if released {
 			return
 		}
-		t.createMu.Lock()
+		cs.mu.Lock()
 		release()
-		t.createMu.Unlock()
+		cs.mu.Unlock()
 	}()
 
 	id := ID(t.nextID.Add(1))
@@ -480,10 +542,10 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		return nil, DirForward, false, nil
 	}
 
-	t.createMu.Lock()
+	cs.mu.Lock()
 	return t.admitFlow(ctx, id, norm, packetBytes, now, initialMeta, func() {
 		release()
-		t.createMu.Unlock()
+		cs.mu.Unlock()
 	})
 }
 
@@ -518,10 +580,10 @@ func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
 		return nil, err
 	}
 
-	t.shards[idx1].entries[norm] = tupleEntry{flow: f, dir: DirForward}
+	t.shards[idx1].setEntry(norm, tupleEntry{flow: f, dir: DirForward})
 	if hasReply {
 		if cur, occupied := t.shards[idx2].entries[reply]; !occupied || cur.flow.State() == StateClosed {
-			t.shards[idx2].entries[reply] = tupleEntry{flow: f, dir: DirReverse}
+			t.shards[idx2].setEntry(reply, tupleEntry{flow: f, dir: DirReverse})
 		}
 	}
 	t.created.Add(1)
@@ -557,7 +619,7 @@ func (t *Table) BindReplyTuple(f *Flow, reply Tuple) {
 	if !f.addAlias(norm) {
 		return
 	}
-	sh.entries[norm] = tupleEntry{flow: f, dir: DirReverse}
+	sh.setEntry(norm, tupleEntry{flow: f, dir: DirReverse})
 }
 
 func (t *Table) collectFlows(pred func(*Flow) bool) []*Flow {
@@ -810,6 +872,7 @@ func (t *Table) deleteTuplesByShard(byShard *[flowShardCount][]tupleDelete) {
 		for _, d := range dels {
 			sh.deleteIfOwner(d.tup, d.flow)
 		}
+		sh.maybeShrinkLocked()
 		sh.mu.Unlock()
 	}
 }
@@ -861,6 +924,7 @@ func (t *Table) expireFlowIfIdle(ctx context.Context, f *Flow, now time.Time) bo
 		sh := &t.shards[t.tupleShard(tup)]
 		sh.mu.Lock()
 		sh.deleteIfOwner(tup, f)
+		sh.maybeShrinkLocked()
 		sh.mu.Unlock()
 	}
 

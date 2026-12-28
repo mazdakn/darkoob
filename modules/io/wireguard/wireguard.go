@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -291,14 +290,19 @@ func (t *Tunnel) Write(ctx context.Context, pkt *packet.Packet) error {
 	default:
 	}
 
-	msg := raw
+	msg := outboundMsg{data: raw}
 	if !owned {
-		msg = bytes.Clone(raw)
+		bp := t.vtun.getOutBuf(len(raw))
+		buf := (*bp)[:len(raw)]
+		copy(buf, raw)
+		msg = outboundMsg{data: buf, poolBuf: bp}
 	}
 	select {
 	case <-t.vtun.closed:
+		t.vtun.putOutBuf(msg.poolBuf)
 		return net.ErrClosed
 	case <-ctxDone:
+		t.vtun.putOutBuf(msg.poolBuf)
 		return ctx.Err()
 	case t.vtun.outbound <- msg:
 		return nil
@@ -338,13 +342,19 @@ func (t *Tunnel) RunReplies(ctx context.Context, emit engine.EmitFunc) error {
 			return nil
 		case <-t.vtun.closed:
 			return nil
-		case raw := <-t.vtun.inbound:
-			pkt, ok := netutil.DecodeRawIPOwned(raw, uint32(len(raw)), t.name, time.Now())
-			if !ok {
-				continue
-			}
-			if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
-				t.logger.Error("wireguard reply emit error", "module", t.name, "err", err)
+		case batch := <-t.vtun.inbound:
+			t.vtun.inboundQueued.Add(-int64(len(batch.packets)))
+			for _, raw := range batch.packets {
+				if ctx.Err() != nil {
+					return nil
+				}
+				pkt, ok := netutil.DecodeRawIPOwned(raw, uint32(len(raw)), t.name, batch.ts)
+				if !ok {
+					continue
+				}
+				if err := emit(ctx, pkt); err != nil && ctx.Err() == nil {
+					t.logger.Error("wireguard reply emit error", "module", t.name, "err", err)
+				}
 			}
 		}
 	}
