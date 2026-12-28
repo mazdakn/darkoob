@@ -33,6 +33,9 @@ jobs:
       - name: Vet, lint, test, and build
         run: make all
 
+      - name: Run smoke fuzz tests
+        run: make fuzz FUZZTIME=5s
+
   fv:
     name: Functional Verification (Docker)
     runs-on: ubuntu-latest
