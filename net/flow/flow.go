@@ -128,11 +128,14 @@ func (t Tuple) Normalize() Tuple {
 
 // Reverse returns the symmetric reverse tuple (Src and Dst swapped, normalized).
 func (t Tuple) Reverse() Tuple {
-	n := t.Normalize()
+	return t.Normalize().reverseNormalized()
+}
+
+func (t Tuple) reverseNormalized() Tuple {
 	return Tuple{
-		Proto: n.Proto,
-		Src:   n.Dst,
-		Dst:   n.Src,
+		Proto: t.Proto,
+		Src:   t.Dst,
+		Dst:   t.Src,
 	}
 }
 
@@ -253,7 +256,7 @@ func (f *Flow) ReplyTuple() Tuple {
 	if n := len(f.aliases); n > 0 {
 		rt = f.aliases[n-1]
 	} else {
-		rt = f.origTuple.Reverse()
+		rt = f.origTuple.reverseNormalized()
 	}
 	f.mu.RUnlock()
 	return rt
@@ -438,7 +441,7 @@ func (f *Flow) addAlias(reply Tuple) bool {
 	if State(f.state.Load()) == StateClosed {
 		return false
 	}
-	if reply == f.origTuple || reply == f.origTuple.Reverse() {
+	if reply == f.origTuple || reply == f.origTuple.reverseNormalized() {
 		return false
 	}
 	for _, a := range f.aliases {
@@ -455,7 +458,7 @@ func (f *Flow) addAlias(reply Tuple) bool {
 
 func (f *Flow) allTuples() []Tuple {
 	f.mu.RLock()
-	origRev := f.origTuple.Reverse()
+	origRev := f.origTuple.reverseNormalized()
 	tuples := make([]Tuple, 0, 2+len(f.aliases))
 	tuples = append(tuples, f.origTuple)
 	if origRev != f.origTuple {

@@ -390,7 +390,7 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 		ctxDone = ctx.Done()
 	}
 
-	reply := norm.Reverse()
+	reply := norm.reverseNormalized()
 	var pending *pendingFlow
 	for {
 		t.createMu.Lock()
@@ -464,7 +464,7 @@ func (t *Table) createFlow(ctx context.Context, norm Tuple, packetBytes int, pay
 
 func (t *Table) insertNewFlow(norm Tuple, f *Flow) (*tupleEntry, error) {
 	idx1 := t.tupleShard(norm)
-	reply := norm.Reverse()
+	reply := norm.reverseNormalized()
 	hasReply := reply != norm
 	idx2 := idx1
 	if hasReply {

@@ -274,12 +274,7 @@ func (c *Client) dialTCP(ctx context.Context, target netip.AddrPort) (*tcpConn, 
 	if err != nil {
 		return nil, fmt.Errorf("tcp client %q dial %s: %w", c.name, target, err)
 	}
-	tc, ok := conn.(*net.TCPConn)
-	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("tcp client %q dial %s: unexpected conn type %T", c.name, target, conn)
-	}
-	return &tcpConn{conn: tc}, nil
+	return &tcpConn{conn: conn.(*net.TCPConn)}, nil
 }
 
 func (c *Client) writeOneWay(ctx context.Context, target netip.AddrPort, payload []byte) error {

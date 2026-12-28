@@ -377,9 +377,7 @@ func (e *Engine) Close() error {
 	if e == nil {
 		return nil
 	}
-	if err := e.Stop(context.Background()); err != nil {
-		return err
-	}
+	_ = e.Stop(context.Background())
 
 	e.mu.Lock()
 	if e.modulesClosed {

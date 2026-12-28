@@ -42,12 +42,7 @@ func listenUDPConns(listenAddr string, workers int) ([]*net.UDPConn, error) {
 			_ = closeUDPConns(conns)
 			return nil, fmt.Errorf("listen udp %q (worker %d): %w", bindAddr, i, err)
 		}
-		udpConn, ok := pc.(*net.UDPConn)
-		if !ok {
-			_ = pc.Close()
-			_ = closeUDPConns(conns)
-			return nil, fmt.Errorf("listen udp %q: unexpected packet conn type %T", bindAddr, pc)
-		}
+		udpConn := pc.(*net.UDPConn)
 		if i == 0 {
 			bindAddr = udpConn.LocalAddr().String()
 		}

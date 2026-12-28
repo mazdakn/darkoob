@@ -215,3 +215,20 @@ func TestMetaEqual(t *testing.T) {
 		})
 	}
 }
+
+func TestIPSetNoDeadTrieNodesOnBroadAfterNarrow(t *testing.T) {
+	broadFirst, err := newIPSet([]string{"10.0.0.0/8", "10.1.0.0/16", "2001:db8::/32", "2001:db8:1::/48"})
+	if err != nil {
+		t.Fatalf("newIPSet broadFirst: %v", err)
+	}
+	narrowFirst, err := newIPSet([]string{"10.1.0.0/16", "10.0.0.0/8", "2001:db8:1::/48", "2001:db8::/32"})
+	if err != nil {
+		t.Fatalf("newIPSet narrowFirst: %v", err)
+	}
+	if len(narrowFirst.v4Trie) != len(broadFirst.v4Trie) {
+		t.Fatalf("v4Trie len = %d; want %d (no dead nodes)", len(narrowFirst.v4Trie), len(broadFirst.v4Trie))
+	}
+	if len(narrowFirst.v6Trie) != len(broadFirst.v6Trie) {
+		t.Fatalf("v6Trie len = %d; want %d (no dead nodes)", len(narrowFirst.v6Trie), len(broadFirst.v6Trie))
+	}
+}

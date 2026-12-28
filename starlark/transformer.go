@@ -57,8 +57,6 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 	if v := t.proxyPool.Get(); v != nil {
 		proxy = v.(*packetProxy)
 		proxy.pkt = pkt
-		proxy.frozen = false
-		proxy.flowView.frozen = false
 	} else {
 		proxy = &packetProxy{pkt: pkt}
 		proxy.flowView = flowView{

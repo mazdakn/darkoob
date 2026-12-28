@@ -295,10 +295,6 @@ func udpNetworkForAddr(ap netip.AddrPort) string {
 }
 
 func isTransientReadErr(err error) bool {
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
 	return errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EMSGSIZE) ||

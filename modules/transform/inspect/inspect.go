@@ -288,8 +288,8 @@ func ParseTLSClientHello(b []byte) (sni, alpn string, ok bool) {
 	body = body[34:]
 
 	// SessionID (RFC 5246/8446 caps length at 32 bytes).
-	sidLen, ok := readUint8(&body)
-	if !ok || sidLen > 32 {
+	sidLen, _ := readUint8(&body)
+	if sidLen > 32 {
 		return "", "", false
 	}
 	if len(body) < int(sidLen) {

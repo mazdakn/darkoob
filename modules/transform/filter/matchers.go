@@ -2,6 +2,7 @@ package filter
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -231,6 +232,7 @@ func newIPSet(entries []string) (*ipSet, error) {
 		return nil, nil
 	}
 	s := &ipSet{}
+	var cidrs []netip.Prefix
 	for _, raw := range entries {
 		prefix, err := parseCIDROrIP(raw)
 		if err != nil {
@@ -243,6 +245,14 @@ func newIPSet(entries []string) (*ipSet, error) {
 			s.exact[prefix.Addr()] = struct{}{}
 			continue
 		}
+		cidrs = append(cidrs, prefix)
+	}
+	// Insert broader prefixes first so narrower CIDRs covered by a broader
+	// prefix short-circuit without allocating unreachable trie nodes.
+	slices.SortFunc(cidrs, func(a, b netip.Prefix) int {
+		return cmp.Compare(a.Bits(), b.Bits())
+	})
+	for _, prefix := range cidrs {
 		if prefix.Addr().Is4() {
 			b := prefix.Addr().As4()
 			insertPrefixTrie(&s.v4Trie, b[:], prefix.Bits())

@@ -278,9 +278,6 @@ func (w *Writer) Write(ctx context.Context, pkt *packet.Packet) error {
 		inclLen = int(w.snapLen)
 		raw = raw[:inclLen]
 	}
-	if uint64(origLen) < uint64(inclLen) {
-		origLen = uint32(inclLen)
-	}
 
 	ts := extractTimestamp(pkt)
 	var tsSec, tsUsec uint32

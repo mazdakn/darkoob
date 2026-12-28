@@ -54,11 +54,9 @@ func openTUN(iface string, mtu int, addr netip.Prefix, up bool) (tunDevice, stri
 	}
 	actualName := ifr.Name()
 
-	if mtu > 0 || addr.IsValid() || up {
-		if err := configureInterface(actualName, mtu, addr, up); err != nil {
-			_ = unix.Close(fd)
-			return nil, "", err
-		}
+	if err := configureInterface(actualName, mtu, addr, up); err != nil {
+		_ = unix.Close(fd)
+		return nil, "", err
 	}
 
 	file := os.NewFile(uintptr(fd), "/dev/net/tun")
@@ -70,10 +68,8 @@ func doIfreq(fd int, req uint, iface, op string, setup func(*unix.Ifreq) error) 
 	if err != nil {
 		return fmt.Errorf("prepare %s ifreq %q: %w", op, iface, err)
 	}
-	if setup != nil {
-		if err := setup(ifr); err != nil {
-			return err
-		}
+	if err := setup(ifr); err != nil {
+		return err
 	}
 	if err := unix.IoctlIfreq(fd, req, ifr); err != nil {
 		return fmt.Errorf("%s %q: %w", op, iface, err)
@@ -88,13 +84,11 @@ func configureInterface(iface string, mtu int, addr netip.Prefix, up bool) error
 	}
 	defer func() { _ = unix.Close(sockFD) }()
 
-	if mtu > 0 {
-		if err := doIfreq(sockFD, unix.SIOCSIFMTU, iface, fmt.Sprintf("SIOCSIFMTU=%d", mtu), func(ifr *unix.Ifreq) error {
-			ifr.SetUint32(uint32(mtu))
-			return nil
-		}); err != nil {
-			return err
-		}
+	if err := doIfreq(sockFD, unix.SIOCSIFMTU, iface, fmt.Sprintf("SIOCSIFMTU=%d", mtu), func(ifr *unix.Ifreq) error {
+		ifr.SetUint32(uint32(mtu))
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	if addr.IsValid() {
