@@ -459,7 +459,7 @@ func (s *Server) WriteReply(ctx context.Context, pkt *packet.Packet) error {
 		return nil
 	}
 
-	return s.enqueueReply(ctx, sess, replyItem{payload: bytes.Clone(pkt.Payload)})
+	return s.enqueueReply(ctx, sess, replyItem{payload: pkt.Payload})
 }
 
 func isTransientAcceptErr(err error) bool {
@@ -510,9 +510,20 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 	if err != nil || sess == nil {
 		return err
 	}
-	if sess.Value.writeClosed() {
+	sc := sess.Value
+	if sc.writeClosed() {
 		return nil
 	}
+	sc.replyMu.Lock()
+	if sc.replyCh == nil {
+		bothClosed, closeErr := sc.closeWrite()
+		sc.replyMu.Unlock()
+		if bothClosed || closeErr != nil {
+			s.conns.Remove(sess)
+		}
+		return nil
+	}
+	sc.replyMu.Unlock()
 	if err := s.enqueueReply(ctx, sess, replyItem{eof: true}); err != nil && ctx != nil && ctx.Err() != nil {
 		return err
 	}
@@ -522,6 +533,10 @@ func (s *Server) WriteReplyControl(ctx context.Context, pkt *packet.Packet) erro
 func (s *Server) ensureReplyCh(sess *session.Session[*serverConn]) (chan replyItem, error) {
 	sc := sess.Value
 	sc.replyMu.Lock()
+	if sc.writeClosed() {
+		sc.replyMu.Unlock()
+		return nil, fmt.Errorf("tcp server %q reply: write half closed for %s", s.name, sess.Key)
+	}
 	if sc.replyCh != nil {
 		ch := sc.replyCh
 		sc.replyMu.Unlock()
@@ -562,6 +577,9 @@ func (s *Server) enqueueReply(ctx context.Context, sess *session.Session[*server
 	replyCh, err := s.ensureReplyCh(sess)
 	if err != nil {
 		return err
+	}
+	if len(item.payload) > 0 {
+		item.payload = bytes.Clone(item.payload)
 	}
 	select {
 	case <-sess.Closed():
