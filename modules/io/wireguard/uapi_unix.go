@@ -121,7 +121,7 @@ func QueryUAPI(iface string) (string, error) {
 // QueryUAPISocket connects to the WireGuard UAPI Unix socket at sockPath and
 // returns the raw UAPI `get=1` output.
 func QueryUAPISocket(sockPath string) (string, error) {
-	c, err := net.Dial("unix", sockPath)
+	c, err := net.DialTimeout("unix", sockPath, 5*time.Second)
 	if err != nil {
 		return "", fmt.Errorf("dial %s: %w", sockPath, err)
 	}
