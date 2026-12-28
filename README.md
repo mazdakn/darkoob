@@ -135,7 +135,7 @@ Flags (`darkoob run`, `darkoob validate`, `darkoob graph`):
 
 | Package | Purpose |
 |---|---|
-| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `TransformFunc`, `Output`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, synchronous `Router`, goroutine-backed `FanOut` & Fan-In, lifecycle and stats |
+| `engine` | Core pipeline interfaces (`Input`, `Transformer`, `Output`, `Action`, `EmitFunc`), `Engine`, sequential `Chain`, synchronous `Router`, goroutine-backed `FanOut` & Fan-In, lifecycle and stats |
 | `net/flow` | Dual-tuple pipeline flow/session table (`Table`, `Flow`, `Tuple`, conntrack reply binding, typed lifecycle callbacks) |
 | `net/packet` | `Packet` metadata, payload, extensible `Meta`, and `Clone()` |
 | `net/proto` | IP protocol numbers and name/number parsing |

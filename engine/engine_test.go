@@ -873,10 +873,13 @@ func TestEngineTCPFinRstTransitionsFlowToClosing(t *testing.T) {
 	}
 
 	var states []flow.State
-	record := engine.TransformFunc("rec", func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
-		states = append(states, pkt.Flow.State())
-		return pkt, engine.Continue, nil
-	})
+	record := &funcTransformer{
+		name: "rec",
+		fn: func(_ context.Context, pkt *packet.Packet) (*packet.Packet, engine.Action, error) {
+			states = append(states, pkt.Flow.State())
+			return pkt, engine.Continue, nil
+		},
+	}
 
 	ch, err := engine.NewChain(engine.ChainConfig{
 		Name:         "tcp",
