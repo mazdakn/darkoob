@@ -61,6 +61,8 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 	ret, err := t.script.Call(ctx, proxy)
 	frozen := proxy.frozen
 	proxy.pkt = nil
+	proxy.payloadStr = ""
+	proxy.hasPayload = false
 	if !frozen {
 		t.proxyPool.Put(proxy)
 	}
@@ -80,8 +82,10 @@ func (t *Transformer) Process(ctx context.Context, pkt *packet.Packet) (*packet.
 
 // packetProxy exposes *packet.Packet directly to Starlark scripts.
 type packetProxy struct {
-	pkt    *packet.Packet
-	frozen bool
+	pkt        *packet.Packet
+	payloadStr starlark.String
+	hasPayload bool
+	frozen     bool
 }
 
 var (
@@ -114,7 +118,11 @@ func (p *packetProxy) Attr(name string) (starlark.Value, error) {
 	case "get_meta", "set_meta", "del_meta":
 		return metaMethod(name, "packet", true, &p.frozen, nil, p.pkt)
 	case "payload":
-		return starlark.String(p.pkt.Payload), nil
+		if !p.hasPayload {
+			p.payloadStr = starlark.String(p.pkt.Payload)
+			p.hasPayload = true
+		}
+		return p.payloadStr, nil
 	case "size":
 		return starlark.MakeUint64(uint64(p.pkt.Size)), nil
 	case "ingress_iface":
@@ -191,6 +199,12 @@ func (p *packetProxy) SetField(name string, val starlark.Value) error {
 			return err
 		}
 		p.pkt.SetPayloadOwned(raw)
+		if s, ok := val.(starlark.String); ok {
+			p.payloadStr = s
+		} else {
+			p.payloadStr = ""
+		}
+		p.hasPayload = true
 	case "size":
 		n, err := UnpackUint32("packet."+name, val)
 		if err != nil {
